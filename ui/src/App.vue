@@ -4,11 +4,13 @@
 // dans `store` : changer de mode ne le ferme pas et ne perd rien.
 import { onBeforeUnmount, onMounted } from "vue";
 import Advanced from "./components/Advanced.vue";
+import Icon from "./components/Icon.vue";
+import LinkLost from "./components/LinkLost.vue";
 import ModeChoice from "./components/ModeChoice.vue";
 import Wizard from "./components/Wizard.vue";
 import { dropToBatch } from "./batch";
 import { historyShortcut, installDrop, redo, undo } from "./extras";
-import { loadMode, refresh, send, state } from "./store";
+import { connection, loadMode, refresh, send, state, watchLink } from "./store";
 import { drop, droppedFile } from "./wizard";
 
 /** Fichiers déposés sur la fenêtre (application installée) : la file d'attente les prend si son
@@ -40,6 +42,7 @@ function onHistoryKey(event: KeyboardEvent): void {
 loadMode();
 onMounted(() => {
   void refresh();
+  watchLink(); // liaison avec le moteur surveillée : écran « liaison perdue » s'il ne répond plus
   installDrop((paths) => void onDrop(paths));
   window.addEventListener("keydown", onHistoryKey);
 });
@@ -50,4 +53,19 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onHistoryKey));
   <ModeChoice v-if="!state.mode" />
   <Wizard v-else-if="state.mode === 'simple'" />
   <Advanced v-else />
+  <!-- Flous de l'aperçu pas encore chargés après un échec : on ne laisse pas croire qu'il n'y en a aucun. -->
+  <div v-if="state.zonesUnavailable && !connection.lost" class="zones-unavailable" role="status" data-zones-unavailable>
+    <Icon name="alert" />
+    <span>Aperçu des flous indisponible pour le moment, nouvel essai en cours. La vidéo enregistrée sera floutée normalement.</span>
+  </div>
+  <LinkLost />
 </template>
+
+<style scoped>
+.zones-unavailable {
+  position: fixed; z-index: 31; top: 58px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
+  max-width: min(640px, calc(100vw - 32px)); padding: 7px 12px; background: #2a181b; border: 1px solid var(--danger-line);
+  border-radius: var(--r-md); color: #ffd9dc; font-size: 12.5px; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); pointer-events: none;
+}
+.zones-unavailable .icon { color: var(--danger); flex: none; }
+</style>
