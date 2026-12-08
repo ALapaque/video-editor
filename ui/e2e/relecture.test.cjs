@@ -127,7 +127,8 @@ for (const mode of MODES) {
       await until(async () => (await engine.state()).job?.kind === "render" && (await engine.state()).job.state === "done", "la vidéo est créée", 60000);
       if (mode === "simple") {
         await page.locator(".wiz-panel h1", { hasText: "Votre vidéo est prête" }).waitFor();
-        assert.match(await page.locator("[data-unchecked-done]").innerText(), /sans vérification complète \(relecture non faite\)/);
+        // la liste commence par la relecture ; les alertes restantes du projet s'y ajoutent
+        assert.match(await page.locator("[data-unchecked-done]").innerText(), /sans vérification complète \(relecture non faite[,)]/);
       }
     }));
 

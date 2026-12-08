@@ -63,6 +63,29 @@ jobs:
           fi
           echo "Interface compilée identique aux sources."
 
+  # Parcours de l'interface dans un vrai navigateur, contre un vrai moteur (projet fabriqué, sans
+  # modèle ni réseau) : les règles « zéro fuite » de la relecture et de l'export, geste par geste.
+  parcours:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: ui
+      # Le navigateur d'essai n'est pas une dépendance de l'interface : il est installé à part,
+      # et NODE_PATH indique aux tests où le trouver.
+      - name: Navigateur d'essai
+        run: |
+          npm install -g playwright@1.63.0
+          playwright install --with-deps chromium
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+      - run: npm run e2e
+        working-directory: ui
+
   # L'application de bureau compile-t-elle sur les trois systèmes ? Attrape avant la fusion ce
   # qui ferait échouer la fabrication des installeurs, en particulier le code propre à Windows
   # ou à macOS, que personne ne peut compiler ailleurs.
