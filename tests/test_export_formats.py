@@ -120,6 +120,48 @@ def test_source_starting_late_is_exported_from_zero_with_its_real_length(tmp_pat
     assert [read_code(f.to_ndarray(format="rgb24")) for f in frames] == list(range(N))
 
 
+# --- F10 : codec et taille -----------------------------------------------------------------------
+
+
+def test_source_neither_h264_nor_hevc_is_exported_in_h264(tmp_path):
+    clip = make_clip(tmp_path / "vp9.webm", VP9, frames=N, sound="libopus")
+    project = make_project(tmp_path, clip)
+    plan = plan_export(project, tmp_path / "x.mp4")
+    assert plan.codec == "h264"
+    assert [n for n in plan.notes if n["code"] == "codec_changed"][0]["message"].count("VP9") == 1
+    _, out = _export(tmp_path, clip)
+    with av.open(str(out)) as c:
+        assert c.streams.video[0].codec_context.name == "h264"
+
+
+def test_h264_and_hevc_keep_their_codec(tmp_path):
+    for name in ("mp4", "hevc-groupes-ouverts"):
+        if not FORMATS[name].available():
+            continue
+        clip = make_clip(tmp_path / (name + ".mp4"), FORMATS[name], frames=N)
+        plan = plan_export(make_project(tmp_path, clip), tmp_path / "x.mp4")
+        assert plan.codec == ("h264" if name == "mp4" else "hevc")
+        assert not [n for n in plan.notes if n["code"] == "codec_changed"]
+
+
+def test_estimated_size_follows_quality_and_is_offered_before_export(tmp_path):
+    from flouto.render import estimated_bytes
+    from flouto.server import Engine
+
+    clip = make_clip(tmp_path / "e.mp4", FORMATS["mp4"], frames=N)
+    project = make_project(tmp_path, clip)
+    plan = plan_export(project, tmp_path / "x.mp4")
+    sizes = [estimated_bytes(plan, q) for q in (40, 80, 100)]
+    assert 0 < sizes[0] < sizes[1] < sizes[2]
+    pj.save(project)
+    engine = Engine(None)
+    engine.open_project(project.path)
+    answer = engine.export_plan({"output": "sortie.mp4", "preset": "source"})
+    assert answer["codec"] == "h264" and answer["estimated_bytes"] == sizes[1]
+    assert (answer["width"], answer["height"]) == (W, H) and answer["notes"] == []
+    assert abs(answer["duration"] - N / 30) < 0.01
+
+
 def test_codes_survive(tmp_path):
     """Témoin : les clips de ce fichier portent bien leur numéro d'image."""
     clip = make_clip(tmp_path / "t.mp4", FORMATS["mp4"], frames=3)

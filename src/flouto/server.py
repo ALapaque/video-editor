@@ -66,7 +66,15 @@ from .postprocess import (
     similar_tracks,
 )
 from .proxy import build_proxy, fine_is_useful, forget_previews, proxy_path
-from .render import RenderError, check_ready, formats_differ, render_project, used_clips
+from .render import (
+    RenderError,
+    check_ready,
+    estimated_bytes,
+    formats_differ,
+    plan_export,
+    render_project,
+    used_clips,
+)
 from .timeline import pts_to_sec, resolve_segments, sec_to_pts
 from .video import iter_frames, probe, rotation_notices
 
@@ -1236,7 +1244,9 @@ class Engine:
 
         self.start("profile", "Application du profil", work)
 
-    def start_render(self, body: dict) -> None:
+    def _render_options(self, body: dict) -> tuple[Path, int, str, int, tuple[float, float] | None]:
+        """Options d'export communes à `start_render` et `export_plan` : (sortie, qualité, codec,
+        plus grand côté, extrait)."""
         project = self.require()
         output = Path(str(body.get("output", "")).strip()).expanduser()
         if not output.name:
@@ -1251,15 +1261,41 @@ class Engine:
         options = {"quality": 80, "codec": "source", "max_side": 0, **EXPORT_PRESETS[preset]}
         options.update({k: body[k] for k in ("quality", "codec", "max_side") if k in body})
         quality = max(0, min(int(options["quality"]), 100))
-        codec, encoder = options["codec"], body.get("encoder", "auto")
         max_side = max(0, int(options["max_side"]))
-        debug = bool(body.get("debug", False))
         window = None
         if body.get("window"):
             start = max(0.0, float(body["window"].get("start", 0.0)))
             window = (start, start + max(0.5, float(body["window"].get("duration", 10.0))))
             if "extrait" not in output.stem:
                 output = output.with_name(f"{output.stem}_extrait{output.suffix}")
+        return output, quality, options["codec"], max_side, window
+
+    def export_plan(self, body: dict) -> dict:
+        """Ce que l'export produira, à montrer avant de le lancer (mêmes champs que /api/render) :
+        {"output", "codec", "width", "height", "duration", "copy_audio", "estimated_bytes",
+        "notes": [{"code", "message", "clip"?}]}. Lève `ApiError` (code "invalid") si le montage
+        est vide."""
+        project = self.require()
+        output, quality, codec, max_side, window = self._render_options(body)
+        with self.lock:
+            try:
+                plan = plan_export(project, output, codec, window, max_side)
+            except RenderError as exc:
+                raise ApiError(str(exc), 400, "invalid") from exc
+            return {
+                "output": str(output), "codec": plan.codec,
+                "width": plan.video.width, "height": plan.video.height,
+                "duration": round(float(sum(s.duration for s in plan.segments)), 3),
+                "copy_audio": plan.copy_audio,
+                "estimated_bytes": estimated_bytes(plan, quality),
+                "notes": plan.notes,
+            }
+
+    def start_render(self, body: dict) -> None:
+        project = self.require()
+        output, quality, codec, max_side, window = self._render_options(body)
+        encoder = body.get("encoder", "auto")
+        debug = bool(body.get("debug", False))
 
         # Ne jamais remplacer un fichier sans confirmation explicite (`overwrite: true`) : une autre
         # vidéo du dossier, ou un export précédent. Un extrait d'essai (`_extrait`) remplace en
@@ -1575,6 +1611,8 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/analyze" and method == "POST":
                 engine.start_analysis(self._body().get("device", "auto"))
                 self._json(engine.state())
+            elif route == "/api/export/plan" and method == "POST":
+                self._json(engine.export_plan(self._body()))
             elif route == "/api/render" and method == "POST":
                 engine.start_render(self._body())
                 self._json(engine.state())

@@ -611,7 +611,15 @@ def plan_export(
         })
         video = even
     if codec == "source":
-        codec = video.codec if video.codec in ("h264", "hevc") else "hevc"
+        # H.264 reste H.264, HEVC reste HEVC ; tout le reste (VP9, AV1, MPEG-2, ProRes…) sort en
+        # H.264, lisible partout (le HEVC demande un composant en plus sous Windows).
+        codec = video.codec if video.codec in ("h264", "hevc") else "h264"
+        if video.codec not in ("h264", "hevc"):
+            notes.append({
+                "code": "codec_changed",
+                "message": f"La vidéo source est en {CODEC_NAMES.get(video.codec, video.codec.upper())} : "
+                           "la vidéo floutée sera en H.264, lisible partout.",
+            })
     has_audio = any(c.audio for c in clips)
     copy_audio = bool(
         has_audio
@@ -632,6 +640,29 @@ def plan_export(
                     ),
                 })
     return ExportPlan(segments, clips, first_clip, video, color_clip, codec, has_audio, copy_audio, reduced, notes)
+
+
+CODEC_NAMES = {
+    "vp9": "VP9", "vp8": "VP8", "av1": "AV1", "libdav1d": "AV1", "mpeg2video": "MPEG-2", "mpeg4": "MPEG-4",
+    "prores": "ProRes", "mjpeg": "MJPEG", "wmv3": "WMV", "vc1": "VC-1", "msmpeg4v3": "MPEG-4",
+}
+
+
+def estimated_bytes(plan: ExportPlan, quality: int = 80) -> int:
+    """Taille approchée de la vidéo exportée, en octets (image + son + 1 % d'enveloppe).
+
+    Calculée sur le débit que vise l'export (1,25 fois le débit de la source à la qualité 80,
+    voir `_target_bitrate`). C'est un ordre de grandeur : l'encodeur logiciel règle sa qualité,
+    pas son débit. Mesuré sur des scènes de rue : de 0,4 fois (source VP9 à fort débit) à 1,4 fois
+    (source déjà très compressée) cette valeur. À présenter comme « environ … » ; la vérification
+    de la place libre prend 1,5 fois cette valeur."""
+    seconds = float(sum(s.duration for s in plan.segments))
+    video = _target_bitrate(plan.video, plan.codec, quality)
+    audio = 0
+    if plan.has_audio:
+        ref = next(c.audio for c in plan.clips if c.audio)
+        audio = ref.bit_rate if plan.copy_audio else min(320_000, max(ref.bit_rate, 128_000 * min(ref.channels, 2)))
+    return int((video + audio) * seconds / 8 * 1.01)
 
 
 # --- Rendu ----------------------------------------------------------------
