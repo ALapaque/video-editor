@@ -1,9 +1,23 @@
 name: Tests
 
+# Quand ces tests tournent :
+# - à chaque demande de fusion (pull_request) ;
+# - à la main (onglet Actions, « Run workflow ») ;
+# - appelés par le flux « Installeurs » (workflow_call), avant toute fabrication d'installeur.
+#
+# Pas de déclencheur « push sur main » ici, volontairement : une fusion dans main qui touche le
+# moteur, l'interface ou l'application lance déjà « Installeurs », qui appelle ces tests en
+# premier ; les relancer ici en parallèle doublerait le temps de calcul sans rien apprendre de
+# plus (les deux exécutions testent le même commit). Une fusion qui ne touche que les tests, la
+# documentation ou le site a déjà été testée dans sa demande de fusion ; au besoin, lancer ce
+# flux à la main sur main.
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   moteur:
@@ -12,6 +26,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync
+      # Dossier des modèles commun à toute la session de test (lu par models_dir() via
+      # FLOUTO_MODELS) : c'est lui qui est mis en cache. « ~ » n'est pas développé dans
+      # « env: », d'où le passage par $GITHUB_ENV.
+      - name: Dossier des modèles
+        run: echo "FLOUTO_MODELS=$HOME/.flouto/models" >> "$GITHUB_ENV"
       # Les tests téléchargent quelques modèles (dont celui du contour précis, 155 Mo) : on les garde.
       - uses: actions/cache@v4
         with:
@@ -31,22 +50,50 @@ jobs:
         working-directory: ui
       - run: npm run build
         working-directory: ui
+      # L'interface compilée est versionnée dans src/flouto/ui/ (c'est elle que le moteur sert et
+      # que les installeurs embarquent) : elle doit être exactement celle des sources ui/src.
+      - name: Interface compilée à jour
+        run: |
+          CHANGES=$(git status --porcelain -- src/flouto/ui)
+          if [ -n "$CHANGES" ]; then
+            echo "$CHANGES"
+            git --no-pager diff --stat -- src/flouto/ui
+            echo "::error::L'interface compilée (src/flouto/ui/) ne correspond pas aux sources (ui/src/). Pour corriger : reconstruire et versionner, c'est-à-dire lancer « cd ui && npm ci && npm run build », puis commiter le dossier src/flouto/ui/."
+            exit 1
+          fi
+          echo "Interface compilée identique aux sources."
 
-  # L'application de bureau compile-t-elle ? Attrape avant la fusion ce qui ferait échouer la
-  # fabrication des installeurs (qui n'a lieu qu'à la publication d'une version).
+  # L'application de bureau compile-t-elle sur les trois systèmes ? Attrape avant la fusion ce
+  # qui ferait échouer la fabrication des installeurs, en particulier le code propre à Windows
+  # ou à macOS, que personne ne peut compiler ailleurs.
   application:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Bibliothèques système de Tauri
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/src-tauri/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - name: Compilation de l'application
-        working-directory: desktop/src-tauri
+        shell: bash
         run: |
           # Le moteur autonome n'est fabriqué qu'avec les installeurs : un dossier vide suffit
           # ici, la configuration exigeant seulement qu'il existe.
-          mkdir -p ../engine-dist/flouto-engine
+          mkdir -p desktop/engine-dist/flouto-engine
+          cd desktop/src-tauri
           cargo check --locked
