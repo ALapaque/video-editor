@@ -7,11 +7,13 @@ import Advanced from "./components/Advanced.vue";
 import Icon from "./components/Icon.vue";
 import LinkLost from "./components/LinkLost.vue";
 import ModeChoice from "./components/ModeChoice.vue";
+import ProjectRecovery from "./components/ProjectRecovery.vue";
 import Wizard from "./components/Wizard.vue";
 import { dropToBatch } from "./batch";
 import { historyShortcut, installDrop, redo, undo } from "./extras";
-import { connection, loadMode, refresh, send, state, watchLink } from "./store";
+import { connection, loadMode, refresh, state, watchLink } from "./store";
 import { drop, droppedFile } from "./wizard";
+import { openProject } from "./recovery";
 
 /** Fichiers déposés sur la fenêtre (application installée) : la file d'attente les prend si son
  *  dialogue est ouvert ; sinon l'assistant décide ; en mode avancé, le premier s'ouvre simplement. */
@@ -19,7 +21,7 @@ async function onDrop(paths: string[]): Promise<void> {
   if (dropToBatch(paths)) return;
   if (drop.target) return drop.target(paths);
   const file = droppedFile(paths);
-  if (file && (await send("POST", "/api/open", { path: file }))) await refresh();
+  if (file && (await openProject(file))) await refresh();
 }
 
 /** Ctrl+Z / Ctrl+Y : annuler et rétablir, dans les deux modes. */
@@ -58,6 +60,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onHistoryKey));
     <Icon name="alert" />
     <span>Aperçu des flous indisponible pour le moment, nouvel essai en cours. La vidéo enregistrée sera floutée normalement.</span>
   </div>
+  <ProjectRecovery />
   <LinkLost />
 </template>
 

@@ -17,6 +17,7 @@ import WelcomeArt from "./WelcomeArt.vue";
 import { batch, batchItemText, batchJob, batchRunning, openBatch } from "../batch";
 import { followBlur, formatDuration, manualOnly, MANUAL_WARNING, measureEstimate, redo, undo } from "../extras";
 import { panels } from "../blurs";
+import { openProject } from "../recovery";
 import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepResume, validate } from "../review";
 import {
   addMute, busy, current, deleteSegment, duration, formatTime, job, moveSegment, needsAnalysis, notify, player, project, refresh, saveManual, segments, send,
@@ -163,7 +164,7 @@ function todoText(plural: (n: number, one: string, many: string) => string): str
 async function picked(path: string): Promise<void> {
   const mode = picker.value;
   picker.value = "";
-  if (mode === "open") await send("POST", "/api/open", { path });
+  if (mode === "open") await openProject(path);
   else await send("POST", "/api/clips", { path });
   void refresh();
 }
@@ -293,7 +294,7 @@ function openJob(): void {
 }
 /** Ouvre une vidéo analysée par la file, depuis la liste des résultats. */
 async function openAnalysed(path: string): Promise<void> {
-  if (await send("POST", "/api/open", { path })) void refresh();
+  if (await openProject(path)) void refresh();
 }
 
 /** « Annuler » de l'indicateur réduit : l'analyse et l'export demandent une confirmation, dans le dialogue. */

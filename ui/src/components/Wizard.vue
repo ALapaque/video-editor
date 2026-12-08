@@ -24,6 +24,7 @@ import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
   setMode, start, state, time, trackById,
 } from "../store";
+import { openProject } from "../recovery";
 import { clock, dayText, drop, droppedFile, hands, rememberHand, wiz, type Screen } from "../wizard";
 import BatchDialog from "./BatchDialog.vue";
 import FilePicker from "./FilePicker.vue";
@@ -295,7 +296,7 @@ watch(() => state.data, (data) => {
 // --- 1. Vidéo ---------------------------------------------------------------------
 async function picked(path: string): Promise<void> {
   picker.value = false;
-  if (!(await send("POST", "/api/open", { path }))) return;
+  if (!(await openProject(path))) return;
   wiz.path = ""; // même vidéo rechoisie : on reprend aussi à l'écran déduit
   await refresh(); // lance la préparation de l'aperçu si elle manque
   sync();
