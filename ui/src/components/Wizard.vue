@@ -18,7 +18,7 @@ import {
 import { playback } from "../playback";
 import {
   addMark, currentEntry, currentIndex, droppedInPassage, entries, explain, extra, forceZone, leave, loop, markEntries, next, objectHere,
-  previous, relocate, remaining, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
+  previous, relocate, remaining, remainingList, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
 } from "../review";
 import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
@@ -50,6 +50,12 @@ const step = computed(() => {
   const n = stepOf[wiz.screen];
   return noAnalysis.value && n >= 5 ? n - 1 : n;
 });
+/** L'étape de vérification est derrière nous sans être complète (« Passer cette étape ») : elle est
+ *  marquée « passée », jamais ✓. */
+function skipped(n: number): boolean {
+  const verify = noAnalysis.value ? 4 : 5;
+  return n === verify && step.value > verify && !!p.value && (!remaining.value.swept || remaining.value.marks + remaining.value.risks > 0);
+}
 
 const picker = ref(false);
 const storageOpen = ref(false);
@@ -1184,12 +1190,16 @@ const leftText = computed(() => {
   if (risks) parts.push(`Le logiciel a peut-être laissé quelque chose visible à ${plural(risks, "endroit", "endroits")}.`);
   return parts.join(" ");
 });
-const canExport = computed(() => exportReady.value && (leftCount.value === 0 || confirmed.value));
+/** Vérification incomplète : relecture non faite, endroits signalés ou alertes en attente. Comme
+ *  en mode avancé, il faut alors cocher « Je crée la vidéo quand même ». */
+const unchecked = computed(() => !remaining.value.swept || leftCount.value > 0);
+const canExport = computed(() => exportReady.value && (!unchecked.value || confirmed.value));
 /** L'extrait n'a de sens que si la vidéo est nettement plus longue que lui. */
 const canExtract = computed(() => exportReady.value && duration.value >= EXTRACT_S * 2);
 function exportVideo(): void {
   if (!canExport.value) return;
   wiz.launchedExport = true;
+  wiz.unchecked = remainingList(); // rappelé sur l'écran final
   stopped.value = false;
   extracting.value = false;
   void render({ output: form.output.trim(), ...renderOptions() });
@@ -1439,9 +1449,13 @@ onBeforeUnmount(() => {
     <header class="wiz-top">
       <span class="brand"><Logo /><strong>Flouto</strong></span>
       <ol class="wsteps" aria-label="Étapes">
-        <li v-for="(label, i) in steps" :key="label" class="wstep" :class="{ current: step === i + 1, done: step > i + 1 }" :aria-current="step === i + 1 ? 'step' : undefined">
-          <span class="step-num"><Icon v-if="step > i + 1" name="check" :size="12" /><template v-else>{{ i + 1 }}</template></span>
-          <span class="wstep-label">{{ label }}</span>
+        <li
+          v-for="(label, i) in steps" :key="label" class="wstep" :class="{ current: step === i + 1, done: step > i + 1 && !skipped(i + 1), skipped: skipped(i + 1) }"
+          :aria-current="step === i + 1 ? 'step' : undefined" :data-step-skipped="skipped(i + 1) || undefined"
+          :title="skipped(i + 1) ? `${label} : étape passée, la vérification n'est pas complète` : undefined"
+        >
+          <span class="step-num"><Icon v-if="skipped(i + 1)" name="alert" :size="12" /><Icon v-else-if="step > i + 1" name="check" :size="12" /><template v-else>{{ i + 1 }}</template></span>
+          <span class="wstep-label">{{ label }}<small v-if="skipped(i + 1)"> · passée</small></span>
         </li>
       </ol>
       <button
@@ -2115,17 +2129,17 @@ onBeforeUnmount(() => {
             </p>
             <p v-if="needsAnalysis" class="wiz-note shown warn"><Icon name="alert" />La vidéo a changé depuis l'analyse : il faut l'analyser à nouveau avant de l'enregistrer.</p>
             <p v-else-if="p.problem" class="wiz-error">{{ p.problem }}</p>
-            <div v-else-if="leftCount" class="unchecked wiz-unchecked" data-left>
-              <p>
+            <div v-else-if="unchecked" class="unchecked wiz-unchecked" data-left>
+              <p v-if="leftCount">
                 <Icon name="alert" /><span><strong>{{ leftText }}</strong>{{ remaining.risks ? "" : " Quelque chose peut rester lisible dans la vidéo." }}</span>
                 <button class="small" data-see-left @click="seeLeft">{{ leftCount > 1 ? "Les regarder" : "Le regarder" }}</button>
               </p>
+              <p v-if="!remaining.swept" data-unwatched>
+                <Icon name="alert" /><span><strong>Vous n'avez pas regardé la vidéo en entier.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
+                <button class="small" @click="watchAll">La regarder</button>
+              </p>
               <label class="check"><input v-model="confirmed" type="checkbox" data-confirm /> Je crée la vidéo quand même</label>
             </div>
-            <p v-if="!needsAnalysis && !p.problem && !remaining.swept" class="wiz-note shown wiz-unwatched" data-unwatched>
-              <Icon name="info" /><span>Vous n'avez pas regardé la vidéo en entier. {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
-              <button class="small" @click="watchAll">La regarder</button>
-            </p>
             <p v-if="stopped" class="wiz-note shown"><Icon name="info" />La création a été arrêtée. Aucune vidéo n'a été enregistrée.</p>
             <div v-if="wiz.extract" class="wiz-extract" data-extract role="status">
               <p><Icon name="check" /><span><strong>L'extrait est prêt.</strong> Regardez-le, puis créez la vidéo entière.</span></p>
@@ -2165,6 +2179,9 @@ onBeforeUnmount(() => {
           <h1>Votre vidéo est prête</h1>
           <p class="wiz-lead">Elle a été enregistrée ici :</p>
           <p class="wiz-path mono" tabindex="0">{{ wiz.output }}</p>
+          <p v-if="wiz.unchecked.length" class="wiz-note shown warn" data-unchecked-done role="note">
+            <Icon name="alert" /><span>Elle a été créée sans vérification complète ({{ wiz.unchecked.join(", ") }}). Regardez-la avant de la partager.</span>
+          </p>
           <p v-if="revealError" class="wiz-note shown warn" role="alert"><Icon name="alert" /><span>Le dossier n'a pas pu s'ouvrir tout seul. Votre vidéo est bien à l'emplacement indiqué ci-dessus.<small class="dim">{{ revealError }}</small></span></p>
           <div class="wiz-actions">
             <button class="primary big" data-primary @click="reveal()"><Icon name="folderOpen" :size="18" />Ouvrir le dossier</button>

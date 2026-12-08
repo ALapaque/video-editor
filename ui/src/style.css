@@ -531,6 +531,9 @@ button.wrap { height: auto; min-height: 30px; padding: 6px 10px; white-space: no
 .wstep.done .step-num { border-color: rgba(74, 222, 128, .5); color: var(--face); }
 .wstep.current { color: var(--text); background: var(--raised); border-color: var(--line); }
 .wstep.current .step-num { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.wstep.skipped { color: var(--dim); }
+.wstep.skipped .step-num { border-color: var(--accent-line); color: var(--accent); }
+.wstep.skipped small { color: var(--accent); font-size: inherit; }
 .wiz-toast { top: 68px; font-size: 14px; }
 
 .wiz-main { position: relative; flex: 1; min-height: 0; display: flex; padding: 56px 32px 28px; overflow-y: auto; }

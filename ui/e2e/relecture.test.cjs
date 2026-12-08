@@ -38,7 +38,42 @@ function undoButton(page, mode) {
   return mode === "simple" ? page.locator("[data-undo]") : page.locator('button[aria-label^="Annuler : "]');
 }
 
+/** Ouvre l'écran (simple) ou le dialogue (avancé) d'export sans avoir regardé la vidéo. */
+async function openExportUnchecked(page, mode) {
+  if (mode === "simple") {
+    await page.locator("[data-skip]", { hasText: "Passer cette étape" }).click();
+    await page.locator(".wiz-panel h1", { hasText: "Enregistrer la vidéo" }).waitFor();
+    return { create: page.locator("[data-primary]", { hasText: "Créer la vidéo" }), confirm: page.locator("[data-confirm]") };
+  }
+  await page.locator('nav.steps button[title$=": Export"]').click();
+  assert.equal(await page.locator("nav.steps button.done", { hasText: "Vérification" }).count(), 0, "pas de ✓ sur la vérification");
+  await page.getByRole("button", { name: /^Exporter/ }).first().click();
+  const dialog = page.locator(".export-dialog");
+  await dialog.waitFor();
+  return { create: dialog.locator("button.primary"), confirm: dialog.getByLabel("J'exporte quand même") };
+}
+
 for (const mode of MODES) {
+  test(`I7 (${mode}) : sans relecture, créer la vidéo demande « quand même » ; l'étape est « passée » et c'est rappelé à la fin`, () =>
+    session(mode, async ({ engine, page }) => {
+      const { create, confirm } = await openExportUnchecked(page, mode);
+      assert.equal(await create.isDisabled(), true, "le bouton de création est inactif tant que rien n'est coché");
+      if (mode === "simple") {
+        const skipped = page.locator("[data-step-skipped]");
+        assert.match(await skipped.innerText(), /Vérification\s*·\s*passée/);
+        assert.equal(await skipped.locator(".icon").count(), 1);
+        assert.equal(await page.locator(".wstep.done", { hasText: "Vérification" }).count(), 0, "pas de ✓ sur une étape passée");
+      }
+      await confirm.check();
+      assert.equal(await create.isEnabled(), true);
+      await create.click();
+      await until(async () => (await engine.state()).job?.kind === "render" && (await engine.state()).job.state === "done", "la vidéo est créée", 60000);
+      if (mode === "simple") {
+        await page.locator(".wiz-panel h1", { hasText: "Votre vidéo est prête" }).waitFor();
+        assert.match(await page.locator("[data-unchecked-done]").innerText(), /sans vérification complète \(relecture non faite\)/);
+      }
+    }));
+
   test(`I4 (${mode}) : un clic sur un groupe de flous puis « Annuler la dernière action » rend l'état de départ`, () =>
     session(mode, async ({ engine, page }) => {
       const patches = [];
