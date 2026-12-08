@@ -38,7 +38,8 @@ from .timeline import ResolvedSegment, format_time, mute_intervals, pts_to_sec, 
 from .video import iter_frames, upright
 
 FADE_S = 0.008  # fondu audio à chaque point de coupe ou de silence
-COPYABLE_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
+# Noms des décodeurs PyAV : le MP3 se décode par « mp3float » (« mp3 » gardé par prudence).
+COPYABLE_AUDIO = {"aac", "mp3", "mp3float", "ac3", "eac3", "alac"}
 DEBUG_COLORS = {"face": (60, 220, 60), "plate": (60, 200, 255), "dash": (255, 90, 200), "manual": (255, 255, 255)}  # RVB
 
 
@@ -400,8 +401,10 @@ class AudioTimeline:
         )
         assert ref is not None
         self.rate = ref.rate
-        self.layout = ref.layout if ref.channels <= 2 else "stereo"
+        # Disposition toujours nommée : un fichier qui ne la nomme pas (AVI, MKV à son PCM) donne
+        # « 2 channels », que l'encodeur AAC refuse. Au-delà de deux canaux : stéréo (signalé).
         self.channels = min(ref.channels, 2)
+        self.layout = "mono" if self.channels == 1 else "stereo"
         self.stream = out.add_stream("aac", rate=self.rate)
         self.stream.layout = self.layout
         self.stream.bit_rate = min(320_000, max(ref.bit_rate, 128_000 * self.channels))
@@ -524,6 +527,81 @@ def process_frame(
     return frame
 
 
+# --- Préparation de l'export ----------------------------------------------
+
+
+@dataclass
+class ExportPlan:
+    """Ce que l'export va produire, calculé sans rien encoder (voir `plan_export`)."""
+
+    segments: list[ResolvedSegment]
+    clips: list[pj.Clip]
+    first_clip: pj.Clip
+    video: pj.VideoInfo  # format de la vidéo de sortie
+    color_clip: pj.Clip  # clip dont on reprend les caractéristiques de couleur
+    codec: str  # "h264" ou "hevc"
+    has_audio: bool
+    copy_audio: bool  # piste son recopiée telle quelle (aucune coupe)
+    reduced: bool  # sortie réduite (`max_side`)
+    # Ce que l'utilisateur doit savoir avant d'exporter : {"code", "message"} (codes stables).
+    notes: list[dict]
+
+
+def _channels_name(channels: int) -> str:
+    return {1: "mono", 2: "stéréo", 6: "5.1", 8: "7.1"}.get(channels, f"à {channels} canaux")
+
+
+def plan_export(
+    project: pj.Project,
+    output: Path,
+    codec: str = "source",
+    window: tuple[float, float] | None = None,
+    max_side: int = 0,
+) -> ExportPlan:
+    """Format de sortie, codec, son et avis de l'export, sans rien encoder. Lève `RenderError`
+    si le montage (ou l'extrait demandé) est vide."""
+    segments = resolve_segments(project)
+    if not segments:
+        raise RenderError("le montage est vide : aucun passage à garder.")
+    if window is not None:
+        segments = clip_to_window(segments, *window)
+        if not segments:
+            raise RenderError("l'extrait demandé est vide.")
+    first_clip = project.clip(segments[0].clip_id)
+    clips = used_clips(project, segments)
+    video, color_clip = target_format(project, clips)
+    notes: list[dict] = []
+    reduced = bool(max_side and max(video.width, video.height) > max_side)
+    if reduced:
+        k = max_side / max(video.width, video.height)
+        video = replace(
+            video, width=max(2, round(video.width * k / 2) * 2), height=max(2, round(video.height * k / 2) * 2),
+            bit_rate=int(video.bit_rate * k * k),
+        )
+    if codec == "source":
+        codec = video.codec if video.codec in ("h264", "hevc") else "hevc"
+    has_audio = any(c.audio for c in clips)
+    copy_audio = bool(
+        has_audio
+        and window is None
+        and can_copy_everything(project, segments)
+        and (first_clip.audio.codec in COPYABLE_AUDIO or Path(output).suffix.lower() == ".mkv")
+    )
+    if has_audio and not copy_audio:
+        ref = next(c.audio for c in clips if c.audio)
+        kept = min(ref.channels, 2)
+        for clip in clips:
+            if clip.audio and clip.audio.channels > kept:
+                notes.append({
+                    "code": "audio_downmix", "clip": clip.id,
+                    "message": (
+                        f"Le son {_channels_name(clip.audio.channels)} de « {Path(clip.path).name} » "
+                        f"sera réduit en {_channels_name(kept)}."
+                    ),
+                })
+    return ExportPlan(segments, clips, first_clip, video, color_clip, codec, has_audio, copy_audio, reduced, notes)
+
+
 # --- Rendu ----------------------------------------------------------------
 
 
@@ -544,21 +622,11 @@ def render_project(
     floutée à sa résolution d'origine puis réduite.
     """
     output = Path(output)
-    segments = resolve_segments(project)
-    check_ready(project, segments, output)
-    if window is not None:
-        segments = clip_to_window(segments, *window)
-        if not segments:
-            raise RenderError("l'extrait demandé est vide.")
-    first_clip = project.clip(segments[0].clip_id)
-    clips = used_clips(project, segments)
-    video, color_clip = target_format(project, clips)
-    if max_side and max(video.width, video.height) > max_side:
-        k = max_side / max(video.width, video.height)
-        video = replace(
-            video, width=max(2, round(video.width * k / 2) * 2), height=max(2, round(video.height * k / 2) * 2),
-            bit_rate=int(video.bit_rate * k * k),
-        )
+    check_ready(project, resolve_segments(project), output)
+    plan = plan_export(project, output, codec, window, max_side)
+    segments, clips, video, color_clip = plan.segments, plan.clips, plan.video, plan.color_clip
+    first_clip, has_audio, copy_audio = plan.first_clip, plan.has_audio, plan.copy_audio
+    if plan.reduced:
         print(f"Sortie réduite à {video.width}x{video.height}.")
     size = (video.width, video.height)
     if formats_differ(clips):
@@ -566,20 +634,14 @@ def render_project(
             f"Clips de formats différents : sortie en {video.width}x{video.height}, "
             f"{float(video.fps_fraction):.3f} i/s, {video.pix_fmt}."
         )
-    if codec == "source":
-        codec = video.codec if video.codec in ("h264", "hevc") else "hevc"
+    for note in plan.notes:
+        print(note["message"])
+    codec = plan.codec
     out_tb = video.tb
     choice = pick_encoder(codec, video, quality, encoder, out_tb)
     kind = "matériel" if choice.hardware else "logiciel"
     print(f"Encodeur vidéo : {choice.name} ({kind}), format {choice.pix_fmt}, qualité {quality}")
 
-    has_audio = any(project.clip(s.clip_id).audio for s in segments)
-    copy_audio = (
-        has_audio
-        and window is None
-        and can_copy_everything(project, segments)
-        and (first_clip.audio.codec in COPYABLE_AUDIO or output.suffix.lower() == ".mkv")
-    )
     total_frames = round(sum(s.duration for s in segments) * video.fps_fraction)
     progress = Progress("Rendu", total_frames, float(video.fps_fraction))
     indexes: dict[str, ZoneIndex] = {}
