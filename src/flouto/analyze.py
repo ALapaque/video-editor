@@ -310,9 +310,12 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             state = pj.ClipAnalysis(signature=signature, tracks=kept)
             project.analysis[clip.id] = state
         todo = needed_intervals(project, clip)
-        if not todo and state.analyzed:
+        if not todo and state.analyzed and project.clip_path(clip).exists():
             # Images hors des bornes annoncées que l'export écrirait : on les analyse aussi.
-            edges = unanalyzed_edge_frames(project, clip)
+            try:
+                edges = unanalyzed_edge_frames(project, clip)
+            except (av.FFmpegError, OSError):
+                edges = []  # fichier illisible : l'export le refusera de toute façon
             todo = intervals.normalize([(p, p + 1) for p in edges])
         if dash.missing_span(project, clip):
             print(f"{clip.id} : prolongation du suivi du compteur sur les nouveaux passages.")
