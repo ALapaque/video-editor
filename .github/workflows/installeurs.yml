@@ -240,11 +240,11 @@ jobs:
 
       # Situation de l'application installée (fiche R1) : le moteur y est lancé sans sortie
       # d'erreur utilisable. Modèles téléchargés dans un dossier neuf pour passer aussi par le
-      # téléchargement, puis courte analyse et export.
-      # À rendre bloquant dès que la correction de R1 est fusionnée
+      # téléchargement, puis courte analyse et export. Bloquant : un moteur qui ne sait pas
+      # travailler sans sortie d'erreur ne doit pas être publié (vérifié « réussi » sous
+      # Windows et sous macOS sur la pré-version v0.0.6).
       - name: Essai du moteur sans sortie d'erreur
         shell: bash
-        continue-on-error: true
         run: |
           ENGINE=./desktop/engine-dist/flouto-engine/flouto-engine
           export FLOUTO_MODELS="$RUNNER_TEMP/modeles-sans-sortie-erreur"
@@ -264,7 +264,7 @@ jobs:
             echo "### Essai du moteur sans sortie d'erreur (${{ runner.os }}) : $VERDICT"
             echo
             echo "Reproduit l'application installée, où le moteur n'a pas de sortie d'erreur (fiche R1)."
-            echo "Informatif pour l'instant : ce résultat n'empêche pas la publication."
+            echo "Bloquant : un échec empêche la publication."
             echo
             echo '```'
             tail -20 essai_sans_stderr.txt
