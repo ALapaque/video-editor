@@ -597,10 +597,13 @@ class Engine:
             self.save_review()
 
     def add_mark(self, body: dict) -> int:
-        """Pose un signalement de relecture : instant d'un clip, en secondes de temps source."""
+        """Pose un signalement de relecture : instant d'un clip, en secondes de temps source.
+
+        Accepté pendant un traitement (« il manque un flou ici » vu pendant la préparation d'un
+        aperçu) : il ne touche pas aux flous, et son enregistrement passe par le verrou du
+        projet, comme ceux des tâches de fond."""
         project = self.require()
         with self.lock:
-            self._busy_check()
             clip = project.clip(body["clip"])
             time = max(0.0, min(float(body["time"]), clip.video.duration_s))
             mark_id = max((m["id"] for m in project.marks), default=0) + 1
@@ -967,9 +970,12 @@ class Engine:
 
     # --- Traitements en arrière-plan --------------------------------------
 
+    def busy(self) -> bool:
+        return bool(self.job and self.job.state == "running")
+
     def _busy_check(self) -> None:
-        if self.job and self.job.state == "running":
-            raise ApiError("un traitement est déjà en cours.", 409)
+        if self.busy():
+            raise ApiError("un traitement est déjà en cours.", 409, "busy")
 
     def start(self, kind: str, label: str, work, undo: str | None = None) -> None:
         """Lance un traitement en arrière-plan. `undo` : nom sous lequel il pourra être annulé."""
@@ -1460,7 +1466,13 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/review" and method == "PUT":
                 self._edit("validation", lambda: engine.set_review_done(self._body()))
             elif route == "/api/marks" and method == "POST":
-                self._edit("signalement", lambda: {"created": engine.add_mark(self._body())})
+                if engine.busy():
+                    # Pendant un traitement : pas d'étape « Annuler ». Annuler ce signalement plus
+                    # tard restaurerait aussi l'état d'avant le traitement (flous qu'il a créés).
+                    created = engine.add_mark(self._body())
+                    self._json({**engine.state(), "created": created})
+                else:
+                    self._edit("signalement", lambda: {"created": engine.add_mark(self._body())})
             elif route == "/api/marks" and method == "DELETE":
                 self._edit("signalement retiré", lambda: engine.delete_mark(int(query["id"])))
             elif route == "/api/dash" and method == "POST":

@@ -4,6 +4,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -460,7 +461,8 @@ def test_a_damaged_project_no_longer_blocks_the_video(api, tmp_path, damage, cod
     state = api("POST", "/api/open", {"path": str(video), "recover": "backup"})
     assert state["recovered"]["action"] == "backup"
     aside = state["recovered"]["set_aside"]
-    assert aside.startswith(str(path) + ".illisible-") and open(aside, encoding="utf-8").read() == broken
+    assert aside.startswith(str(path) + ".illisible-")
+    assert Path(aside).read_text(encoding="utf-8") == broken
     assert [t["source"] for t in state["project"]["tracks"]["c1"]] == ["manual"]
 
     # repartir de zéro : nouveau projet pour la même vidéo, l'ancien fichier renommé
@@ -515,6 +517,33 @@ def test_export_never_replaces_a_file_without_confirmation(api, tmp_path):
     os.utime(orphan, (past, past))
     api("POST", "/api/open", {"path": str(api.project.path)})
     assert not orphan.exists() and recent.exists()
+
+
+def test_marks_are_accepted_during_a_job(api):
+    """« Il manque un flou ici » pendant la préparation d'un aperçu : le signalement est gardé
+    (fiche I6), même si la tâche de fond enregistre le projet au même moment."""
+    stop = threading.Event()
+
+    def work(job):
+        while not stop.is_set():
+            pj.save(api.project)  # comme une analyse qui enregistre son avancement
+        return "fini"
+
+    api.engine.start("proxy", "Préparation de l'aperçu", work)
+    created = [api("POST", "/api/marks", {"clip": "c1", "time": 0.5 + i / 10})["created"] for i in range(5)]
+    stop.set()
+    _wait(api.engine)
+    assert created == [1, 2, 3, 4, 5]
+    assert [m["id"] for m in pj.load(api.project.path).marks] == created
+    # pas d'étape « Annuler » : elle restaurerait aussi l'état d'avant le traitement
+    assert api("GET", "/api/state")["project"]["history"]["undo"] is None
+    # les autres corrections restent refusées pendant un traitement
+    stop.clear()
+    api.engine.start("proxy", "Préparation de l'aperçu", lambda job: stop.wait(5) and "")
+    status, body = _error(api, "DELETE", "/api/marks?id=1")
+    stop.set()
+    assert status == 409 and body["code"] == "busy" and body["error"] == "un traitement est déjà en cours."
+    _wait(api.engine)
 
 
 def _wait(engine):
