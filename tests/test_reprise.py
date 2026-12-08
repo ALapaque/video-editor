@@ -110,6 +110,21 @@ def test_frames_beyond_the_end_are_announced_as_left_to_analyze(beyond_the_end, 
     assert needed_intervals(project, clip) == []  # sans `edges` : l'export les refuse à part
 
 
+def test_the_interface_is_told_to_analyze_frames_beyond_the_end(beyond_the_end):
+    """L'export refuse ces images tant qu'elles ne sont pas analysées : l'état envoyé à
+    l'interface doit donc dire que l'analyse reste à faire, sinon le mode simple n'offre aucune
+    issue. Une fois analysées, l'état ne demande plus rien."""
+    from flouto import analyze
+    from flouto.server import Engine
+
+    analyze._outside_cache.clear()
+    project = beyond_the_end
+    engine = Engine(project)
+    assert engine.state()["project"]["clips"][0]["needs_analysis"] is True
+    analyze_project(project, detect_fn=FakeDetector())
+    assert engine.state()["project"]["clips"][0]["needs_analysis"] is False
+
+
 def test_missing_file_never_raises(beyond_the_end, tmp_path):
     project, clip = beyond_the_end, beyond_the_end.clips[0]
     project.clip_path(clip).rename(tmp_path / "ailleurs.mp4")
