@@ -19,7 +19,7 @@ import contextlib
 import io
 import platform
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -42,6 +42,10 @@ FADE_S = 0.008  # fondu audio à chaque point de coupe ou de silence
 COPYABLE_AUDIO = {"aac", "mp3", "mp3float", "ac3", "eac3", "alac"}
 DEBUG_COLORS = {"face": (60, 220, 60), "plate": (60, 200, 255), "dash": (255, 90, 200), "manual": (255, 255, 255)}  # RVB
 
+
+# Formats 4:2:2 et leur équivalent 4:2:0 à la même profondeur : un fichier 4:2:2 (H.264 « High
+# 4:2:2 », HEVC « Rext ») ne se lit ni dans un navigateur, ni sur la plupart des téléphones.
+CHROMA_420 = {"yuv422p": "yuv420p", "yuvj422p": "yuvj420p", "yuv422p10le": "yuv420p10le"}
 
 # Format planaire équivalent aux formats semi-planaires des encodeurs matériels.
 PLANAR_OF = {"nv12": "yuv420p", "p010le": "yuv420p10le"}
@@ -235,6 +239,7 @@ def encoder_candidates(
     qp = str(crf)
     hw_fmt = "p010le" if ten_bit else "nv12"
     sw_fmt = video.pix_fmt if video.pix_fmt in SUPPORTED_FORMATS else "yuv420p"
+    sw_fmt = CHROMA_420.get(sw_fmt, sw_fmt)  # le 4:2:2 est très mal lu : sortie 4:2:0
     if codec == "h264" and ten_bit:
         sw_fmt = "yuv420p"  # le H.264 10 bits est très mal lu : sortie 8 bits
     bitrate = _target_bitrate(video, codec, quality)
@@ -278,7 +283,10 @@ def encoder_candidates(
     return chosen
 
 
-def _configure(stream: av.VideoStream, choice: EncoderChoice, video: pj.VideoInfo, tb: Fraction, src=None):
+def _configure(
+    stream: av.VideoStream, choice: EncoderChoice, video: pj.VideoInfo, tb: Fraction, src=None,
+    traits: SourceTraits | None = None,
+):
     cc = stream.codec_context
     cc.width, cc.height = video.width, video.height
     cc.pix_fmt = choice.pix_fmt
@@ -294,6 +302,25 @@ def _configure(stream: av.VideoStream, choice: EncoderChoice, video: pj.VideoInf
         for attr in ("color_range", "colorspace", "color_primaries", "color_trc"):
             with contextlib.suppress(AttributeError, ValueError, TypeError):
                 setattr(cc, attr, getattr(src, attr))
+    if traits is not None:
+        if traits.rgb:
+            # Image RVB convertie en YUV par `reformat` (matrice BT.601, plage complète : mesuré) :
+            # l'étiquette « gbr » de la source serait fausse.
+            with contextlib.suppress(AttributeError, ValueError, TypeError):
+                cc.colorspace, cc.color_range = 6, 2  # SMPTE 170M (BT.601), plage complète
+        if traits.sar is not None:
+            cc.sample_aspect_ratio = traits.sar  # image anamorphique : pas d'image écrasée
+        if traits.interlaced and choice.name == "libx264":
+            field = "tff=1" if traits.top_first else "bff=1"
+            params = choice.options.get("x264-params", "")
+            cc.options = {**cc.options, "x264-params": f"{params}:{field}" if params else field}
+            with contextlib.suppress(AttributeError, ValueError, TypeError):
+                cc.field_order = 2 if traits.top_first else 3
+        if choice.name == "libx265" and traits.master_display:
+            extra = f"hdr10=1:master-display={traits.master_display}"
+            if traits.max_cll:
+                extra += f":max-cll={traits.max_cll}"
+            cc.options = {**cc.options, "x265-params": f"{cc.options.get('x265-params', '')}:{extra}".lstrip(":")}
 
 
 def _works(choice: EncoderChoice, video: pj.VideoInfo, tb: Fraction) -> str | None:
@@ -544,6 +571,61 @@ def process_frame(
     return frame
 
 
+# --- Caractéristiques d'affichage de la source ----------------------------
+
+
+@dataclass
+class SourceTraits:
+    """Ce qu'il faut recopier pour que l'export s'affiche comme la source (première image)."""
+
+    interlaced: bool = False
+    top_first: bool = True
+    sar: Fraction | None = None  # proportions des pixels, si elles ne sont pas carrées
+    rgb: bool = False  # image stockée en RVB (convertie en YUV à l'export)
+    master_display: str = ""  # métadonnées HDR statiques, au format des réglages de x265
+    max_cll: str = ""
+
+
+def _rationals(data: bytes, count: int) -> list[Fraction]:
+    values = np.frombuffer(data[: 8 * count], dtype="<i4").reshape(count, 2)
+    return [Fraction(int(n), int(d)) if d else Fraction(0) for n, d in values]
+
+
+def source_traits(path: Path) -> SourceTraits:
+    """Entrelacement, proportions des pixels, RVB et métadonnées HDR statiques de la source."""
+    traits = SourceTraits()
+    try:
+        with av.open(str(path)) as container:
+            stream = container.streams.video[0]
+            cc = stream.codec_context
+            sar = stream.sample_aspect_ratio or cc.sample_aspect_ratio
+            if sar and sar != 1:
+                traits.sar = Fraction(sar)
+            traits.rgb = (cc.pix_fmt or "").startswith(("gbr", "rgb", "bgr")) or cc.colorspace == 0
+            field = cc.field_order or 0  # 1 progressif, 2 et 4 : haut d'abord, 3 et 5 : bas d'abord
+            frame = next(container.decode(stream), None)
+            if frame is not None:
+                traits.interlaced = bool(frame.interlaced_frame) or field in (2, 3, 4, 5)
+                traits.top_first = field not in (3, 5)
+                side = {sd.type.name: bytes(sd) for sd in frame.side_data.values()} if frame.side_data else {}
+                md = side.get("MASTERING_DISPLAY_METADATA")
+                if md and len(md) >= 88 and int.from_bytes(md[80:84], "little"):
+                    r, g, b = (_rationals(md[i * 16 : i * 16 + 16], 2) for i in range(3))
+                    wp = _rationals(md[48:64], 2)
+                    lo, hi = _rationals(md[64:80], 2)
+                    c = [round(x * 50000) for x in (*g, *b, *r, *wp)]
+                    traits.master_display = (
+                        f"G({c[0]},{c[1]})B({c[2]},{c[3]})R({c[4]},{c[5]})WP({c[6]},{c[7]})"
+                        f"L({round(hi * 10000)},{round(lo * 10000)})"
+                    )
+                cll = side.get("CONTENT_LIGHT_LEVEL")
+                if cll and len(cll) >= 8:
+                    traits.max_cll = f"{int.from_bytes(cll[0:4], 'little')},{int.from_bytes(cll[4:8], 'little')}"
+    except (av.FFmpegError, OSError, StopIteration, ValueError):
+        pass
+    return traits
+
+
 # --- Préparation de l'export ----------------------------------------------
 
 
@@ -562,6 +644,7 @@ class ExportPlan:
     reduced: bool  # sortie réduite (`max_side`)
     # Ce que l'utilisateur doit savoir avant d'exporter : {"code", "message"} (codes stables).
     notes: list[dict]
+    traits: SourceTraits = field(default_factory=SourceTraits)  # affichage du clip de référence
 
 
 def _channels_name(channels: int) -> str:
@@ -639,7 +722,27 @@ def plan_export(
                         f"sera réduit en {_channels_name(kept)}."
                     ),
                 })
-    return ExportPlan(segments, clips, first_clip, video, color_clip, codec, has_audio, copy_audio, reduced, notes)
+    traits = source_traits(project.clip_path(color_clip)) if project.clip_path(color_clip).exists() else SourceTraits()
+    if traits.interlaced:
+        notes.append({
+            "code": "interlaced",
+            "message": (
+                "Vidéo entrelacée (caméscope) : elle reste entrelacée et marquée comme telle, les lecteurs "
+                "la désentrelacent. La détection travaille sur les images entrelacées."
+                if codec == "h264" else
+                "Vidéo entrelacée (caméscope) : en H.265, elle sera marquée progressive et peut montrer "
+                "un effet de peigne. Choisissez H.264 pour la garder entrelacée."
+            ),
+        })
+    if video.pix_fmt in CHROMA_420:
+        notes.append({
+            "code": "chroma_420",
+            "message": "La vidéo source est en couleurs 4:2:2 : la vidéo floutée sera en 4:2:0, le format "
+                       "que tous les lecteurs savent lire (couleurs à peine moins fines).",
+        })
+    return ExportPlan(
+        segments, clips, first_clip, video, color_clip, codec, has_audio, copy_audio, reduced, notes, traits
+    )
 
 
 CODEC_NAMES = {
@@ -701,6 +804,8 @@ def render_project(
         print(note["message"])
     codec = plan.codec
     out_tb = video.tb
+    if plan.traits.interlaced and codec == "h264" and encoder == "auto":
+        encoder = "software"  # seul libx264 sait garder une vidéo entrelacée
     choice = pick_encoder(codec, video, quality, encoder, out_tb)
     kind = "matériel" if choice.hardware else "logiciel"
     print(f"Encodeur vidéo : {choice.name} ({kind}), format {choice.pix_fmt}, qualité {quality}")
@@ -721,7 +826,9 @@ def render_project(
         with av.open(str(partial), "w") as out:
             with av.open(str(project.clip_path(color_clip))) as src:
                 vstream = out.add_stream(choice.name, rate=video.fps_fraction)
-                _configure(vstream, choice, video, out_tb, src.streams.video[0].codec_context)
+                same = not formats_differ(clips)  # proportions des pixels valables pour la sortie
+                _configure(vstream, choice, video, out_tb, src.streams.video[0].codec_context,
+                           plan.traits if same else replace(plan.traits, sar=None))
 
             def encode(frame: av.VideoFrame, out_pts: int) -> None:
                 frame.pts, frame.time_base = out_pts, out_tb

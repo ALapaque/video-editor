@@ -162,6 +162,85 @@ def test_estimated_size_follows_quality_and_is_offered_before_export(tmp_path):
     assert abs(answer["duration"] - N / 30) < 0.01
 
 
+# --- F5 : affichage de la source ------------------------------------------------------------------
+
+
+def _special(path, codec="libx264", pix_fmt="yuv420p", options=None, sar=None, frames=N):
+    """Clip à caractéristiques d'affichage particulières (même scène numérotée que `clips.py`)."""
+    from fractions import Fraction
+
+    from clips import scene
+
+    with av.open(str(path), "w") as out:
+        v = out.add_stream(codec, rate=30)
+        v.width, v.height, v.pix_fmt = W, H, pix_fmt
+        v.codec_context.options = dict(options or {})
+        if sar is not None:
+            v.codec_context.sample_aspect_ratio = sar
+        for i in range(frames):
+            frame = av.VideoFrame.from_ndarray(scene(i), format="rgb24").reformat(format=pix_fmt)
+            frame.pts, frame.time_base = i, Fraction(1, 30)
+            for p in v.encode(frame):
+                out.mux(p)
+        for p in v.encode(None):
+            out.mux(p)
+    return path
+
+
+class _Info:
+    pass
+
+
+def _stream(out):
+    """(proportions des pixels, format, ordre des trames, première image) de la vidéo exportée."""
+    with av.open(str(out)) as c:
+        s = c.streams.video[0]
+        cc = s.codec_context
+        info = _Info()
+        info.sample_aspect_ratio = s.sample_aspect_ratio or cc.sample_aspect_ratio
+        info.pix_fmt, info.field_order = cc.pix_fmt, cc.field_order
+        frame = next(c.decode(s))
+        return info, info, frame
+
+
+def test_anamorphic_pixels_keep_their_proportions(tmp_path):
+    from fractions import Fraction
+
+    clip = _special(tmp_path / "ana.mp4", sar=Fraction(4, 3))
+    _, out = _export(tmp_path, clip, cuts=True)
+    s, cc, _ = _stream(out)
+    assert Fraction(s.sample_aspect_ratio) == Fraction(4, 3)
+
+
+def test_interlaced_source_stays_marked_interlaced(tmp_path):
+    clip = _special(tmp_path / "i.mp4", options={"x264-params": "tff=1:log-level=error", "flags": "+ilme+ildct"})
+    project = make_project(tmp_path, clip)
+    plan = plan_export(project, tmp_path / "x.mp4")
+    assert plan.traits.interlaced and "interlaced" in [n["code"] for n in plan.notes]
+    _, out = _export(tmp_path, clip)
+    _, cc, frame = _stream(out)
+    assert frame.interlaced_frame and cc.field_order in (2, 4)  # haut d'abord
+
+
+def test_422_source_is_exported_in_420(tmp_path):
+    clip = _special(tmp_path / "422.mp4", pix_fmt="yuv422p")
+    plan = plan_export(make_project(tmp_path, clip), tmp_path / "x.mp4")
+    assert "chroma_420" in [n["code"] for n in plan.notes]
+    _, out = _export(tmp_path, clip)
+    assert _stream(out)[1].pix_fmt == "yuv420p"
+
+
+def test_hdr10_static_metadata_is_kept(tmp_path):
+    if not FORMATS["hevc-groupes-ouverts"].available():
+        pytest.skip("encodeur libx265 absent")
+    params = ("log-level=error:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+              "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400")
+    clip = _special(tmp_path / "hdr.mp4", codec="libx265", pix_fmt="yuv420p10le", options={"x265-params": params})
+    _, out = _export(tmp_path, clip)
+    kinds = {sd.type.name for sd in _stream(out)[2].side_data.values()}
+    assert {"MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL"} <= kinds
+
+
 def test_codes_survive(tmp_path):
     """Témoin : les clips de ce fichier portent bien leur numéro d'image."""
     clip = make_clip(tmp_path / "t.mp4", FORMATS["mp4"], frames=3)
