@@ -8,14 +8,16 @@ reste dans le moteur Python, et le fichier projet reste la seule source de véri
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import json
+import logging
 import mimetypes
 import os
 import subprocess
 import sys
 import threading
 import time
-import traceback
 import urllib.parse
 from dataclasses import asdict, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,7 +26,19 @@ from pathlib import Path
 import av
 import cv2
 
-from . import batch, confirm, contour, dash, library, media, names, progress, training, tuning
+from . import (
+    __version__,
+    batch,
+    confirm,
+    contour,
+    dash,
+    library,
+    media,
+    names,
+    progress,
+    training,
+    tuning,
+)
 from . import project as pj
 from .analyze import (
     PRESETS,
@@ -67,10 +81,73 @@ EXPORT_PRESETS = {
 }
 
 
+# Journal du moteur. Sa destination (fichier, sortie d'erreur) est réglée ailleurs : ici on ne
+# fait qu'y écrire, jamais sur `sys.stderr` directement (absente dans l'application Windows).
+log = logging.getLogger("flouto")
+
+# Seules adresses sous lesquelles le moteur accepte d'être appelé (en-tête `Host`) : une page web
+# qui ferait pointer son propre nom de domaine vers 127.0.0.1 (« DNS rebinding ») est refusée.
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+
+
 class ApiError(Exception):
-    def __init__(self, message: str, status: int = 400):
+    """Erreur renvoyée à l'interface : `{"error": message, "code": code, **extra}`.
+    `code` est stable : l'interface le reconnaît sans dépendre du texte."""
+
+    def __init__(self, message: str, status: int = 400, code: str | None = None, **extra):
         super().__init__(message)
         self.status = status
+        self.code = code
+        self.extra = extra
+
+    def to_json(self) -> dict:
+        doc = {"error": str(self), **self.extra}
+        if self.code:
+            doc["code"] = self.code
+        return doc
+
+
+# Erreurs du système traduites en phrases (les codes Windows 39 et 112 : disque plein).
+_DISK_FULL = {errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_WIN_DISK_FULL = {39, 112}
+
+
+def _filename(exc: BaseException) -> str:
+    name = getattr(exc, "filename", None)
+    return f" ({name})" if name else ""
+
+
+def describe_error(exc: BaseException) -> ApiError:
+    """Traduit une erreur imprévue en message français lisible, avec un code stable :
+    `not_found`, `permission`, `read_only`, `disk_full`, `video_unreadable`, `file_error`,
+    `internal`."""
+    if isinstance(exc, ApiError):
+        return exc
+    where = _filename(exc)
+    if isinstance(exc, OSError) and (exc.errno in _DISK_FULL or getattr(exc, "winerror", None) in _WIN_DISK_FULL):
+        return ApiError("Le disque est plein : libérez de la place, puis recommencez.", 507, "disk_full")
+    if isinstance(exc, OSError) and exc.errno == errno.EROFS:
+        return ApiError(
+            f"Ce dossier est en lecture seule{where} (carte mémoire verrouillée, disque réseau) :"
+            " copiez la vidéo dans un dossier où vous pouvez écrire.", 403, "read_only",
+        )
+    if isinstance(exc, FileNotFoundError):
+        return ApiError(f"Fichier introuvable{where} : a-t-il été déplacé ou renommé ?", 404, "not_found")
+    if isinstance(exc, PermissionError):
+        return ApiError(
+            f"Accès refusé{where} : le fichier est peut-être ouvert dans un autre programme, ou le"
+            " dossier est en lecture seule (carte mémoire verrouillée, disque réseau).", 403, "permission",
+        )
+    if isinstance(exc, av.FFmpegError):
+        return ApiError(
+            f"Fichier vidéo illisible{where} : il est peut-être abîmé, ou dans un format non pris en charge.",
+            422, "video_unreadable",
+        )
+    if isinstance(exc, OSError):
+        return ApiError(f"Le fichier{where} n'a pas pu être lu ou écrit.", 500, "file_error")
+    return ApiError(
+        "Erreur inattendue du moteur. Le détail a été noté dans le journal de Flouto.", 500, "internal"
+    )
 
 
 class Job:
@@ -119,6 +196,17 @@ class Engine:
         self._estimate: tuple[tuple, dict] | None = None  # (état mesuré, résultat)
 
     # --- Projet -----------------------------------------------------------
+
+    def health(self) -> dict:
+        """Réponse légère pour l'application de bureau : le moteur répond-il, et que fait-il ?
+        Ne prend aucun verrou et ne lit pas le projet : elle répond même pendant un long
+        enregistrement ou un long calcul."""
+        job = self.job
+        return {
+            "ok": True,
+            "version": __version__,
+            "job": None if job is None else {"kind": job.kind, "state": job.state, "label": job.label},
+        }
 
     def require(self) -> pj.Project:
         if self.project is None:
@@ -811,11 +899,15 @@ class Engine:
                 job.message = message or ""
             except progress.Cancelled:
                 job.state, job.message = "cancelled", "Traitement annulé."
-            except (RenderError, ApiError, ValueError, RuntimeError, OSError) as exc:
+            except (OSError, av.FFmpegError) as exc:
+                # message du système (souvent en anglais) : traduit, détail dans le journal
+                log.warning("traitement « %s » : %r", job.kind, exc, exc_info=True)
+                job.state, job.message = "error", str(describe_error(exc))
+            except (RenderError, ApiError, ValueError, RuntimeError) as exc:
                 job.state, job.message = "error", str(exc)
             except Exception as exc:  # noqa: BLE001 - toute erreur doit remonter à l'interface
-                traceback.print_exc()
-                job.state, job.message = "error", f"{type(exc).__name__} : {exc}"
+                log.exception("erreur imprévue pendant le traitement « %s »", job.kind)
+                job.state, job.message = "error", str(describe_error(exc))
             finally:
                 progress.hook = None
                 job.finished = int(time.time())
@@ -1099,6 +1191,21 @@ def browse(directory: str | None, engine: Engine) -> dict:
     }
 
 
+def host_is_local(value: str | None) -> bool:
+    """En-tête `Host` désignant cette machine : 127.0.0.1, localhost ou [::1], port facultatif."""
+    host = (value or "").strip().lower()
+    if host.startswith("["):
+        name, _, rest = host.partition("]")
+        name += "]"
+        port = rest[1:] if rest.startswith(":") else (None if not rest else "x")
+    else:
+        name, colon, port = host.partition(":")
+        port = port if colon else None
+    if port is not None and not (port.isdigit() and 0 < int(port) < 65536):
+        return False
+    return name in LOCAL_HOSTS
+
+
 class Handler(BaseHTTPRequestHandler):
     engine: Engine
     protocol_version = "HTTP/1.1"
@@ -1138,7 +1245,15 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))
 
     def _local_only(self) -> None:
-        """Refuse les requêtes émises par une autre page web que l'interface elle-même."""
+        """Refuse les requêtes émises par une autre page web que l'interface elle-même.
+
+        - `Host` : seulement 127.0.0.1, localhost ou [::1] (avec ou sans port). Une page qui
+          ferait pointer son nom de domaine vers cette machine (« DNS rebinding ») envoie son
+          propre nom : refusée, lectures comprises.
+        - `Origin`, s'il est présent : seulement une page de cette machine ou de l'application."""
+        if not host_is_local(self.headers.get("Host")):
+            raise ApiError("adresse refusée : Flouto ne répond qu'aux pages de cet ordinateur.", 403,
+                           "host_refused")
         origin = self.headers.get("Origin")
         if origin:
             host = urllib.parse.urlparse(origin).hostname
@@ -1206,7 +1321,9 @@ class Handler(BaseHTTPRequestHandler):
         self._read_body()
         try:
             self._local_only()
-            if route == "/api/state" and method == "GET":
+            if route == "/api/health" and method == "GET":
+                self._json(engine.health())
+            elif route == "/api/state" and method == "GET":
                 self._json(engine.state())
             elif route == "/api/browse" and method == "GET":
                 self._json(browse(query.get("dir"), engine))
@@ -1351,11 +1468,22 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raise ApiError("adresse inconnue.", 404)
         except ApiError as exc:
-            self._json({"error": str(exc)}, exc.status)
-        except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            self._json({"error": f"requête invalide : {exc}"}, 400)
+            self._reply_error(exc)
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            pass  # le navigateur a abandonné la requête : personne à qui répondre
+        except (OSError, av.FFmpegError) as exc:
+            # fichier déplacé, dossier en lecture seule, disque plein, vidéo illisible…
+            log.warning("%s %s : %r", method, route, exc, exc_info=True)
+            self._reply_error(describe_error(exc))
+        except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            self._reply_error(ApiError(f"requête invalide : {exc}", 400, "invalid"))
+        except Exception as exc:  # noqa: BLE001 - jamais de connexion fermée sans réponse
+            log.exception("erreur imprévue : %s %s", method, route)
+            self._reply_error(describe_error(exc))
+
+    def _reply_error(self, exc: ApiError) -> None:
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self._json(exc.to_json(), exc.status)
 
     def do_GET(self) -> None:  # noqa: N802
         self._handle("GET")

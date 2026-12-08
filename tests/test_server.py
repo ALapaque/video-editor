@@ -324,3 +324,130 @@ def test_dash_scope_is_validated_and_min_hits_is_a_setting(api):
     state = api("PUT", "/api/settings", {"blur": {"min_hits": 1}})
     assert state["project"]["settings"]["blur"]["min_hits"] == 1
     assert pj.load(api.project.path).blur_settings.min_hits == 1
+
+
+def test_requests_for_another_host_name_are_refused(api):
+    """« DNS rebinding » : une page web fait pointer son nom vers 127.0.0.1. Le navigateur envoie
+    alors son propre nom dans `Host`, sans `Origin` sur les lectures : tout est refusé (fiche S1)."""
+    evil = {"Host": "site-malveillant.example:8890"}
+    for path in ("/api/state", "/api/browse?dir=/", "/api/recent", "/api/frame?clip=c1&frame=0", "/api/health"):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            api("GET", path, headers=evil)
+        assert error.value.code == 403, path
+        assert json.loads(error.value.read())["code"] == "host_refused"
+    with pytest.raises(urllib.error.HTTPError) as error:
+        api("PUT", "/api/montage", {"timeline": []}, headers=evil)
+    assert error.value.code == 403 and len(pj.load(api.project.path).timeline) == 1
+    for host in ("127.0.0.1", "localhost:1234", "[::1]:8890", "LOCALHOST"):
+        assert api("GET", "/api/health", headers={"Host": host})["ok"] is True
+    for host in ("127.0.0.1.evil.example", "localhost:abc", "[::1]x", "127.0.0.1:0", "evil.example:127.0.0.1"):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            api("GET", "/api/health", headers={"Host": host})
+        assert error.value.code == 403, host
+
+
+def test_health_is_light_and_describes_the_running_job(api, monkeypatch):
+    from flouto import __version__
+
+    assert api("GET", "/api/health") == {"ok": True, "version": __version__, "job": None}
+    started, release = threading.Event(), threading.Event()
+
+    def work(job):
+        started.set()
+        release.wait(5)
+        return "fini"
+
+    api.engine.start("analyze", "Analyse", work)
+    started.wait(5)
+    # le projet n'est pas lu, aucun verrou n'est pris : réponse même si l'état est inutilisable
+    # et pendant qu'un autre fil tient le verrou du projet (long enregistrement)
+    monkeypatch.setattr(api.engine, "state", lambda: 1 / 0)
+    result = {}
+    with api.engine.lock:
+        t = threading.Thread(target=lambda: result.update(api("GET", "/api/health")))
+        t.start()
+        t.join(5)
+    release.set()
+    assert result["job"] == {"kind": "analyze", "state": "running", "label": "Analyse"}
+
+
+def _error(call, method, path, body=None):
+    with pytest.raises(urllib.error.HTTPError) as error:
+        call(method, path, body)
+    return error.value.code, json.loads(error.value.read())
+
+
+def test_unexpected_errors_get_a_readable_answer(api, tmp_path, monkeypatch, caplog):
+    """Toute erreur imprévue donne une réponse JSON en français, jamais une connexion fermée
+    sans réponse (« moteur injoignable »), et la trace complète part dans le journal (fiche R3)."""
+    import errno
+    import logging
+
+    import av
+
+    # vidéo source déplacée : l'image exacte ne peut plus être lue
+    (tmp_path / "clip.mp4").rename(tmp_path / "ailleurs.mp4")
+    status, body = _error(api, "GET", "/api/frame?clip=c1&frame=3")
+    assert status == 404 and body["code"] == "not_found" and "déplacé ou renommé" in body["error"]
+    (tmp_path / "ailleurs.mp4").rename(tmp_path / "clip.mp4")
+
+    def failing(exc):
+        def save(project, path=None):
+            raise exc
+        return save
+
+    cases = [
+        (PermissionError(errno.EACCES, "Permission denied", "x.json"), 403, "permission"),
+        (OSError(errno.EROFS, "Read-only file system", "x.json"), 403, "read_only"),
+        (OSError(errno.ENOSPC, "No space left on device"), 507, "disk_full"),
+    ]
+    for exc, code, name in cases:
+        monkeypatch.setattr(pj, "save", failing(exc))
+        status, body = _error(api, "PUT", "/api/montage", {"timeline": []})
+        assert (status, body["code"]) == (code, name)
+        assert "Errno" not in body["error"] and "denied" not in body["error"]
+    monkeypatch.undo()
+
+    def unreadable(*args, **kwargs):
+        raise av.error.InvalidDataError(1094995529, "Invalid data found when processing input", "clip.mp4")
+
+    monkeypatch.setattr(api.engine, "frame_jpeg", unreadable)
+    status, body = _error(api, "GET", "/api/frame?clip=c1&frame=3")
+    assert status == 422 and body["code"] == "video_unreadable" and "illisible" in body["error"]
+
+    # erreur de programmation : message lisible, trace complète dans le journal « flouto »
+    monkeypatch.setattr(api.engine, "state", lambda: None.absent)
+    with caplog.at_level(logging.ERROR, logger="flouto"):
+        status, body = _error(api, "GET", "/api/state")
+    assert status == 500 and body["code"] == "internal" and "journal" in body["error"]
+    assert any(r.exc_info and r.exc_info[0] is AttributeError for r in caplog.records)
+    assert api("GET", "/api/health")["ok"] is True  # le moteur répond toujours
+
+
+def _wait(engine):
+    import time
+
+    for _ in range(250):
+        if engine.job.state != "running":
+            return
+        time.sleep(0.02)
+
+
+def test_system_errors_in_a_job_are_translated(api, caplog):
+    import errno
+
+    def full(job):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    api.engine.start("render", "Rendu", full)
+    _wait(api.engine)
+    assert api.engine.job.state == "error"
+    assert api.engine.job.message == "Le disque est plein : libérez de la place, puis recommencez."
+
+    def bug(job):
+        raise AttributeError("'NoneType' object has no attribute 'write'")
+
+    api.engine.start("proxy", "Aperçu", bug)
+    _wait(api.engine)
+    assert api.engine.job.state == "error" and "NoneType" not in api.engine.job.message
+    assert any("NoneType" in str(r.exc_info[1]) for r in caplog.records if r.exc_info)
