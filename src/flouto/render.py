@@ -769,17 +769,25 @@ def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debu
         a = src.streams.audio[0]
         v.thread_type = "AUTO"
         audio_out = out.add_stream_from_template(a)
+        # Horodatages ramenés à zéro : une source qui commence à 5 s (ou un flux de transport, à
+        # 1,467 s) donnerait sinon un export avec du vide en tête et une durée fausse. Le son est
+        # décalé du même temps, l'écart entre son et image est gardé.
+        shift_v = clip.video.start_pts
+        shift_a = round(Fraction(shift_v) * clip.video.tb / a.time_base)
         for packet in src.demux(v, a):
             if packet.stream is a:
                 if packet.dts is None:
                     continue
+                packet.dts -= shift_a
+                if packet.pts is not None:
+                    packet.pts -= shift_a
                 packet.stream = audio_out
                 out.mux(packet)
                 continue
             for frame in packet.decode():
                 if frame.pts is None:
                     continue
-                pts = frame.pts
+                pts = frame.pts - shift_v
                 ready = process_frame(
                     upright(frame), index, project.blur_settings, clip.video, choice.pix_fmt, debug, size
                 )

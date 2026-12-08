@@ -176,6 +176,14 @@ def probe(path: Path) -> tuple[VideoInfo, AudioInfo | None]:
                 width, height = height, width  # dimensions affichées : l'image sera redressée
         except (StopIteration, av.FFmpegError):
             pass
+        # Fin réelle : certains conteneurs (MKV qui ne commence pas à zéro, par exemple) annoncent
+        # une durée comptée depuis zéro, d'où une frise qui dépasse la dernière image. On ne fait
+        # que raccourcir une fin manifestement trop loin (plus d'une image) ; les images placées
+        # au-delà d'une fin annoncée trop tôt sont traitées par `frames_outside`.
+        real = _real_end(container, v, start, end)
+        if real is not None and real < end - 1 / (fps * tb):
+            end = real
+            frames = v.frames or round((end - start) * tb * fps)
         video = VideoInfo(
             codec=v.codec_context.name,
             width=width,
@@ -200,6 +208,24 @@ def probe(path: Path) -> tuple[VideoInfo, AudioInfo | None]:
                 bit_rate=int(a.bit_rate or 0),
             )
         return video, audio
+
+
+def _real_end(container: av.container.InputContainer, stream, start: int, end: int) -> int | None:
+    """PTS de fin (exclusif) de la dernière image réellement présente, d'après les paquets de la
+    fin du fichier (sans décoder). None si on ne peut pas le savoir."""
+    nominal = round(1 / (Fraction(stream.average_rate or stream.guessed_rate or 30) * stream.time_base))
+    try:
+        container.seek(int(max(start, end - round(2 / stream.time_base))), stream=stream, backward=True,
+                       any_frame=False)
+        last = None
+        for packet in container.demux(stream):
+            if packet.pts is None:
+                continue
+            stop = packet.pts + (packet.duration or nominal)
+            last = stop if last is None else max(last, stop)
+        return last
+    except av.FFmpegError:
+        return None
 
 
 # Recul maximal essayé avant de repartir du début du fichier (voir `FrameReader`).

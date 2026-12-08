@@ -97,6 +97,29 @@ def test_odd_dimensions_are_exported_one_pixel_smaller(tmp_path, cuts):
         assert detail(f[y1:y2, x1 : min(x2, W - 2)]) < 8, f"image {i} : objet net"
 
 
+# --- F6 : source qui ne commence pas à zéro ------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["mp4", "mkv", "ts", "flv"])
+def test_source_starting_late_is_exported_from_zero_with_its_real_length(tmp_path, name):
+    fmt = FORMATS[name]
+    clip = make_clip(tmp_path / ("tard" + fmt.suffix), fmt, frames=N, first_pts=150)  # début à 5 s
+    project = make_project(tmp_path, clip)
+    video = project.clips[0].video
+    assert video.frames == N and abs(video.duration_s - N / 30) < 0.02  # ni 7 s ni 210 images
+    assert analyze_project(project, detect_fn=FakeDetector())
+    out = tmp_path / "out.mp4"
+    render_project(project, out, quality=100, encoder="software")  # sans coupe : son recopié
+    with av.open(str(out)) as c:
+        frames = list(c.decode(video=0))
+        assert float(frames[0].pts * frames[0].time_base) < 0.05  # pas de vide en tête
+        assert c.duration / 1e6 < N / 30 + 0.1
+    with av.open(str(out)) as c:
+        audio = next(c.decode(audio=0))
+        assert abs(float(audio.pts * audio.time_base)) < 0.05  # son toujours calé sur l'image
+    assert [read_code(f.to_ndarray(format="rgb24")) for f in frames] == list(range(N))
+
+
 def test_codes_survive(tmp_path):
     """Témoin : les clips de ce fichier portent bien leur numéro d'image."""
     clip = make_clip(tmp_path / "t.mp4", FORMATS["mp4"], frames=3)
