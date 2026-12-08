@@ -327,6 +327,21 @@ def test_dash_scope_is_validated_and_min_hits_is_a_setting(api):
     assert pj.load(api.project.path).blur_settings.min_hits == 1
 
 
+def test_settings_requests_are_bounded(api):
+    """Une requête ne peut pas rendre le flou transparent : chaque réglage reste dans sa plage
+    sûre (fiche Z8) ; les valeurs de l'interface passent telles quelles."""
+    state = api("PUT", "/api/settings", {"blur": {"cells": 400, "margin": -1, "extend_s": -2, "face_min_score": 3}})
+    blur = state["project"]["settings"]["blur"]
+    assert (blur["cells"], blur["margin"], blur["extend_s"], blur["face_min_score"]) == (5, 0.0, 0.0, 0.9)
+    assert pj.load(api.project.path).blur_settings.cells == 5
+    state = api("PUT", "/api/settings", {"blur": {"margin": 0.35, "extend_s": 1.5, "face_min_score": 0.05}})
+    blur = state["project"]["settings"]["blur"]
+    assert (blur["margin"], blur["extend_s"], blur["face_min_score"]) == (0.35, 1.5, 0.05)
+    state = api("PUT", "/api/settings", {"analysis": {"detect_every": 0, "conf_new": 0}})
+    analysis = state["project"]["settings"]["analysis"]
+    assert (analysis["detect_every"], analysis["conf_new"]) == (1, 0.01)
+
+
 def test_requests_for_another_host_name_are_refused(api):
     """« DNS rebinding » : une page web fait pointer son nom vers 127.0.0.1. Le navigateur envoie
     alors son propre nom dans `Host`, sans `Origin` sur les lectures : tout est refusé (fiche S1)."""

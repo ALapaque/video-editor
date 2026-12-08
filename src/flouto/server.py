@@ -813,6 +813,10 @@ class Engine:
                     elif isinstance(current, float):
                         value = float(value)
                     setattr(target, key, value)
+            # Plages sûres : une valeur extrême (requête, fichier modifié) ne rend jamais le flou
+            # transparent ni l'analyse aveugle ; elle est ramenée à la borne la plus proche.
+            pj.bounded(project.analysis_settings)
+            pj.bounded(project.blur_settings)
             if manual:
                 project.preset = matching_preset(project)  # « perso » si plus aucun ne correspond
             refresh_review(project)  # le score minimal change les passages à vérifier

@@ -174,6 +174,47 @@ def test_old_motoblur_project_still_loads(tmp_path):
     assert len(old.analysis["c1"].tracks) == 2 and old.marks == []
 
 
+def test_settings_from_a_hand_edited_file_are_bounded(tmp_path):
+    """Un projet modifié à la main ne peut pas rendre le flou transparent (fiche Z8)."""
+    project = _project(tmp_path, 1)
+    pj.save(project)
+    doc = json.loads(project.path.read_text(encoding="utf-8"))
+    doc["settings"]["blur"].update(cells=500, margin=-3, extend_s=-1, face_min_score=7, plate_min_score="x",
+                                   min_hits=0, feather=9, style="invisible", face_shape="aucune",
+                                   temporal_pad_frames=-4, confirm_strong=float("nan"))
+    doc["settings"]["analysis"].update(conf_new=5, detect_every=0, tile_every=1000, tile_size=-50,
+                                       kinds=["face", "chien"])
+    project.path.write_text(json.dumps(doc), encoding="utf-8")
+    b = pj.load(project.path).blur_settings
+    a = pj.load(project.path).analysis_settings
+    assert (b.cells, b.margin, b.extend_s, b.face_min_score, b.plate_min_score) == (5, 0.0, 0.0, 0.9, 0.25)
+    assert (b.min_hits, b.feather, b.style, b.face_shape, b.temporal_pad_frames) == (1, 0.25, "pixelate", "ellipse", 0)
+    assert b.confirm_strong == 0.5
+    assert (a.conf_new, a.detect_every, a.tile_every, a.tile_size, a.kinds) == (0.9, 1, 8, -1, ["face"])
+
+
+def test_values_used_by_the_interface_and_presets_are_kept(tmp_path):
+    """Les bornes n'écartent aucune valeur que l'interface ou un préréglage utilise."""
+    from flouto.analyze import apply_preset
+
+    project = _project(tmp_path, 1)
+    for name in ("normal", "difficile", "rapide"):
+        apply_preset(project, name)
+        before = (copy.deepcopy(project.analysis_settings), copy.deepcopy(project.blur_settings))
+        pj.bounded(project.analysis_settings)
+        pj.bounded(project.blur_settings)
+        assert (project.analysis_settings, project.blur_settings) == before, name
+    ui = pj.BlurSettings(margin=1.0, extend_s=2.0, face_min_score=0.05, plate_min_score=0.9, min_hits=8,
+                         style="solid", face_shape="rect", plate_shape="ellipse", smooth=False, confirm=False)
+    kept = copy.deepcopy(ui)
+    pj.bounded(ui)
+    assert ui == kept
+    analysis = pj.AnalysisSettings(conf_new=0.01, tile_size=-1, detect_every=10, tile_every=2, kinds=[])
+    kept = copy.deepcopy(analysis)
+    pj.bounded(analysis)
+    assert analysis == kept
+
+
 def test_stale_temporary_files_are_cleaned_when_opening(tmp_path):
     project = _project(tmp_path, 1)
     pj.save(project)
