@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 from av.video.frame import PictureType
 
+from . import names
 from . import project as pj
 from .analyze import needed_intervals, unanalyzed_edge_frames
 from .blur import SUPPORTED_FORMATS, blur_frame, plane_array
@@ -751,6 +752,15 @@ CODEC_NAMES = {
 }
 
 
+# Marge gardée libre sur le disque en plus de l'estimation (système, fichiers temporaires).
+SPACE_MARGIN = 100_000_000
+
+
+def export_space(plan: ExportPlan, quality: int = 80) -> int:
+    """Place à exiger avant un export : 1,5 fois la taille estimée, plus une marge."""
+    return int(1.5 * estimated_bytes(plan, quality)) + SPACE_MARGIN
+
+
 def estimated_bytes(plan: ExportPlan, quality: int = 80) -> int:
     """Taille approchée de la vidéo exportée, en octets (image + son + 1 % d'enveloppe).
 
@@ -820,6 +830,8 @@ def render_project(
             indexes[clip.id] = ZoneIndex(state.tracks, project.blur_settings, clip.video)
         return indexes[clip.id]
 
+    # Place disponible vérifiée avant de commencer (estimation haute, avec marge).
+    names.ensure_space(output.parent, export_space(plan, quality), "cette vidéo")
     output.parent.mkdir(parents=True, exist_ok=True)
     partial = output.with_name(output.stem + ".partiel" + output.suffix)
     try:

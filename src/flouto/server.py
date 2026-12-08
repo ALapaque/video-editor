@@ -70,6 +70,7 @@ from .render import (
     RenderError,
     check_ready,
     estimated_bytes,
+    export_space,
     formats_differ,
     plan_export,
     render_project,
@@ -82,6 +83,9 @@ VIDEO_EXTENSIONS = batch.VIDEO_EXTENSIONS
 UI_DIR = Path(__file__).parent / "ui"
 
 # Préréglages d'export : valeurs par défaut, que la requête peut surcharger champ par champ.
+# Place exigée avant une analyse : de quoi enregistrer le projet plusieurs fois.
+ANALYSIS_SPACE = 50_000_000
+
 EXPORT_PRESETS = {
     "source": {},
     "youtube": {"quality": 90},
@@ -239,13 +243,16 @@ class Job:
         self.item: list | None = None
         self.results: list[dict] | None = None
         self.finished: int | None = None  # heure de fin (secondes Unix), pour « terminée à 08:32 »
+        # Code stable d'un échec (« disk_full », « read_only »…, voir `describe_error`), sinon "".
+        # Après « disk_full » ou « read_only », le travail fait reste en mémoire : POST /api/save.
+        self.code = ""
 
     def to_json(self) -> dict:
         return {
             "kind": self.kind, "label": self.label, "done": self.done, "total": self.total,
             "fps": round(self.fps, 1), "state": self.state, "message": self.message,
             "created": self.created, "item": self.item, "results": self.results,
-            "finished": self.finished,
+            "finished": self.finished, "code": self.code,
         }
 
 
@@ -1023,9 +1030,11 @@ class Engine:
             except (OSError, av.FFmpegError) as exc:
                 # message du système (souvent en anglais) : traduit, détail dans le journal
                 log.warning("traitement « %s » : %r", job.kind, exc, exc_info=True)
-                job.state, job.message = "error", str(describe_error(exc))
+                error = describe_error(exc)
+                job.state, job.message, job.code = "error", str(error), error.code or ""
             except (RenderError, ApiError, ValueError, RuntimeError) as exc:
                 job.state, job.message = "error", str(exc)
+                job.code = "disk_full" if isinstance(exc, names.NoSpaceError) else getattr(exc, "code", None) or ""
             except Exception as exc:  # noqa: BLE001 - toute erreur doit remonter à l'interface
                 log.exception("erreur imprévue pendant le traitement « %s »", job.kind)
                 job.state, job.message = "error", str(describe_error(exc))
@@ -1059,6 +1068,7 @@ class Engine:
 
     def start_analysis(self, device: str) -> None:
         project = self.require()
+        self._require_space(project.path.parent, ANALYSIS_SPACE, "enregistrer l'analyse")
 
         def work(job: Job) -> str:
             job.label = "Chargement des modèles"
@@ -1273,8 +1283,9 @@ class Engine:
     def export_plan(self, body: dict) -> dict:
         """Ce que l'export produira, à montrer avant de le lancer (mêmes champs que /api/render) :
         {"output", "codec", "width", "height", "duration", "copy_audio", "estimated_bytes",
-        "notes": [{"code", "message", "clip"?}]}. Lève `ApiError` (code "invalid") si le montage
-        est vide."""
+        "needed_bytes", "free_bytes", "notes": [{"code", "message", "clip"?}]}. `needed_bytes` :
+        place exigée avant l'export ; `free_bytes` : place libre dans le dossier de sortie (null si
+        inconnue). Lève `ApiError` (code "invalid") si le montage est vide."""
         project = self.require()
         output, quality, codec, max_side, window = self._render_options(body)
         with self.lock:
@@ -1288,12 +1299,43 @@ class Engine:
                 "duration": round(float(sum(s.duration for s in plan.segments)), 3),
                 "copy_audio": plan.copy_audio,
                 "estimated_bytes": estimated_bytes(plan, quality),
+                "needed_bytes": export_space(plan, quality),
+                "free_bytes": names.free_bytes(output.parent),
                 "notes": plan.notes,
             }
+
+    def _require_space(self, folder: Path, needed: int, what: str) -> None:
+        """Refus immédiat, avant de lancer un traitement, s'il n'y a pas la place : erreur 507,
+        code "disk_full", avec `needed_bytes` et `free_bytes`."""
+        try:
+            names.ensure_space(folder, needed, what)
+        except names.NoSpaceError as exc:
+            raise ApiError(str(exc), 507, "disk_full", needed_bytes=exc.needed, free_bytes=exc.free) from exc
+
+    def save_again(self, body: dict) -> dict:
+        """Réessaie d'enregistrer le projet en mémoire (après un disque plein, par exemple : une
+        analyse terminée n'est jamais perdue tant que Flouto reste ouvert). Avec `path`, l'enregistre
+        ailleurs (un autre disque) ; les vidéos restent référencées par leur chemin complet.
+        Renvoie {"path"}."""
+        project = self.require()
+        target = Path(str(body.get("path") or project.path)).expanduser()
+        if target.suffix.lower() != ".json":
+            target = target.with_name(target.name + names.PROJECT_SUFFIX)
+        with self.lock:
+            self._busy_check()
+            if target != project.path:
+                for clip in project.clips:
+                    clip.path = str(project.clip_path(clip).resolve())
+            pj.save(project, target)
+            self.version += 1
+        return {"path": str(project.path)}
 
     def start_render(self, body: dict) -> None:
         project = self.require()
         output, quality, codec, max_side, window = self._render_options(body)
+        with contextlib.suppress(RenderError):  # montage vide : le rendu le dira lui-même
+            plan = plan_export(project, output, codec, window, max_side)
+            self._require_space(output.parent, export_space(plan, quality), "cette vidéo")
         encoder = body.get("encoder", "auto")
         debug = bool(body.get("debug", False))
 
@@ -1611,6 +1653,8 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/analyze" and method == "POST":
                 engine.start_analysis(self._body().get("device", "auto"))
                 self._json(engine.state())
+            elif route == "/api/save" and method == "POST":
+                self._json({**engine.save_again(self._body()), "state": engine.state()})
             elif route == "/api/export/plan" and method == "POST":
                 self._json(engine.export_plan(self._body()))
             elif route == "/api/render" and method == "POST":

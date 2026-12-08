@@ -8,6 +8,7 @@ perde chez ceux qui l'utilisaient déjà.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 APP = "Flouto"
@@ -57,3 +58,46 @@ def project_for(video: Path) -> Path:
     if not new.exists() and old.exists():
         return old
     return new
+
+
+# --- Place disponible --------------------------------------------------------------------------
+
+
+class NoSpaceError(RuntimeError):
+    """Pas assez de place sur le disque pour commencer un traitement (message pour l'utilisateur).
+    `needed` et `free` : octets nécessaires (estimation, avec marge) et disponibles."""
+
+    def __init__(self, message: str, needed: int, free: int):
+        super().__init__(message)
+        self.needed, self.free = needed, free
+
+
+def free_bytes(folder: Path) -> int | None:
+    """Place libre sur le disque d'un dossier (le premier dossier existant en remontant), ou None."""
+    folder = Path(folder)
+    while not folder.exists() and folder.parent != folder:
+        folder = folder.parent
+    try:
+        return shutil.disk_usage(folder).free
+    except OSError:
+        return None
+
+
+def human_size(n: int) -> str:
+    """Taille lisible : « 1,2 Go », « 350 Mo »."""
+    if n >= 1e9:
+        return f"{n / 1e9:.1f} Go".replace(".", ",")
+    return f"{max(1, round(n / 1e6))} Mo"
+
+
+def ensure_space(folder: Path, needed: int, what: str) -> None:
+    """Refuse de commencer si le disque de `folder` n'a pas `needed` octets libres : mieux vaut le
+    dire avant qu'échouer en cours de route. `what` : ce qu'on veut écrire (« cette vidéo »)."""
+    free = free_bytes(folder)
+    if free is not None and free < needed:
+        raise NoSpaceError(
+            f"Il n'y a pas assez de place sur le disque pour {what} : il faut environ "
+            f"{human_size(needed)}, il reste {human_size(free)}. Libérez de la place, ou choisissez "
+            "un autre dossier.",
+            needed, free,
+        )

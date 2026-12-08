@@ -20,6 +20,7 @@ from pathlib import Path
 
 import av
 
+from . import names
 from . import project as pj
 from .progress import Progress
 from .video import upright
@@ -60,6 +61,13 @@ def forget_previews(project: pj.Project, clip_ids: list[str]) -> None:
                     old.unlink()
 
 
+def proxy_space(video: pj.VideoInfo, fine: bool = False) -> int:
+    """Place à exiger avant de fabriquer un aperçu : débit généreux (aperçu rapide 3 Mb/s, net
+    10 Mb/s, plus le son) sur toute la durée, plus 50 Mo."""
+    rate = (10_000_000 if fine else 3_000_000) + 128_000
+    return int(rate * max(0.0, video.duration_s) / 8) + 50_000_000
+
+
 def proxy_size(video: pj.VideoInfo, fine: bool = False) -> tuple[int, int]:
     """Taille de l'aperçu : le petit côté ramené à 540 (ou 1080) pixels, jamais agrandi."""
     short = FINE_HEIGHT if fine else PROXY_HEIGHT
@@ -82,6 +90,7 @@ def build_proxy(
     target = proxy_path(project, clip, fine)
     if target.exists():
         return target
+    names.ensure_space(target.parent, proxy_space(clip.video, fine), "l'aperçu de cette vidéo")
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".partiel.mp4")
     v = clip.video
