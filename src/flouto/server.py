@@ -8,14 +8,16 @@ reste dans le moteur Python, et le fichier projet reste la seule source de véri
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import json
+import logging
 import mimetypes
 import os
 import subprocess
 import sys
 import threading
 import time
-import traceback
 import urllib.parse
 from dataclasses import asdict, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,7 +26,19 @@ from pathlib import Path
 import av
 import cv2
 
-from . import batch, confirm, contour, dash, library, media, names, progress, training, tuning
+from . import (
+    __version__,
+    batch,
+    confirm,
+    contour,
+    dash,
+    library,
+    media,
+    names,
+    progress,
+    training,
+    tuning,
+)
 from . import project as pj
 from .analyze import (
     PRESETS,
@@ -67,10 +81,133 @@ EXPORT_PRESETS = {
 }
 
 
+# Journal du moteur. Sa destination (fichier, sortie d'erreur) est réglée ailleurs : ici on ne
+# fait qu'y écrire, jamais sur `sys.stderr` directement (absente dans l'application Windows).
+log = logging.getLogger("flouto")
+
+# Seules adresses sous lesquelles le moteur accepte d'être appelé (en-tête `Host`) : une page web
+# qui ferait pointer son propre nom de domaine vers 127.0.0.1 (« DNS rebinding ») est refusée.
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+
+
 class ApiError(Exception):
-    def __init__(self, message: str, status: int = 400):
+    """Erreur renvoyée à l'interface : `{"error": message, "code": code, **extra}`.
+    `code` est stable : l'interface le reconnaît sans dépendre du texte."""
+
+    def __init__(self, message: str, status: int = 400, code: str | None = None, **extra):
         super().__init__(message)
         self.status = status
+        self.code = code
+        self.extra = extra
+
+    def to_json(self) -> dict:
+        doc = {"error": str(self), **self.extra}
+        if self.code:
+            doc["code"] = self.code
+        return doc
+
+
+# Erreurs du système traduites en phrases (les codes Windows 39 et 112 : disque plein).
+_DISK_FULL = {errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_WIN_DISK_FULL = {39, 112}
+
+
+def _filename(exc: BaseException) -> str:
+    name = getattr(exc, "filename", None)
+    return f" ({name})" if name else ""
+
+
+def describe_error(exc: BaseException) -> ApiError:
+    """Traduit une erreur imprévue en message français lisible, avec un code stable :
+    `not_found`, `permission`, `read_only`, `disk_full`, `video_unreadable`, `file_error`,
+    `internal`."""
+    if isinstance(exc, ApiError):
+        return exc
+    where = _filename(exc)
+    if isinstance(exc, OSError) and (exc.errno in _DISK_FULL or getattr(exc, "winerror", None) in _WIN_DISK_FULL):
+        return ApiError("Le disque est plein : libérez de la place, puis recommencez.", 507, "disk_full")
+    if isinstance(exc, OSError) and exc.errno == errno.EROFS:
+        return ApiError(
+            f"Ce dossier est en lecture seule{where} (carte mémoire verrouillée, disque réseau) :"
+            " copiez la vidéo dans un dossier où vous pouvez écrire.", 403, "read_only",
+        )
+    if isinstance(exc, FileNotFoundError):
+        return ApiError(f"Fichier introuvable{where} : a-t-il été déplacé ou renommé ?", 404, "not_found")
+    if isinstance(exc, PermissionError):
+        return ApiError(
+            f"Accès refusé{where} : le fichier est peut-être ouvert dans un autre programme, ou le"
+            " dossier est en lecture seule (carte mémoire verrouillée, disque réseau).", 403, "permission",
+        )
+    if isinstance(exc, av.FFmpegError):
+        return ApiError(
+            f"Fichier vidéo illisible{where} : il est peut-être abîmé, ou dans un format non pris en charge.",
+            422, "video_unreadable",
+        )
+    if isinstance(exc, OSError):
+        return ApiError(f"Le fichier{where} n'a pas pu être lu ou écrit.", 500, "file_error")
+    return ApiError(
+        "Erreur inattendue du moteur. Le détail a été noté dans le journal de Flouto.", 500, "internal"
+    )
+
+
+def _unreadable(exc: pj.ProjectError) -> ApiError:
+    """Erreur d'ouverture d'un projet illisible, avec les issues possibles :
+    {"error", "code": "project_damaged" | "project_newer", "reason", "project", "backup",
+    "choices"}. `backup` : {"path", "saved"} de la dernière copie saine, ou null ; `choices` :
+    valeurs acceptées par `recover` ("backup" seulement si une copie saine existe, "fresh")."""
+    backup = pj.backup_info(exc.path)
+    choices = ["backup", "fresh"] if backup else ["fresh"]
+    if exc.code == "project_newer":
+        message = str(exc)
+    else:
+        aside = "l'ancien fichier sera mis de côté, jamais effacé."
+        if backup:
+            day, hour = backup["saved"].split("T")
+            when = f"{day[8:10]}/{day[5:7]}/{day[:4]} à {hour[:5]}"
+            message = (f"{exc} Vous pouvez reprendre sa dernière copie saine (du {when}) ou repartir"
+                       f" de zéro : {aside}")
+        else:
+            message = f"{exc} Aucune copie saine n'existe : vous pouvez repartir de zéro ; {aside}"
+    return ApiError(message, 409, exc.code, reason=exc.reason, project=str(exc.path), backup=backup,
+                    choices=choices)
+
+
+def free_name(path: Path) -> Path:
+    """`path` s'il n'existe pas, sinon le premier `<nom>_2`, `<nom>_3`… libre."""
+    n = 2
+    candidate = path
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem}_{n}{path.suffix}")
+        n += 1
+    return candidate
+
+
+def default_output(project: pj.Project) -> str:
+    """Nom proposé pour la vidéo floutée, relatif au dossier du projet, et toujours libre :
+    `trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…"""
+    return free_name(project.path.parent / f"{names.project_name(project.path)}_floute.mp4").name
+
+
+def remove_orphan_partials(project: pj.Project, age_s: float = 600.0) -> int:
+    """Efface les fichiers « .partiel » qu'un export ou un aperçu interrompu par un arrêt brutal a
+    laissés à côté du projet et dans ses dossiers d'aperçus. Un fichier modifié récemment est
+    gardé : un autre programme peut être en train de l'écrire. Renvoie le nombre de fichiers effacés."""
+    folders = {project.path.parent}
+    for clip in project.clips:
+        with contextlib.suppress(OSError, ValueError):
+            folders.add(proxy_path(project, clip).parent)
+    now, count = time.time(), 0
+    for folder in folders:
+        try:
+            candidates = [p for p in folder.iterdir() if ".partiel." in p.name and p.is_file()]
+        except OSError:
+            continue
+        for partial in candidates:
+            with contextlib.suppress(OSError):
+                if now - partial.stat().st_mtime > age_s and partial.suffix.lower() in (".mp4", ".mov", ".mkv"):
+                    partial.unlink()
+                    count += 1
+    return count
 
 
 class Job:
@@ -105,7 +242,9 @@ class Engine:
 
     def __init__(self, project: pj.Project | None = None):
         self.project = project
-        self.lock = threading.RLock()
+        # Verrou du projet, partagé avec l'enregistrement (`pj.LOCK`) : une modification faite sous
+        # ce verrou ne se glisse jamais au milieu d'un enregistrement lancé par une tâche de fond.
+        self.lock = pj.LOCK
         self.job: Job | None = None
         self.version = 0  # incrémenté à chaque changement des zones (cache de l'interface)
         self._indexes: dict[str, tuple[int, ZoneIndex]] = {}
@@ -117,6 +256,17 @@ class Engine:
         self._estimate: tuple[tuple, dict] | None = None  # (état mesuré, résultat)
 
     # --- Projet -----------------------------------------------------------
+
+    def health(self) -> dict:
+        """Réponse légère pour l'application de bureau : le moteur répond-il, et que fait-il ?
+        Ne prend aucun verrou et ne lit pas le projet : elle répond même pendant un long
+        enregistrement ou un long calcul."""
+        job = self.job
+        return {
+            "ok": True,
+            "version": __version__,
+            "job": None if job is None else {"kind": job.kind, "state": job.state, "label": job.label},
+        }
 
     def require(self) -> pj.Project:
         if self.project is None:
@@ -176,30 +326,62 @@ class Engine:
         tel quel, l'interface garde donc son cache de zones (important pendant la lecture)."""
         pj.save(self.require())
 
-    def open_project(self, path: Path) -> None:
+    def open_project(self, path: Path, recover: str | None = None) -> dict | None:
+        """Ouvre une vidéo (et le projet rangé à côté d'elle) ou un fichier projet.
+
+        Projet illisible (abîmé, vide, incomplet, ou venu d'une version plus récente) : erreur
+        409 avec un code stable et les issues possibles (voir `_unreadable`). L'interface
+        redemande alors l'ouverture avec `recover` :
+        - "backup" : reprendre la dernière copie saine ;
+        - "fresh" : repartir de zéro.
+        Dans les deux cas l'ancien fichier est renommé, jamais effacé. `recover` est ignoré si le
+        projet se relit sans erreur. Renvoie {"action", "set_aside"} après une reprise, sinon None."""
         path = Path(path).expanduser()
+        if recover not in (None, "backup", "fresh"):
+            raise ApiError("reprise inconnue (attendu : backup ou fresh).", 400, "invalid")
         with self.lock:
             self._busy_check()
+            recovered = None
             if path.suffix.lower() == ".json":
-                if path.exists():
-                    self.project = pj.load(path)
-                else:
-                    self.project = pj.Project(path=path)
-                    pj.save(self.project)
+                project, recovered = self._load_or_recover(path, recover) if path.exists() else (None, None)
+                if project is None:
+                    project = pj.Project(path=path)
+                    pj.save(project)
+                self.project = project
             elif path.suffix.lower() in VIDEO_EXTENSIONS:
                 project_path = names.project_for(path)
+                project = None
                 if project_path.exists():
-                    self.project = pj.load(project_path)
-                else:
+                    project, recovered = self._load_or_recover(project_path, recover)
+                if project is None:
                     self.project = pj.Project(path=project_path)
                     self.add_clip(path)
+                else:
+                    self.project = project
             else:
                 raise ApiError("choisissez une vidéo ou un fichier projet .json.")
             refresh_review(self.project)
             self.history.clear()
             self._estimate = None
             library.remember(self.project.path)
+            remove_orphan_partials(self.project)
             self.version += 1
+            return recovered
+
+    def _load_or_recover(self, project_path: Path, recover: str | None) -> tuple[pj.Project | None, dict | None]:
+        """Projet relu, ou repris selon `recover` (projet None : repartir de zéro)."""
+        try:
+            return pj.load(project_path), None
+        except pj.ProjectError as exc:
+            if recover is None:
+                raise _unreadable(exc) from exc
+        if recover == "backup":
+            if pj.backup_info(project_path) is None:
+                raise ApiError("aucune copie saine de ce projet n'est disponible.", 409, "no_backup")
+            project, aside = pj.restore_backup(project_path)
+        else:
+            project, aside = None, pj.set_aside(project_path)
+        return project, {"action": recover, "set_aside": None if aside is None else str(aside)}
 
     def add_clip(self, path: Path) -> None:
         project = self.require()
@@ -334,6 +516,8 @@ class Engine:
                     and any(confirm.due(project, c) for c in project.clips),
                     "tracks": tracks,
                     "problem": problem,
+                    # Nom libre proposé pour l'export (relatif au dossier du projet).
+                    "default_output": default_output(project),
                 },
                 "job": job,
                 "version": self.version,
@@ -413,10 +597,13 @@ class Engine:
             self.save_review()
 
     def add_mark(self, body: dict) -> int:
-        """Pose un signalement de relecture : instant d'un clip, en secondes de temps source."""
+        """Pose un signalement de relecture : instant d'un clip, en secondes de temps source.
+
+        Accepté pendant un traitement (« il manque un flou ici » vu pendant la préparation d'un
+        aperçu) : il ne touche pas aux flous, et son enregistrement passe par le verrou du
+        projet, comme ceux des tâches de fond."""
         project = self.require()
         with self.lock:
-            self._busy_check()
             clip = project.clip(body["clip"])
             time = max(0.0, min(float(body["time"]), clip.video.duration_s))
             mark_id = max((m["id"] for m in project.marks), default=0) + 1
@@ -626,6 +813,10 @@ class Engine:
                     elif isinstance(current, float):
                         value = float(value)
                     setattr(target, key, value)
+            # Plages sûres : une valeur extrême (requête, fichier modifié) ne rend jamais le flou
+            # transparent ni l'analyse aveugle ; elle est ramenée à la borne la plus proche.
+            pj.bounded(project.analysis_settings)
+            pj.bounded(project.blur_settings)
             if manual:
                 project.preset = matching_preset(project)  # « perso » si plus aucun ne correspond
             refresh_review(project)  # le score minimal change les passages à vérifier
@@ -783,9 +974,12 @@ class Engine:
 
     # --- Traitements en arrière-plan --------------------------------------
 
+    def busy(self) -> bool:
+        return bool(self.job and self.job.state == "running")
+
     def _busy_check(self) -> None:
-        if self.job and self.job.state == "running":
-            raise ApiError("un traitement est déjà en cours.", 409)
+        if self.busy():
+            raise ApiError("un traitement est déjà en cours.", 409, "busy")
 
     def start(self, kind: str, label: str, work, undo: str | None = None) -> None:
         """Lance un traitement en arrière-plan. `undo` : nom sous lequel il pourra être annulé."""
@@ -809,11 +1003,15 @@ class Engine:
                 job.message = message or ""
             except progress.Cancelled:
                 job.state, job.message = "cancelled", "Traitement annulé."
-            except (RenderError, ApiError, ValueError, RuntimeError, OSError) as exc:
+            except (OSError, av.FFmpegError) as exc:
+                # message du système (souvent en anglais) : traduit, détail dans le journal
+                log.warning("traitement « %s » : %r", job.kind, exc, exc_info=True)
+                job.state, job.message = "error", str(describe_error(exc))
+            except (RenderError, ApiError, ValueError, RuntimeError) as exc:
                 job.state, job.message = "error", str(exc)
             except Exception as exc:  # noqa: BLE001 - toute erreur doit remonter à l'interface
-                traceback.print_exc()
-                job.state, job.message = "error", f"{type(exc).__name__} : {exc}"
+                log.exception("erreur imprévue pendant le traitement « %s »", job.kind)
+                job.state, job.message = "error", str(describe_error(exc))
             finally:
                 progress.hook = None
                 job.finished = int(time.time())
@@ -1053,6 +1251,18 @@ class Engine:
             if "extrait" not in output.stem:
                 output = output.with_name(f"{output.stem}_extrait{output.suffix}")
 
+        # Ne jamais remplacer un fichier sans confirmation explicite (`overwrite: true`) : une autre
+        # vidéo du dossier, ou un export précédent. Un extrait d'essai (`_extrait`) remplace en
+        # revanche librement l'extrait précédent : c'est son usage.
+        if output.exists() and window is None and body.get("overwrite") is not True:
+            free = free_name(output)
+            shown = free.name if free.parent == project.path.parent else str(free)
+            raise ApiError(
+                f"Un fichier « {output.name} » existe déjà à cet endroit : il n'a pas été remplacé."
+                f" Changez le nom de la vidéo à créer (par exemple « {shown} »).",
+                409, "exists", path=str(output), suggested=shown,
+            )
+
         def work(job: Job) -> str:
             render_project(project, output, quality, codec, encoder, debug, window=window, max_side=max_side)
             self.last_output = output.resolve()
@@ -1097,6 +1307,21 @@ def browse(directory: str | None, engine: Engine) -> dict:
     }
 
 
+def host_is_local(value: str | None) -> bool:
+    """En-tête `Host` désignant cette machine : 127.0.0.1, localhost ou [::1], port facultatif."""
+    host = (value or "").strip().lower()
+    if host.startswith("["):
+        name, _, rest = host.partition("]")
+        name += "]"
+        port = rest[1:] if rest.startswith(":") else (None if not rest else "x")
+    else:
+        name, colon, port = host.partition(":")
+        port = port if colon else None
+    if port is not None and not (port.isdigit() and 0 < int(port) < 65536):
+        return False
+    return name in LOCAL_HOSTS
+
+
 class Handler(BaseHTTPRequestHandler):
     engine: Engine
     protocol_version = "HTTP/1.1"
@@ -1136,7 +1361,15 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))
 
     def _local_only(self) -> None:
-        """Refuse les requêtes émises par une autre page web que l'interface elle-même."""
+        """Refuse les requêtes émises par une autre page web que l'interface elle-même.
+
+        - `Host` : seulement 127.0.0.1, localhost ou [::1] (avec ou sans port). Une page qui
+          ferait pointer son nom de domaine vers cette machine (« DNS rebinding ») envoie son
+          propre nom : refusée, lectures comprises.
+        - `Origin`, s'il est présent : seulement une page de cette machine ou de l'application."""
+        if not host_is_local(self.headers.get("Host")):
+            raise ApiError("adresse refusée : Flouto ne répond qu'aux pages de cet ordinateur.", 403,
+                           "host_refused")
         origin = self.headers.get("Origin")
         if origin:
             host = urllib.parse.urlparse(origin).hostname
@@ -1204,13 +1437,16 @@ class Handler(BaseHTTPRequestHandler):
         self._read_body()
         try:
             self._local_only()
-            if route == "/api/state" and method == "GET":
+            if route == "/api/health" and method == "GET":
+                self._json(engine.health())
+            elif route == "/api/state" and method == "GET":
                 self._json(engine.state())
             elif route == "/api/browse" and method == "GET":
                 self._json(browse(query.get("dir"), engine))
             elif route == "/api/open" and method == "POST":
-                engine.open_project(Path(self._body()["path"]))
-                self._json(engine.state())
+                body = self._body()
+                recovered = engine.open_project(Path(body["path"]), body.get("recover"))
+                self._json({**engine.state(), **({"recovered": recovered} if recovered else {})})
             elif route == "/api/clips" and method == "POST":
                 engine.add_clip(Path(self._body()["path"]))
                 self._json(engine.state())
@@ -1234,7 +1470,13 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/review" and method == "PUT":
                 self._edit("validation", lambda: engine.set_review_done(self._body()))
             elif route == "/api/marks" and method == "POST":
-                self._edit("signalement", lambda: {"created": engine.add_mark(self._body())})
+                if engine.busy():
+                    # Pendant un traitement : pas d'étape « Annuler ». Annuler ce signalement plus
+                    # tard restaurerait aussi l'état d'avant le traitement (flous qu'il a créés).
+                    created = engine.add_mark(self._body())
+                    self._json({**engine.state(), "created": created})
+                else:
+                    self._edit("signalement", lambda: {"created": engine.add_mark(self._body())})
             elif route == "/api/marks" and method == "DELETE":
                 self._edit("signalement retiré", lambda: engine.delete_mark(int(query["id"])))
             elif route == "/api/dash" and method == "POST":
@@ -1349,11 +1591,22 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raise ApiError("adresse inconnue.", 404)
         except ApiError as exc:
-            self._json({"error": str(exc)}, exc.status)
-        except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            self._json({"error": f"requête invalide : {exc}"}, 400)
+            self._reply_error(exc)
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            pass  # le navigateur a abandonné la requête : personne à qui répondre
+        except (OSError, av.FFmpegError) as exc:
+            # fichier déplacé, dossier en lecture seule, disque plein, vidéo illisible…
+            log.warning("%s %s : %r", method, route, exc, exc_info=True)
+            self._reply_error(describe_error(exc))
+        except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            self._reply_error(ApiError(f"requête invalide : {exc}", 400, "invalid"))
+        except Exception as exc:  # noqa: BLE001 - jamais de connexion fermée sans réponse
+            log.exception("erreur imprévue : %s %s", method, route)
+            self._reply_error(describe_error(exc))
+
+    def _reply_error(self, exc: ApiError) -> None:
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self._json(exc.to_json(), exc.status)
 
     def do_GET(self) -> None:  # noqa: N802
         self._handle("GET")
