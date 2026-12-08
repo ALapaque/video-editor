@@ -10,12 +10,27 @@
 <meta property="og:title" content="Flouto — floutez visages et plaques, sans rien envoyer">
 <meta property="og:description" content="Floutage automatique des visages, des plaques et des objets de vos vidéos, sur votre ordinateur. Gratuit, libre, Windows et Mac.">
 <meta property="og:url" content="https://alapaque.github.io/video-editor/">
-<meta name="twitter:card" content="summary">
+<meta property="og:locale" content="fr_FR">
+<meta property="og:image" content="https://alapaque.github.io/video-editor/partage.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Flouto : une image de caméra où un visage, une plaque et un panneau sont floutés.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://alapaque.github.io/video-editor/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=JetBrains+Mono:wght@400;600&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="preload" href="fonts/bricolage-grotesque-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
+<script>
+// Les animations d'apparition ne sont qu'un supplément : sans script, tout reste visible.
+if ("IntersectionObserver" in window && !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) document.documentElement.className += " anime";
+</script>
 <style>
+/* Polices hébergées avec le site (licence SIL OFL 1.1, voir fonts/SOURCES.txt) : aucun appel à un tiers. */
+@font-face { font-family: "Bricolage Grotesque"; font-style: normal; font-weight: 200 800; font-display: swap;
+  src: url("fonts/bricolage-grotesque-latin-opsz-normal.woff2") format("woff2"); }
+@font-face { font-family: "Figtree"; font-style: normal; font-weight: 300 900; font-display: swap;
+  src: url("fonts/figtree-latin-wght-normal.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap;
+  src: url("fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2"); }
 :root {
   --bg: #0d0e10; --surface: #141619; --raised: #1b1e22; --line: #272b31; --line-strong: #3a4048;
   --text: #eceef1; --dim: #a3aab4; --faint: #7e8691;
@@ -186,23 +201,47 @@ h2 + p { color: var(--dim); margin-top: 18px; max-width: 40rem; }
 .os .req { color: var(--faint); }
 .os .btn { justify-content: center; margin-top: 6px; }
 .os details { margin-top: 6px; color: var(--dim); font-size: .93rem; border-top: 1px solid var(--line); padding-top: 14px; }
-.os summary { cursor: pointer; color: var(--text); font-weight: 500; }
+.os summary { cursor: pointer; color: var(--text); font-weight: 500; padding: 6px 0; }
+.os .size { color: var(--faint); font-size: .85rem; }
+.notice { border: 1px solid rgba(245,166,35,.45); background: var(--accent-soft); color: var(--text); border-radius: 12px; padding: 12px 14px; font-size: .93rem; }
+.notice[hidden] { display: none; }
+.hero .notice { margin-top: 18px; max-width: 34rem; }
+
+/* Téléchargement bloqué, questions fréquentes */
+.help { margin-top: 18px; border: 1px solid var(--line); background: var(--surface); border-radius: 20px; padding: 26px 30px; color: var(--dim); }
+.help h3 { font: 600 1.2rem/1.25 var(--display); color: var(--text); margin-bottom: 10px; }
+.help ul { margin: 10px 0 0 20px; display: grid; gap: 6px; }
+.help b { color: var(--text); font-weight: 600; }
+.faq { display: grid; gap: 12px; max-width: 52rem; }
+.faq details { border: 1px solid var(--line); background: var(--surface); border-radius: 16px; padding: 4px 22px; }
+.faq summary { cursor: pointer; padding: 14px 0; font: 600 1.08rem/1.3 var(--display); color: var(--text); }
+.faq details[open] summary { color: var(--accent-hi); }
+.faq details > *:not(summary) { color: var(--dim); margin-bottom: 14px; }
+.faq ul { margin-left: 20px; display: grid; gap: 4px; }
+.faq code, .help code { font: .82rem var(--mono); background: var(--raised); padding: 2px 6px; border-radius: 5px; color: var(--accent-hi); overflow-wrap: anywhere; }
+.faq a, .help a { color: var(--accent-hi); }
 .os details ol { margin: 12px 0 0 20px; display: grid; gap: 6px; }
 .os code { font: .82rem var(--mono); background: var(--raised); padding: 2px 6px; border-radius: 5px; color: var(--accent-hi); }
 .after { margin-top: 26px; text-align: center; color: var(--faint); }
 .after a { color: var(--dim); }
 
 footer { border-top: 1px solid var(--line); padding: 40px 0 60px; color: var(--faint); font-size: .9rem; }
-footer .wrap { display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+footer .wrap { display: flex; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; }
+footer p { flex-basis: 100%; }
+footer a, .after a { display: inline-block; padding: 4px 0; }
 
-/* Apparition au chargement */
-.rise { opacity: 0; transform: translateY(18px); animation: rise .9s var(--ease) forwards; }
-.d1 { animation-delay: .08s } .d2 { animation-delay: .18s } .d3 { animation-delay: .3s } .d4 { animation-delay: .45s } .d5 { animation-delay: .6s }
+/* Apparition au chargement : seulement si le script a posé la classe « anime » sur <html>.
+   Sans script, ou avec « mouvement réduit », tout est visible d'emblée. */
+.anime .rise { opacity: 0; transform: translateY(18px); animation: rise .9s var(--ease) forwards; }
+.anime .d1 { animation-delay: .08s } .anime .d2 { animation-delay: .18s } .anime .d3 { animation-delay: .3s } .anime .d4 { animation-delay: .45s } .anime .d5 { animation-delay: .6s }
 @keyframes rise { to { opacity: 1; transform: none; } }
 section .wrap { perspective: 1400px; }
-.reveal { opacity: 0; transform: translateY(50px) rotateX(-28deg); transform-origin: 50% 100%; transition: opacity .9s var(--ease), transform .9s var(--ease); }
-.reveal.on { opacity: 1; transform: none; }
+.anime .reveal { opacity: 0; transform: translateY(50px) rotateX(-28deg); transform-origin: 50% 100%; transition: opacity .9s var(--ease), transform .9s var(--ease); }
+.anime .reveal.on { opacity: 1; transform: none; }
+/* Haut de page hors de l'écran : ses animations perpétuelles se mettent en pause */
+.repos .hero *, .repos .ticker * { animation-play-state: paused !important; }
 @media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .rise, .reveal { opacity: 1; transform: none; }
   .phone, .tilt.on { transform: rotateZ(0) !important; }
@@ -233,6 +272,7 @@ section .wrap { perspective: 1400px; }
     <a href="#comment">Comment ça marche</a>
     <a href="#pourquoi">Ce qu'il fait</a>
     <a href="#telecharger">Télécharger</a>
+    <a href="#questions">Questions</a>
     <a class="gh" href="https://github.com/ALapaque/video-editor">Code source ↗</a>
   </nav>
 </header>
@@ -250,11 +290,12 @@ section .wrap { perspective: 1400px; }
         </a>
         <a class="btn ghost" href="#comment">Voir comment ça marche</a>
       </div>
-      <p class="meta mono rise d4" id="version-line">Dernière version : …</p>
+      <p class="meta mono rise d4" id="version-line">Windows 10 ou 11 · Mac à puce Apple, macOS 14 ou plus récent</p>
+      <p class="notice" id="hero-notice" hidden></p>
     </div>
 
     <div class="cubes" aria-hidden="true"><div class="cube"><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="cube"><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="cube"><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="cube"><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="cube"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
-    <div class="stage rise d5"><div class="phone" aria-label="Exemple : une image de caméra où un visage et une plaque sont floutés">
+    <div class="stage rise d5"><div class="phone" role="img" aria-label="Exemple : une image de caméra où un visage et une plaque sont floutés">
       <div class="screen">
         <svg class="scene" viewBox="0 0 300 533" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
           <defs>
@@ -365,38 +406,88 @@ section .wrap { perspective: 1400px; }
       <div class="dl">
         <div class="tilt os reveal" id="os-win">
           <div class="head"><h3>Windows</h3><span class="you">VOTRE SYSTÈME</span></div>
-          <p class="req mono">Windows 10 ou 11 · 64 bits</p>
           <a class="btn primary" id="dl-win" href="https://github.com/ALapaque/video-editor/releases/latest">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3zm0 13 7.5 1.1v-7H3zm8.5 1.3L21 21v-8.5h-9.5zm0-15.6v7.3H21V3z"/></svg>
-            <span>Télécharger pour Windows<small id="win-size">fichier .exe</small></span>
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3zm0 13 7.5 1.1v-7H3zm8.5 1.3L21 21v-8.5h-9.5zm0-15.6v7.3H21V3z"/></svg>
+            <span>Télécharger pour Windows<small id="win-size">page de la dernière version</small></span>
           </a>
+          <p class="req mono">Nécessite Windows 10 ou 11, 64 bits.</p>
+          <p class="size" id="win-hint">Sur la page qui s'ouvre, prenez le fichier qui finit par <b>-setup.exe</b>.</p>
           <details>
             <summary>Premier lancement</summary>
             <ol>
               <li>Ouvrez le fichier téléchargé.</li>
-              <li>Si Windows affiche « Windows a protégé votre ordinateur », cliquez sur <b>Informations complémentaires</b> puis <b>Exécuter quand même</b>. Ce message apparaît car l'application n'est pas signée par un éditeur payant.</li>
+              <li>Si Windows affiche «&nbsp;Windows a protégé votre ordinateur&nbsp;», cliquez sur <b>Informations complémentaires</b> puis <b>Exécuter quand même</b>. Ce message apparaît car l'application n'est pas signée par un éditeur payant.</li>
               <li>L'installation se fait toute seule ; Flouto apparaît dans le menu Démarrer.</li>
             </ol>
           </details>
         </div>
         <div class="tilt os reveal" id="os-mac">
           <div class="head"><h3>Mac</h3><span class="you">VOTRE SYSTÈME</span></div>
-          <p class="req mono">Puce Apple (M1, M2, M3, M4…)</p>
           <a class="btn primary" id="dl-mac" href="https://github.com/ALapaque/video-editor/releases/latest">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.7 1.3 10.2.8 1.2 1.8 2.6 3.1 2.6 1.3-.1 1.7-.8 3.3-.8s2 .8 3.4.8 2.2-1.3 3-2.5c1-1.4 1.4-2.8 1.4-2.8s-2.5-1-2.5-4.2zM14 5c.7-.9 1.2-2 1-3.2-1 0-2.3.7-3 1.6-.7.8-1.2 2-1.1 3.1 1.2.1 2.3-.6 3.1-1.5z"/></svg>
-            <span>Télécharger pour Mac<small id="mac-size">fichier .dmg</small></span>
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.7 1.3 10.2.8 1.2 1.8 2.6 3.1 2.6 1.3-.1 1.7-.8 3.3-.8s2 .8 3.4.8 2.2-1.3 3-2.5c1-1.4 1.4-2.8 1.4-2.8s-2.5-1-2.5-4.2zM14 5c.7-.9 1.2-2 1-3.2-1 0-2.3.7-3 1.6-.7.8-1.2 2-1.1 3.1 1.2.1 2.3-.6 3.1-1.5z"/></svg>
+            <span>Télécharger pour Mac<small id="mac-size">page de la dernière version</small></span>
           </a>
+          <p class="req mono">Nécessite un Mac à puce Apple (M1 ou plus récent) et macOS 14 ou plus récent.</p>
+          <p class="size">Les Mac à processeur Intel ne sont pas pris en charge.</p>
+          <p class="size" id="mac-hint">Sur la page qui s'ouvre, prenez le fichier qui finit par <b>.dmg</b>.</p>
+          <p class="notice" id="mac-intel" hidden>Ce Mac semble avoir un processeur Intel : Flouto ne pourra pas y fonctionner. Pour vérifier, ouvrez le menu Pomme → <b>À propos de ce Mac</b> : il faut une ligne «&nbsp;Puce&nbsp;» qui commence par «&nbsp;Apple&nbsp;».</p>
           <details>
             <summary>Premier lancement</summary>
             <ol>
               <li>Ouvrez le fichier <code>.dmg</code> et glissez Flouto dans Applications.</li>
               <li>Au premier lancement, macOS peut refuser de l'ouvrir : allez dans <b>Réglages Système → Confidentialité et sécurité</b> et cliquez sur <b>Ouvrir quand même</b>.</li>
-              <li>Si macOS dit que l'application est « endommagée », ouvrez le Terminal et tapez <code>xattr -cr /Applications/Flouto.app</code>, puis relancez.</li>
+              <li>Si macOS dit que l'application est «&nbsp;endommagée&nbsp;», ouvrez le Terminal et tapez <code>xattr -cr /Applications/Flouto.app</code>, puis relancez.</li>
             </ol>
           </details>
         </div>
       </div>
-      <p class="after mono">Autres versions et notes de publication : <a href="https://github.com/ALapaque/video-editor/releases">page des versions</a></p>
+      <div class="help reveal" id="bloque">
+        <h3>Le navigateur bloque le téléchargement ?</h3>
+        <p>Flouto n'est pas signé par un éditeur payant et reste peu téléchargé : le navigateur peut donc afficher «&nbsp;n'est pas couramment téléchargé&nbsp;» ou «&nbsp;fichier suspect&nbsp;». Ouvrez la liste des téléchargements, puis (les mots varient selon la version) :</p>
+        <ul>
+          <li><b>Edge</b> : cliquez sur «&nbsp;…&nbsp;» à côté du fichier, puis <b>Conserver</b> ; si Edge insiste, <b>Afficher plus</b> puis <b>Conserver quand même</b>.</li>
+          <li><b>Chrome</b> : cliquez sur <b>Conserver</b> ou <b>Télécharger le fichier suspect</b>.</li>
+          <li><b>Firefox</b> : cliquez sur le fichier, puis <b>Autoriser le téléchargement</b>.</li>
+        </ul>
+        <p style="margin-top:10px">Un antivirus peut aussi le signaler à tort. Dans tous les cas, ne passez outre que si le fichier vient de ce site ou de <a href="https://github.com/ALapaque/video-editor/releases/latest">github.com/ALapaque/video-editor</a>.</p>
+      </div>
+      <p class="after mono">Mode d'emploi pas à pas : <a href="https://github.com/ALapaque/video-editor/blob/main/TUTORIEL.md">le tutoriel</a> · Nouveautés : <a href="https://github.com/ALapaque/video-editor/releases/latest">notes de la dernière version</a></p>
+    </div>
+  </section>
+
+  <section id="questions">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <p class="mono">04 — QUESTIONS</p>
+        <div><h2>Questions fréquentes.</h2></div>
+      </div>
+      <!-- Emplacement prévu pour des captures d'écran de l'application (interface sur une vidéo de synthèse, sans personne ni plaque réelle). -->
+      <div class="faq reveal">
+        <details>
+          <summary>Où sont mes données ?</summary>
+          <p>Sur votre ordinateur, et nulle part ailleurs. Votre vidéo d'origine n'est jamais modifiée. À côté d'elle, Flouto crée le projet (<code>ma-video.flouto.json</code> : vos flous et vos corrections) et un dossier d'aperçus (<code>ma-video.flouto.proxies</code>, que vous pouvez supprimer : il sera refait au besoin). Les modèles de détection sont rangés dans le dossier <code>.flouto</code> de votre dossier personnel.</p>
+        </details>
+        <details>
+          <summary>Faut-il une connexion à Internet ?</summary>
+          <p>Seulement la première fois, pour télécharger les modèles de détection. Ensuite, l'analyse, la relecture et l'export fonctionnent hors ligne. Quand Internet est disponible, Flouto regarde au démarrage s'il existe une nouvelle version, et vous demande avant de l'installer.</p>
+        </details>
+        <details>
+          <summary>Que devient le reste des informations de la vidéo ?</summary>
+          <p>Flouto retire aussi la position GPS et le nom de l'appareil des vidéos exportées. Votre vidéo d'origine, elle, garde tout.</p>
+        </details>
+        <details>
+          <summary>Mon Mac a-t-il une puce Apple ?</summary>
+          <p>Ouvrez le menu Pomme → <b>À propos de ce Mac</b>. Une ligne «&nbsp;Puce&nbsp;» qui commence par «&nbsp;Apple&nbsp;» (M1, M2…) : c'est bon, avec macOS 14 ou plus récent. Une ligne «&nbsp;Processeur&nbsp;» Intel : Flouto ne fonctionnera pas sur ce Mac.</p>
+        </details>
+        <details>
+          <summary>Comment désinstaller Flouto ?</summary>
+          <ul>
+            <li><b>Windows</b> : Paramètres → Applications → Applications installées → Flouto → <b>Désinstaller</b>.</li>
+            <li><b>Mac</b> : glissez Flouto du dossier Applications vers la Corbeille.</li>
+          </ul>
+          <p>Pour tout effacer, supprimez aussi le dossier <code>.flouto</code> de votre dossier personnel (les modèles de détection ; c'est un dossier caché : sur Mac, Cmd + Maj + point les affiche dans le Finder), les dossiers <code>.flouto.proxies</code> à côté de vos vidéos, et les projets <code>.flouto.json</code> dont vous n'avez plus besoin.</p>
+        </details>
+      </div>
     </div>
   </section>
 </main>
@@ -405,46 +496,108 @@ section .wrap { perspective: 1400px; }
   <div class="wrap">
     <span>Flouto — logiciel libre sous licence AGPL-3.0.</span>
     <a href="https://github.com/ALapaque/video-editor">github.com/ALapaque/video-editor</a>
+    <p>Ce site ne dépose aucun cookie et ne contient aucun traceur. Ses polices sont hébergées avec lui ; seule la recherche de la dernière version interroge GitHub.</p>
   </div>
 </footer>
 
 <script>
-// Liens directs vers les fichiers de la dernière version (sinon, la page des versions reste le lien).
 (function () {
-  var isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
-  var isWin = /Win/i.test(navigator.platform || navigator.userAgent);
-  var mine = isMac ? "mac" : isWin ? "win" : null;
-  if (mine) {
-    document.getElementById("os-" + mine).classList.add("me");
-    document.getElementById("cta-label").textContent = "Télécharger pour " + (mine === "mac" ? "Mac" : "Windows");
+  var $ = function (id) { return document.getElementById(id); };
+  var root = document.documentElement;
+  var calm = !/\banime\b/.test(root.className);
+
+  // Apparition au défilement (en premier : si la suite échoue, rien ne reste caché)
+  var els = document.querySelectorAll(".reveal");
+  if (calm) {
+    els.forEach(function (e) { e.classList.add("on"); });
+  } else {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("on"); io.unobserve(e.target); } });
+    }, { threshold: .12 });
+    els.forEach(function (e, i) { e.style.transitionDelay = (i % 3) * 70 + "ms"; io.observe(e); });
+    // Haut de page sorti de l'écran : ses animations perpétuelles se mettent en pause
+    new IntersectionObserver(function (entries) {
+      root.classList.toggle("repos", !entries[0].isIntersecting);
+    }).observe(document.querySelector(".hero"));
   }
+
+  // Système du visiteur. Un iPad se présente comme un Mac : on le reconnaît à son écran tactile.
+  var ua = navigator.userAgent || "", plat = navigator.platform || "";
+  var touch = navigator.maxTouchPoints || 0;
+  var mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || /iPhone|iPad|iPod/.test(plat) || (/Mac/.test(plat) && touch > 1);
+  var mine = mobile ? null : /Mac/i.test(plat || ua) ? "mac" : /Win/i.test(plat || ua) ? "win" : null;
+  var notice = $("hero-notice");
+  var say = function (el, text) { el.textContent = text; el.hidden = false; };
+  if (mobile) say(notice, "Flouto s'installe sur un ordinateur (Windows, ou Mac à puce Apple), pas sur un téléphone ni une tablette. Ouvrez cette page depuis votre ordinateur.");
+
+  // Mac à processeur Intel : non pris en charge. Le navigateur ne le dit pas toujours ;
+  // on ne prévient que sur un indice net (architecture x86, ou carte graphique Intel, AMD ou Nvidia).
+  var intel = false;
+  var warnIntel = function () {
+    if (intel) return;
+    intel = true;
+    $("mac-intel").hidden = false;
+    say(notice, "Ce Mac semble avoir un processeur Intel : Flouto ne fonctionne que sur les Mac à puce Apple (M1 et suivants).");
+    $("cta-main").href = "#os-mac";
+    $("cta-sub").textContent = "Mac à puce Apple uniquement";
+  };
+  if (mine === "mac") {
+    try {
+      var gl = document.createElement("canvas").getContext("webgl");
+      var dbg = gl && gl.getExtension("WEBGL_debug_renderer_info");
+      var gpu = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
+      if (/Intel|AMD|Radeon|NVIDIA|GeForce/i.test(gpu) && !/Apple/i.test(gpu)) warnIntel();
+    } catch (e) { /* indice indisponible : le texte des prérequis suffit */ }
+    if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+      navigator.userAgentData.getHighEntropyValues(["architecture"]).then(function (v) { if (v.architecture === "x86") warnIntel(); }, function () {});
+    }
+  }
+  if (mine) {
+    $("os-" + mine).classList.add("me");
+    $("cta-label").textContent = "Télécharger pour " + (mine === "mac" ? "Mac" : "Windows");
+  }
+
+  // Liens directs vers les fichiers de la dernière version publiée (« latest » : jamais une
+  // pré-version). Si GitHub ne répond pas (limite de 60 appels par heure), les liens vers
+  // la page de la dernière version restent en place.
   var mb = function (n) { return Math.round(n / 1048576) + " Mo"; };
+  var pick = function (assets, ext, prefer) {
+    var list = assets.filter(function (a) { return a && typeof a.name === "string" && a.name.toLowerCase().slice(-ext.length) === ext && a.browser_download_url; });
+    return list.filter(function (a) { return prefer.test(a.name); })[0] || list[0] || null;
+  };
   fetch("https://api.github.com/repos/ALapaque/video-editor/releases/latest")
     .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then(function (rel) {
-      var v = (rel.tag_name || "").replace(/^v/, "");
+      if (!rel || rel.prerelease || rel.draft) return;
+      var v = String(rel.tag_name || "").replace(/^v/, "");
       var date = rel.published_at ? new Date(rel.published_at).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" }) : "";
-      document.getElementById("version-line").textContent = "Dernière version : " + v + (date ? " · " + date : "");
-      var find = function (suffix) { return (rel.assets || []).filter(function (a) { return a.name.slice(-suffix.length) === suffix; })[0]; };
-      var win = find("_x64-setup.exe"), mac = find(".dmg");
-      if (win) { document.getElementById("dl-win").href = win.browser_download_url; document.getElementById("win-size").textContent = "fichier .exe · " + mb(win.size); }
-      if (mac) { document.getElementById("dl-mac").href = mac.browser_download_url; document.getElementById("mac-size").textContent = "fichier .dmg · " + mb(mac.size); }
-      var main = mine === "mac" ? mac : mine === "win" ? win : null;
+      if (v) $("version-line").textContent = "Dernière version : " + v + (date ? " · " + date : "");
+      var assets = rel.assets || [];
+      var files = { win: pick(assets, "-setup.exe", /x64|x86_64|amd64/i), mac: pick(assets, ".dmg", /aarch64|arm64|apple/i) };
+      var kind = { win: ".exe", mac: ".dmg" };
+      ["win", "mac"].forEach(function (k) {
+        var f = files[k];
+        if (!f) return;
+        $("dl-" + k).href = f.browser_download_url;
+        $(k + "-size").textContent = "fichier " + kind[k] + " · " + mb(f.size) + (v ? " · version " + v : "");
+        $(k + "-hint").hidden = true;
+      });
+      var main = mine && !intel ? files[mine] : null;
       if (main) {
-        document.getElementById("cta-main").href = main.browser_download_url;
-        document.getElementById("cta-sub").textContent = "version " + v + " · " + mb(main.size);
+        $("cta-main").href = main.browser_download_url;
+        $("cta-sub").textContent = (v ? "version " + v + " · " : "") + mb(main.size);
       }
     })
-    .catch(function () { document.getElementById("version-line").textContent = "Toutes les versions sur la page GitHub"; });
+    .catch(function () { /* liens de repli conservés */ });
 
-  var calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var fine = window.matchMedia("(pointer: fine)").matches;
+  if (calm || !fine) return;
 
   // Téléphone : suit la souris dans le haut de page ; sinon il flotte doucement
-  var phone = document.querySelector(".phone"), hero = document.querySelector(".hero"), glare = document.querySelector(".glare");
-  if (!calm && fine && phone) {
+  var phone = document.querySelector(".phone"), glare = document.querySelector(".glare");
+  if (phone) {
     var idle;
-    hero.addEventListener("pointermove", function (e) {
+    document.querySelector(".hero").addEventListener("pointermove", function (e) {
       var b = phone.getBoundingClientRect();
       var x = (e.clientX - (b.left + b.width / 2)) / window.innerWidth, y = (e.clientY - (b.top + b.height / 2)) / window.innerHeight;
       phone.classList.add("live");
@@ -458,30 +611,20 @@ section .wrap { perspective: 1400px; }
   }
 
   // Cartes : s'inclinent sous le curseur, avec un reflet ambré
-  if (!calm && fine) {
-    document.querySelectorAll(".tilt").forEach(function (el) {
-      el.addEventListener("pointermove", function (e) {
-        var b = el.getBoundingClientRect(), x = (e.clientX - b.left) / b.width, y = (e.clientY - b.top) / b.height;
-        el.classList.add("hot");
-        el.style.setProperty("--ty", ((x - .5) * 14).toFixed(2) + "deg");
-        el.style.setProperty("--tx", ((.5 - y) * 12).toFixed(2) + "deg");
-        el.style.setProperty("--gx", x * 100 + "%");
-        el.style.setProperty("--gy", y * 100 + "%");
-      });
-      el.addEventListener("pointerleave", function () {
-        el.classList.remove("hot");
-        el.style.setProperty("--tx", "0deg"); el.style.setProperty("--ty", "0deg");
-      });
+  document.querySelectorAll(".tilt").forEach(function (el) {
+    el.addEventListener("pointermove", function (e) {
+      var b = el.getBoundingClientRect(), x = (e.clientX - b.left) / b.width, y = (e.clientY - b.top) / b.height;
+      el.classList.add("hot");
+      el.style.setProperty("--ty", ((x - .5) * 14).toFixed(2) + "deg");
+      el.style.setProperty("--tx", ((.5 - y) * 12).toFixed(2) + "deg");
+      el.style.setProperty("--gx", x * 100 + "%");
+      el.style.setProperty("--gy", y * 100 + "%");
     });
-  }
-
-  // Apparition au défilement
-  var els = document.querySelectorAll(".reveal");
-  if (!("IntersectionObserver" in window)) { els.forEach(function (e) { e.classList.add("on"); }); return; }
-  var io = new IntersectionObserver(function (entries) {
-    entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("on"); io.unobserve(e.target); } });
-  }, { threshold: .12 });
-  els.forEach(function (e, i) { e.style.transitionDelay = (i % 3) * 70 + "ms"; io.observe(e); });
+    el.addEventListener("pointerleave", function () {
+      el.classList.remove("hot");
+      el.style.setProperty("--tx", "0deg"); el.style.setProperty("--ty", "0deg");
+    });
+  });
 })();
 </script>
 </body>
