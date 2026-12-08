@@ -1025,8 +1025,9 @@ def doubtful_count(tracks: list[Track], settings: BlurSettings, ignore: list[lis
         if _dropped(t, settings):
             if plausibility(t, settings) >= PLAUSIBLE_MIN:
                 dropped.append(t.id)
-        elif t.disabled and ignore and in_ignore_zone(t, ignore):
-            # Retirée par la zone : vrai objet si elle aurait été floutée, ou si elle est plausible.
-            if not below_min_score(t, settings) or plausibility(t, settings) >= PLAUSIBLE_MIN:
-                ignored.append(t.id)
+        # Retirée par une zone : vrai objet si elle aurait été floutée, ou si elle est plausible.
+        elif t.disabled and ignore and in_ignore_zone(t, ignore) and (
+            not below_min_score(t, settings) or plausibility(t, settings) >= PLAUSIBLE_MIN
+        ):
+            ignored.append(t.id)
     return {"count": len(dropped) + len(ignored), "dropped": dropped, "ignored": ignored}
