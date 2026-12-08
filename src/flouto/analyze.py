@@ -13,6 +13,7 @@ import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import av
 import numpy as np
@@ -35,6 +36,25 @@ EDGE_S = 3600.0
 
 DetectFn = Callable[[np.ndarray], dict[str, np.ndarray]]
 
+# Lecture des images (voir `pj.ClipAnalysis.reader`). Avant la version 1, le saut dans le fichier
+# pouvait atterrir trop tard sur certains conteneurs, et l'intervalle demandé était inscrit
+# « analysé » (fiche F2). Sur ces extensions-là, l'ancienne lecture était déjà exacte.
+READER_VERSION = 1
+OLD_READER_EXACT = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".wmv", ".3gp"})
+STALE_READING_NOTE = ("L'analyse de {name} avait été faite par une ancienne version de Flouto, qui "
+                      "lisait mal ce type de fichier : elle est refaite en entier.")
+
+
+def stale_reading(clip: pj.Clip, state: pj.ClipAnalysis) -> bool:
+    """Vrai si l'analyse du clip a été faite avec l'ancienne lecture sur un type de fichier où
+    elle était inexacte : des intervalles peuvent y être inscrits « analysés » sans l'avoir été.
+    Elle est alors traitée comme périmée, comme après un changement de réglages."""
+    return (
+        bool(state.analyzed)
+        and state.reader < READER_VERSION
+        and Path(clip.path).suffix.lower() not in OLD_READER_EXACT
+    )
+
 
 def needed_intervals(project: pj.Project, clip: pj.Clip) -> list[intervals.Interval]:
     """Intervalles de PTS du clip qui doivent être analysés et ne le sont pas encore."""
@@ -45,7 +65,7 @@ def needed_intervals(project: pj.Project, clip: pj.Clip) -> list[intervals.Inter
     pad = round(ANALYSIS_PAD_S / video.tb)
     wanted = intervals.pad(kept, pad, video.start_pts, video.end_pts)
     state = project.analysis.get(clip.id)
-    if state is None or state.signature != project.analysis_settings.signature():
+    if state is None or state.signature != project.analysis_settings.signature() or stale_reading(clip, state):
         return wanted
     return intervals.subtract(wanted, [tuple(i) for i in state.analyzed])
 
@@ -300,10 +320,16 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
     settings = project.analysis_settings
     signature = settings.signature()
     complete = True
+    later_notes: list[str] = []  # ajoutées après le résumé de l'analyse (qui remplace les notes)
     for clip in project.clips:
         state = project.analysis.get(clip.id)
-        if state is None or state.signature != signature:
-            if state is not None and any(t.source == "auto" for t in state.tracks):
+        stale = state is not None and stale_reading(clip, state)
+        if state is None or state.signature != signature or stale:
+            if stale:
+                note = STALE_READING_NOTE.format(name=Path(clip.path).name)
+                print(f"{clip.id} : {note}")
+                later_notes.append(note)
+            elif state is not None and any(t.source == "auto" for t in state.tracks):
                 print(f"{clip.id} : réglages d'analyse modifiés, l'analyse précédente est refaite.")
             # Le compteur et les zones manuelles ne dépendent pas des réglages de détection.
             kept = [t for t in state.tracks if t.source != "auto"] if state else []
@@ -350,6 +376,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             state.tracks.extend(tracks)
             # N'inscrire comme analysé que ce qui l'a réellement été (jamais l'intervalle demandé).
             state.analyzed = [list(i) for i in intervals.union([tuple(i) for i in state.analyzed], covered)]
+            state.reader = READER_VERSION
             refresh_review(project)
             pj.save(project)  # sauvegarde après chaque passage : reprise possible
             if interrupted:
@@ -379,6 +406,8 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
         if detect_fn is None and not _confirm_clip(project, clip, device, detect):
             complete = False
             break
+    if later_notes:
+        project.notes = [*getattr(project, "notes", []), *later_notes]
     refresh_review(project)
     pj.save(project)
     return complete
