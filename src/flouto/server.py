@@ -198,10 +198,38 @@ def free_name(path: Path) -> Path:
     return candidate
 
 
+def export_folder(project: pj.Project) -> Path:
+    """Dossier où l'export est écrit quand l'interface donne un simple nom : celui du projet,
+    sauf pour un projet rangé dans le dossier de l'application (vidéo dans un dossier en lecture
+    seule) : le dossier de la vidéo s'il est devenu inscriptible, sinon le dossier « Vidéos »."""
+    if not names.is_elsewhere(project.path):
+        return project.path.parent
+    for clip in project.clips:
+        folder = project.clip_path(clip).resolve().parent
+        if folder.is_dir() and names.writable(folder):
+            return folder
+    return names.videos_folder()
+
+
+def place_notices(project: pj.Project) -> list[dict]:
+    """Avis sur l'emplacement du projet : {"code": "project_elsewhere", "message", "folder"}."""
+    if not names.is_elsewhere(project.path):
+        return []
+    folder = export_folder(project)
+    return [{
+        "code": "project_elsewhere", "folder": str(folder),
+        "message": (
+            "Le dossier de la vidéo est en lecture seule (carte mémoire verrouillée, disque réseau) : "
+            "le projet et les aperçus sont rangés dans le dossier de Flouto, et la vidéo floutée sera "
+            f"enregistrée dans « {folder} »."
+        ),
+    }]
+
+
 def default_output(project: pj.Project) -> str:
-    """Nom proposé pour la vidéo floutée, relatif au dossier du projet, et toujours libre :
-    `trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…"""
-    return free_name(project.path.parent / f"{names.project_name(project.path)}_floute.mp4").name
+    """Nom proposé pour la vidéo floutée, relatif au dossier d'export (`export_folder`, en général
+    celui du projet), et toujours libre : `trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…"""
+    return free_name(export_folder(project) / f"{names.project_name(project.path)}_floute.mp4").name
 
 
 def remove_orphan_partials(project: pj.Project, age_s: float = 600.0) -> int:
@@ -539,7 +567,8 @@ class Engine:
                     # Nom libre proposé pour l'export (relatif au dossier du projet).
                     "default_output": default_output(project),
                     # Avis à lire une fois : {"code", "clip", "message"} (vidéo redressée…).
-                    "notices": rotation_notices(project),
+                    "notices": rotation_notices(project) + place_notices(project),
+                    "export_folder": str(export_folder(project)),
                 },
                 "job": job,
                 "version": self.version,
@@ -1262,7 +1291,7 @@ class Engine:
         if not output.name:
             raise ApiError("indiquez un fichier de sortie.")
         if not output.is_absolute():
-            output = project.path.parent / output
+            output = export_folder(project) / output
         if output.suffix.lower() not in (".mp4", ".mov", ".mkv"):
             output = output.with_name(output.name + ".mp4")
         preset = body.get("preset", "source")
