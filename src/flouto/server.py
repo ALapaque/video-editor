@@ -219,6 +219,50 @@ def remove_orphan_partials(project: pj.Project, age_s: float = 600.0) -> int:
     return count
 
 
+# --- Objets vus mais non floutés (fiches Z4, Z8, I5, I2) ---------------------------------------
+#
+# Exposés dans l'état (`project.unblurred`, par clip) pour que l'interface ne dise plus « tout est
+# flouté » : les pistes écartées les plus plausibles (à proposer, avec « Flouter » ou « Ce n'est
+# rien ») et le compte des objets douteux qui ne seront pas floutés (rappel d'export). Calculé une
+# fois par numéro d'état (`Engine.version`, qui change avec les réglages et les pistes), pas à
+# chaque interrogation.
+
+
+def unblurred_summary(engine: Engine, project: pj.Project) -> dict:
+    """{clip: {"count": N, "dropped": [ids], "ignored": [ids], "plausible": [...]}}.
+
+    `count`, `dropped`, `ignored` : voir `postprocess.doubtful_count` (« tout flouter quand même »
+    = PATCH des pistes `dropped + ignored` avec `forced: true, disabled: false`). `plausible` : la
+    liste de `postprocess.dropped_review`, de la plus plausible à la moins plausible, en secondes :
+    {"track", "kind", "start", "end", "plausibility", "best_score", "reason"}."""
+    from . import postprocess
+
+    cached = getattr(engine, "_unblurred_cache", None)
+    if cached and cached[0] == engine.version and cached[1] is project:
+        return cached[2]
+    settings = project.blur_settings
+    out = {}
+    for clip in project.clips:
+        state = project.analysis.get(clip.id)
+        tracks = state.tracks if state else []
+        v = clip.video
+        summary = postprocess.doubtful_count(tracks, settings, project.ignore.get(clip.id))
+        by_id = {t.id: t for t in tracks}
+        summary["plausible"] = [
+            {
+                "track": r["tracks"][0], "kind": r["kinds"][0],
+                "start": pts_to_sec(r["start_pts"], v), "end": pts_to_sec(r["end_pts"], v),
+                "plausibility": r["plausibility"],
+                "best_score": round(max(o[5] for o in by_id[r["tracks"][0]].obs), 2),
+                "reason": r["reasons"][0],
+            }
+            for r in postprocess.dropped_review(clip.id, tracks, v, settings)
+        ]
+        out[clip.id] = summary
+    engine._unblurred_cache = (engine.version, project, out)
+    return out
+
+
 class Job:
     """Traitement long en arrière-plan (proxy, analyse, suivi, rendu). Un seul à la fois."""
 
@@ -541,6 +585,8 @@ class Engine:
                     "problem": problem,
                     # Nom libre proposé pour l'export (relatif au dossier du projet).
                     "default_output": default_output(project),
+                    # Objets vus mais non floutés, par clip (voir `unblurred_summary`).
+                    "unblurred": unblurred_summary(self, project),
                 },
                 "job": job,
                 "version": self.version,

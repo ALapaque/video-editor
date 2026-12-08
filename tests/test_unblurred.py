@@ -1,0 +1,63 @@
+"""Objets vus mais non floutés exposés dans l'état (fiches Z4, Z8, I5) : comptes et liste des plus
+plausibles, recalculés quand les réglages ou les pistes changent, pas à chaque interrogation."""
+
+from conftest import make_project, make_video
+from flouto import postprocess
+from flouto import project as pj
+from flouto.server import Engine
+
+
+def _project(tmp_path):
+    video = make_video(tmp_path / "clip.mp4", frames=60, audio=False)
+    project = make_project(tmp_path, video)
+    clip = project.clips[0]
+    v = clip.video
+    step = (v.end_pts - v.start_pts) / v.frames
+
+    def track(tid, box, score, first=0, last=59, **extra):
+        x1, y1, x2, y2 = box
+        obs = [[round(v.start_pts + i * step), x1, y1, x2, y2, score] for i in range(first, last + 1)]
+        return pj.Track(id=tid, kind="face", obs=obs, **extra)
+
+    tracks = [
+        track(1, (20, 20, 70, 70), 0.85),  # flouté
+        track(2, (100, 20, 150, 70), 0.38),  # écarté (sous 0,40), mais long et grand : plausible
+        track(3, (200, 20, 208, 28), 0.12, 0, 1),  # écarté, minuscule et bref : peu plausible
+        track(4, (20, 100, 70, 150), 0.9),  # flouté, dans une zone à ne jamais flouter
+    ]
+    project.analysis[clip.id] = pj.ClipAnalysis(
+        signature=project.analysis_settings.signature(), analyzed=[[v.start_pts, v.end_pts]], tracks=tracks,
+    )
+    project.ignore[clip.id] = [[10, 90, 80, 160]]
+    tracks[3].disabled = True
+    return project, clip
+
+
+def test_state_exposes_unblurred_objects(tmp_path):
+    project, clip = _project(tmp_path)
+    engine = Engine(project)
+    info = engine.state()["project"]["unblurred"][clip.id]
+    assert info["dropped"] == [2]
+    assert info["ignored"] == [4]
+    assert info["count"] == 2
+    (item,) = info["plausible"]
+    assert item["track"] == 2 and item["kind"] == "face"
+    assert item["plausibility"] >= postprocess.PLAUSIBLE_MIN
+    assert item["best_score"] == 0.38
+    assert 0 <= item["start"] < item["end"] <= clip.video.duration_s
+    assert item["reason"].startswith(postprocess.DROPPED_REASON)
+
+
+def test_unblurred_is_cached_until_tracks_or_settings_change(tmp_path):
+    project, clip = _project(tmp_path)
+    engine = Engine(project)
+    first = engine.state()["project"]["unblurred"]
+    assert engine.state()["project"]["unblurred"] is first  # pas recalculé à chaque interrogation
+    # « Flouter » : la piste est forcée, elle n'est plus comptée
+    engine.patch_track({"clip": clip.id, "id": 2, "forced": True})
+    after = engine.state()["project"]["unblurred"][clip.id]
+    assert after["dropped"] == [] and after["plausible"] == [] and after["count"] == 1
+    # réglage plus strict : la piste 1 (0,85) est écartée à son tour, et comptée
+    engine.set_settings({"blur": {"face_min_score": 0.9}})
+    strict = engine.state()["project"]["unblurred"][clip.id]
+    assert 1 in strict["dropped"]

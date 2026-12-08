@@ -118,6 +118,33 @@ export interface Project {
   /** Nom libre proposé pour la vidéo floutée, relatif au dossier du projet (`trajet_floute.mp4`,
    *  sinon `trajet_floute_2.mp4`…). */
   default_output?: string;
+  /** Objets vus mais non floutés, par clip (absent d'un moteur plus ancien). */
+  unblurred?: Record<string, Unblurred>;
+}
+
+/** Objets vus mais non floutés d'un clip, calculés par le moteur (fiches Z4, Z8). */
+export interface Unblurred {
+  /** Objets douteux qui ne seront pas floutés : `dropped.length + ignored.length`. */
+  count: number;
+  /** Détections écartées (trop peu sûres) mais plausibles : de vrais visages ou plaques possibles. */
+  dropped: number[];
+  /** Objets vraisemblables retirés parce qu'ils sont dans une zone « à ne jamais flouter ». */
+  ignored: number[];
+  /** Les détections écartées les plus plausibles (20 au plus), la plus plausible d'abord. */
+  plausible: UnblurredItem[];
+}
+
+export interface UnblurredItem {
+  track: number;
+  kind: string;
+  /** Secondes de temps source du clip. */
+  start: number;
+  end: number;
+  /** Vraisemblance, de 0 à 1. */
+  plausibility: number;
+  best_score: number;
+  /** Raison technique (en infobulle seulement). */
+  reason: string;
 }
 
 /** "perso" : réglages de détection modifiés à la main, qui ne correspondent à aucun préréglage. */

@@ -8,7 +8,7 @@ import { blurSpan, confidence, confidenceInfo, MANUAL_WARNING, manualOnly, thumb
 import { byDoubt, displayName, splitReasons } from "../blurs";
 import {
   addMark, allClear, almostItems, annoyingItems, currentEntry, currentIndex, dismiss, doubtDone, doubtEntries, doubtLeft, droppedInPassage, entries, explain, extra, finish, forceZone, leave,
-  markEntries, missing, next, objectHere, openSheet, previous, relocate, remaining, removeZone, replay, restoreZone, resume, resumeSweep, review, sheetItems, showObject, soloTrack, speeds,
+  markEntries, missing, next, plausibleItems, objectHere, openSheet, previous, relocate, remaining, removeZone, replay, restoreZone, resume, resumeSweep, review, sheetItems, showObject, soloTrack, speeds,
   startQueue, startSweep, sweepResume, unvalidate, validate,
 } from "../review";
 import { busy, droppedHere, duration, formatTime, kindLabel, needsAnalysis, objectNames, player, project, state, time, trackById } from "../store";
@@ -111,7 +111,7 @@ function addBlur(): void {
     <template v-if="review.mode === 'home'">
       <h4>{{ manualOnly ? "Vos flous" : "Vérifier le floutage" }}</h4>
       <p v-if="manualOnly" class="note warn" data-manual-note><Icon name="alert" /><span>{{ MANUAL_WARNING }}</span></p>
-      <p v-else class="help">Tout ce que le logiciel a détecté est flouté : il n'y a rien à valider. Il vous reste à regarder la vidéo une fois.</p>
+      <p v-else class="help" data-sure-note>Tout ce dont le logiciel est sûr est flouté{{ almostItems.length ? ` ; ${almostItems.length > 1 ? `${almostItems.length} détections moins sûres ne le sont pas` : "1 détection moins sûre ne l'est pas"}` : "" }}. Il vous reste à regarder la vidéo une fois.</p>
       <p v-if="needsAnalysis && !busy" class="note warn"><Icon name="alert" />L'analyse n'est pas à jour : lancez-la d'abord, sinon des passages sortiraient sans flou.</p>
       <div class="choices review-home">
         <!-- tout à la main : poser les flous d'abord -->
@@ -163,7 +163,7 @@ function addBlur(): void {
         <button class="choice" data-entry="almost" :disabled="!almostItems.length" @click="openSheet(undefined, 'almost')">
           <span>
             <span class="choice-title"><Icon name="eye" />Non floutés à regarder <b class="count">{{ almostItems.length }}</b></span>
-            <small v-if="almostItems.length">Ce que le logiciel a cru voir sans le flouter, car trop peu sûr. Un vrai visage peut s'y cacher : cochez ce qui doit être flouté.</small>
+            <small v-if="almostItems.length">Ce que le logiciel a cru voir sans le flouter, car trop peu sûr, le plus probable d'abord.{{ plausibleItems.length ? ` ${plausibleItems.length > 1 ? `${plausibleItems.length} ressemblent` : "1 ressemble"} à un vrai visage ou une vraie plaque.` : "" }} Cochez ce qui doit être flouté.</small>
             <small v-else>Rien : le logiciel a flouté tout ce qu'il a vu.</small>
           </span>
         </button>

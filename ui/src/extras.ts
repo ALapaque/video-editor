@@ -372,12 +372,45 @@ export function annoyingBlurs(tracks: Track[]): Track[] {
   return appliedBlurs(tracks).filter((t) => t.nuisance >= NUISANCE_MIN).sort((a, b) => b.nuisance - a.nuisance);
 }
 
+/** Score à partir duquel le détecteur retient un objet (réglage d'analyse `conf_new` : 0,20, ou 0,12
+ *  en « conditions difficiles ») : tout ce qu'il a retenu sans le flouter est montré, rien en dessous. */
+export function detectionMin(): number {
+  const value = Number(project.value?.settings.analysis.conf_new);
+  return Number.isFinite(value) ? value : 0.2;
+}
+
 /** Objets que le logiciel a vus mais n'a PAS floutés (trop peu sûr), les plus probables d'abord.
  *  C'est là qu'un vrai visage ou une vraie plaque peut se cacher. */
 export function almostBlurs(tracks: Track[]): Track[] {
+  const min = detectionMin() - 0.005; // scores arrondis au centième par le moteur
   return tracks
-    .filter((t) => t.source === "auto" && !t.disabled && t.below_min_score && !t.forced && t.best_score >= 0.2)
+    .filter((t) => t.source === "auto" && !t.disabled && t.below_min_score && !t.forced && t.best_score >= min)
     .sort((a, b) => b.best_score - a.best_score);
+}
+
+/** Vraisemblance donnée par le moteur à un objet vu mais non flouté (0 si elle n'est pas connue). */
+export function plausibilityOf(clip: string, id: number): number {
+  return project.value?.unblurred?.[clip]?.plausible.find((p) => p.track === id)?.plausibility ?? 0;
+}
+
+/** « Flouter » un objet vu mais non flouté : il est flouté malgré le doute (annulable). */
+export async function blurAnyway(clip: string, id: number): Promise<boolean> {
+  return !!(await send("PATCH", "/api/tracks", { clip, id, forced: true }));
+}
+
+/** « Ce n'est rien » : l'objet vu mais non flouté est écarté pour de bon ; il n'est plus proposé (annulable). */
+export async function nothingThere(clip: string, id: number): Promise<boolean> {
+  return !!(await send("PATCH", "/api/tracks", { clip, id, disabled: true }));
+}
+
+/** « Tout flouter quand même » : les objets douteux que le moteur compte (détections écartées
+ *  plausibles, objets vraisemblables dans une zone à ne jamais flouter) sont floutés. Une demande
+ *  par clip, donc une seule action à annuler pour un projet d'un clip. */
+export async function blurAllDoubtful(): Promise<void> {
+  for (const [clip, info] of Object.entries(project.value?.unblurred ?? {})) {
+    const ids = [...info.dropped, ...info.ignored];
+    if (ids.length) await send("PATCH", "/api/tracks", { clip, ids, forced: true, disabled: false });
+  }
 }
 
 /** Alertes : passages où quelque chose peut rester visible, pas encore regardés. */
