@@ -249,8 +249,9 @@ def make_detect_fn(project: pj.Project, clip: pj.Clip, device: str) -> tuple[Det
 
 # Point de reprise (fiche R4) : toutes les CHECKPOINT_S secondes de calcul, les pistes déjà
 # trouvées et la partie réellement analysée sont rangées dans le projet et enregistrées ensemble
-# (un arrêt brutal ne perd que la dernière minute). Le passage continue ensuite avec des suiveurs
-# neufs, raccordés aux pistes enregistrées (voir `_Seam`) : le résultat est le même que d'une traite.
+# (un arrêt brutal ne perd que la dernière minute). Les suiveurs ne sont ni terminés ni remplacés :
+# le point de reprise range une photographie de leur état (`Tracker.snapshot`), et la lecture
+# continue avec eux. Le résultat final est donc exactement celui d'une analyse sans point de reprise.
 CHECKPOINT_S = 60.0
 # Erreurs de lecture tolérées dans un même passage (vidéo abîmée) avant d'abandonner.
 MAX_UNREADABLE = 2000
@@ -343,13 +344,10 @@ def analyze_range(
     # WATCH_S) est donc noté comme passage illisible.
     watch = 0
     jump = 1.5 * float(video.frame_pts)
-    seg_begin = None  # début du segment en cours, après un point de reprise
 
     def begin() -> int | None:
         """Début garanti de la partie analysée : jamais avant la première image reçue sans preuve
         qu'aucune image n'a manqué (voir `video.FrameReader.exact`)."""
-        if seg_begin is not None:
-            return seg_begin
         if first.exact:
             return start_pts if first_seen is None else min(start_pts, first_seen)
         return first_seen  # le début n'est pas garanti : on part de la première image reçue
@@ -396,16 +394,14 @@ def analyze_range(
                 if progress:
                     progress.step()
                 if time.monotonic() >= checkpoint_at:
-                    # Point de reprise : ce segment est rangé et enregistré, la suite repart de là.
+                    # Point de reprise : l'état des suiveurs est rangé dans le projet et enregistré
+                    # avec la partie analysée ; la lecture continue avec les mêmes suiveurs.
                     cut = last_done + 1
                     part = [(begin(), cut)] if begin() is not None and cut > begin() else []
-                    added += seam.attach(part, None)
+                    added += seam.attach(part, None, final=False)
                     covered += part
                     _flag_unreadable(project, clip, unreadable)
                     pj.save(project)
-                    seg_begin = cut
-                    seam = _Seam(project, clip, cut, hi, before=True)
-                    trackers = seam.trackers
                     checkpoint_at = time.monotonic() + CHECKPOINT_S
         except KeyboardInterrupt:
             # On garde ce qui est fait : la zone analysée s'arrête après la dernière image traitée.
@@ -429,11 +425,11 @@ def analyze_range(
     # Raccord en sortie : seulement si la lecture est allée jusqu'à la limite (sans la dépasser).
     after = end_pts if reached is None and frames.finished and hi == end_pts else None
     added += seam.attach(part, after)
-    covered += part
+    covered = intervals.normalize(covered + part)
     _flag_unreadable(project, clip, unreadable)
     if failure is not None:
         raise failure
-    return added, intervals.normalize(covered), timings, reached is not None, unreadable
+    return added, covered, timings, reached is not None, unreadable
 
 
 def _close_gap(before: int | None, after: int, begin: int | None, out: list) -> None:
@@ -504,6 +500,11 @@ class _Seam:
         self.new_lo, self.new_hi = new_lo, new_hi  # PTS des images lues par ce passage
         self.trackers = {k: Tracker(k, s.conf_new, self.max_gap, first_id=0) for k in s.kinds}
         self.owner: dict[tuple, pj.Track] = {}  # détection rejouée -> piste enregistrée
+        # Détection déjà rangée par ce passage (identité de la liste) -> piste enregistrée, et
+        # pistes fondues dans une autre. `keep` garde les détections en vie (identités stables).
+        self.home: dict[int, pj.Track] = {}
+        self.alias: dict[int, pj.Track] = {}
+        self.keep: list[list[float]] = []
         if before:
             self._replay(new_lo - self.window, new_lo)
 
@@ -522,57 +523,77 @@ class _Seam:
             for pts in sorted(frames):
                 tracker.update(pts, np.array(frames[pts], dtype=np.float32))
 
-    def attach(self, covered: list[intervals.Interval], after: int | None) -> list[pj.Track]:
-        """Termine les suiveurs, range leurs pistes dans le projet et y inscrit `covered`.
-        `after` : limite de fin du passage, si les pistes qui la suivent sont à raccorder."""
+    def attach(self, covered: list[intervals.Interval], after: int | None, final: bool = True) -> list[pj.Track]:
+        """Range les pistes des suiveurs dans le projet et y inscrit `covered`, sous `pj.LOCK`.
+
+        `final` : fin du passage (les suiveurs sont terminés, morceaux d'objets rapides rechaînés).
+        Sinon, point de reprise : on range une photographie de leur état sans y toucher, et un
+        rangement suivant complète les mêmes pistes. `after` : limite de fin du passage, si les
+        pistes enregistrées qui la suivent sont à raccorder.
+
+        Chaque détection déjà rangée est reconnue (`home`) ; une détection rejouée l'est par sa clé
+        (`owner`). Les détections nouvelles rejoignent la piste enregistrée qui possède les autres
+        détections de la même piste vivante, et les pistes enregistrées réunies par une même piste
+        vivante n'en font plus qu'une (sauf décision de l'utilisateur sur l'une d'elles).
+        """
         if after is not None:
             self._replay(after, after + self.window)
-        lives = [live for tracker in self.trackers.values() for live in tracker.finish()]
+        if final:
+            lives = [live for tracker in self.trackers.values() for live in tracker.finish()]
+        else:
+            lives = [live for tracker in self.trackers.values() for live in tracker.snapshot()]
         added: list[pj.Track] = []
         with pj.LOCK:
             state = self.project.analysis[self.clip.id]
-            alias: dict[int, pj.Track] = {}  # piste fondue dans une autre -> celle qui l'a reçue
-
-            def resolve(t: pj.Track) -> pj.Track:
-                while id(t) in alias:
-                    t = alias[id(t)]
-                return t
-
             present = {id(t) for t in state.tracks}  # l'interface a pu en retirer entre-temps
             next_id = self.project.next_track_id()
             for live in lives:
-                new = [o for o in live.obs if self.new_lo <= o[0] < self.new_hi]
-                if not new:
-                    continue  # rien que des détections déjà enregistrées
-                owners: list[pj.Track] = []
+                new, owners = [], []
                 for o in live.obs:
-                    if self.new_lo <= o[0] < self.new_hi:
-                        continue
-                    t = self.owner.get((live.kind, *_key(o[0], o[1:5])))
-                    t = resolve(t) if t is not None else None
-                    if t is not None and id(t) in present and not any(t is x for x in owners):
+                    t = self.home.get(id(o))
+                    if t is None:
+                        t = self.owner.get((live.kind, *_key(o[0], o[1:5])))
+                        if t is None:
+                            new.append(o)
+                            continue
+                    t = self._resolve(t)
+                    if id(t) in present and not any(t is x for x in owners):
                         owners.append(t)
+                if not new and len(owners) < 2:
+                    continue  # rien de nouveau pour cette piste
                 if not owners:
-                    track = pj.Track(next_id, live.kind, new)
+                    target = pj.Track(next_id, live.kind, [])
                     next_id += 1
-                    state.tracks.append(track)
-                    added.append(track)
-                    continue
-                owners.sort(key=lambda t: t.obs[0][0])
-                target = owners[0]
+                    state.tracks.append(target)
+                    present.add(id(target))
+                    added.append(target)
+                else:
+                    owners.sort(key=lambda t: t.obs[0][0])
+                    target = owners[0]
+                    for other in owners[1:]:
+                        if _pristine(other):
+                            target.obs.extend(other.obs)  # sur place : rien n'est déplacé
+                            for o in other.obs:
+                                self.home[id(o)] = target
+                            state.tracks[:] = [x for x in state.tracks if x is not other]
+                            present.discard(id(other))
+                            self.alias[id(other)] = target
+                    # La piste a changé : sa contre-vérification éventuelle est à refaire.
+                    target.confirm = target.context = None
                 target.obs.extend(new)  # sur place : les détections d'avant ne bougent pas
-                for other in owners[1:]:
-                    if _pristine(other):
-                        target.obs.extend(other.obs)
-                        state.tracks[:] = [x for x in state.tracks if x is not other]
-                        present.discard(id(other))
-                        alias[id(other)] = target
+                for o in new:
+                    self.home[id(o)] = target
+                    self.keep.append(o)
                 target.obs.sort(key=lambda o: o[0])
-                # La piste a changé : sa contre-vérification éventuelle est à refaire.
-                target.confirm = target.context = None
             state.analyzed = [list(i) for i in intervals.union([tuple(i) for i in state.analyzed], covered)]
             state.reader = READER_VERSION
         return added
+
+    def _resolve(self, t: pj.Track) -> pj.Track:
+        """Piste qui a reçu `t` si `t` a été fondue dans une autre."""
+        while id(t) in self.alias:
+            t = self.alias[id(t)]
+        return t
 
 
 def _confirm_clip(project: pj.Project, clip: pj.Clip, device: str, detect: DetectFn | None = None) -> bool:

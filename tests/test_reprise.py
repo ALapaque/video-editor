@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 
 from clips import FORMATS, Format, make_clip
@@ -266,3 +267,85 @@ def test_unreadable_frames_are_skipped_and_flagged(tmp_path):
     again = pj.load(project.path)
     refresh_review(again)
     assert [r for r in again.review if r.get("unreadable")] == flagged
+
+
+# --- Points de reprise : exactement le même résultat que sans (relecture du coordinateur) -------
+
+
+class Script:
+    """Faux détecteur qui rend, pour l'image numéro i (lu dans le carré blanc de `make_video`),
+    les détections `boxes(i)` : liste de (x1, y1, x2, y2, score) de catégorie « face »."""
+
+    def __init__(self, boxes):
+        self.boxes = boxes
+
+    def __call__(self, rgb):
+        mask = rgb.min(axis=2) > 235
+        xs = np.where(mask)[1]
+        i = (int(xs.min()) - 20) // 2 if len(xs) else -1
+        empty = np.zeros((0, 5), dtype=np.float32)
+        found = self.boxes(i)
+        face = np.array(found, dtype=np.float32) if found else empty
+        return {"face": face, "plate": empty}
+
+
+def _weak_tail(i):
+    """Visage net 10 images (0,60), puis faiblement détecté (0,10) pendant 4 s."""
+    return [(100, 60, 140, 100, 0.6 if i < 20 else 0.10)] if 10 <= i <= 140 else []
+
+
+def _fast_pieces(i):
+    """Objet rapide : 1,4 fois sa largeur par image, vu 7 images (rechaîné en fin de passage)."""
+    return [(56 * (i - 40), 60, 56 * (i - 40) + 40, 100, 0.45)] if 40 <= i <= 46 else []
+
+
+def _neighbours(i):
+    """Deux objets voisins qui se chevauchent, l'un avec un trou."""
+    out = []
+    if 30 <= i <= 120:
+        out.append((100, 60, 140, 100, 0.6))
+        if not 60 <= i <= 70:
+            out.append((130, 62, 170, 102, 0.6))
+    return out
+
+
+def _comes_back(i):
+    """Objet qui disparaît 20 images (moins que le trou toléré d'une seconde) puis revient."""
+    return [(100 + i, 60, 140 + i, 100, 0.5)] if 20 <= i <= 50 or 70 <= i <= 100 else []
+
+
+SCENARIOS = {"queue-faible": _weak_tail, "objet-rapide": _fast_pieces, "voisins": _neighbours,
+             "retour": _comes_back}
+
+
+@pytest.fixture(scope="module")
+def clip150(tmp_path_factory):
+    from conftest import make_video
+
+    return make_video(tmp_path_factory.mktemp("cp") / "v.mp4", frames=150, audio=False)
+
+
+def _tracks(project):
+    return sorted((t.kind, t.obs) for t in project.analysis["c1"].tracks)
+
+
+@pytest.mark.parametrize("name", list(SCENARIOS))
+def test_checkpoint_at_every_frame_gives_exactly_the_same_tracks(tmp_path, clip150, monkeypatch, name):
+    """Un point de reprise à chaque image donne exactement les mêmes pistes (catégorie et liste
+    complète des détections) que le même passage sans point de reprise."""
+    from flouto import analyze
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    plain = make_project(tmp_path / "a", clip150)
+    analyze_project(plain, detect_fn=Script(SCENARIOS[name]))
+    assert plain.analysis["c1"].tracks
+    monkeypatch.setattr(analyze, "CHECKPOINT_S", 0.0)
+    saved = []
+    real_save = pj.save
+    monkeypatch.setattr(pj, "save", lambda p, *a: saved.append(1) or real_save(p, *a))
+    cut = make_project(tmp_path / "b", clip150)
+    analyze_project(cut, detect_fn=Script(SCENARIOS[name]))
+    assert len(saved) >= 150  # un point de reprise par image
+    assert _tracks(cut) == _tracks(plain)
+    assert _blurred(cut) == _blurred(plain)
