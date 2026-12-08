@@ -389,6 +389,7 @@ class Engine:
         with self.lock:
             self._busy_check()
             recovered = None
+            self.open_notices = []
             if path.suffix.lower() == ".json":
                 project, recovered = self._load_or_recover(path, recover) if path.exists() else (None, None)
                 if project is None:
@@ -400,6 +401,8 @@ class Engine:
                 project = None
                 if project_path.exists():
                     project, recovered = self._load_or_recover(project_path, recover)
+                elif recover is None:
+                    project = self._find_moved(path)
                 if project is None:
                     self.project = pj.Project(path=project_path)
                     self.add_clip(path)
@@ -415,6 +418,74 @@ class Engine:
             forget_previews(self.project, pj.redressed_clips(self.project))  # vidéo tournée : aperçus couchés
             self.version += 1
             return recovered
+
+    def _find_moved(self, video: Path) -> pj.Project | None:
+        """Vidéo ouverte sans projet : un projet de son dossier (ou du dossier de l'application)
+        a-t-il été fait sur cette même vidéo, avant qu'elle soit renommée ou déplacée ? Il est
+        alors repris, la vidéo rattachée, et l'avis « project_relinked » le dit. Une vidéo dont
+        l'ancien fichier existe toujours (une copie) n'est pas rattachée."""
+        try:
+            candidates = pj.projects_with_video(video, [video.parent, names.projects_home()])
+        except OSError:
+            return None
+        for candidate in candidates:
+            try:
+                project = pj.load(candidate)
+            except (OSError, pj.ProjectError):
+                continue
+            fp = pj.fingerprint(video)
+            lost = [c for c in project.clips if c.fingerprint == fp and not project.clip_path(c).exists()]
+            if not lost:
+                continue
+            old = Path(lost[0].path).name
+            pj.relink_clip(project, lost[0], video)
+            pj.save(project)
+            self.open_notices = [{
+                "code": "project_relinked", "clip": lost[0].id, "project": str(project.path),
+                "message": f"Projet retrouvé : « {video.name} » est la vidéo « {old} », renommée ou "
+                           "déplacée. Son analyse et vos corrections sont reprises.",
+            }]
+            return project
+        return None
+
+    def relink(self, body: dict) -> None:
+        """Rattache un clip à sa vidéo renommée ou déplacée ({"clip", "path"}). Refus (409,
+        code "fingerprint_mismatch") si ce n'est pas la même vidéo ; 404 "not_found" si le
+        fichier n'existe pas."""
+        project = self.require()
+        path = Path(str(body.get("path", ""))).expanduser()
+        if not path.is_file():
+            raise ApiError(f"fichier introuvable : {path}", 404, "not_found")
+        with self.lock:
+            self._busy_check()
+            try:
+                clip = project.clip(str(body.get("clip", "")))
+            except KeyError as exc:
+                raise ApiError("clip inconnu.", 404, "not_found") from exc
+            try:
+                pj.relink_clip(project, clip, path)
+            except ValueError as exc:
+                raise ApiError(str(exc), 409, "fingerprint_mismatch") from exc
+            self.touch()
+
+    def recreate(self) -> dict:
+        """Recrée le projet ouvert à partir de ses vidéos (une vidéo a été remplacée par une autre :
+        l'analyse ne lui correspond plus). L'ancien projet est renommé, jamais effacé. Renvoie
+        {"set_aside": chemin de l'ancien projet}."""
+        project = self.require()
+        with self.lock:
+            self._busy_check()
+            videos = [project.clip_path(c) for c in project.clips if project.clip_path(c).exists()]
+            aside = pj.set_aside(project.path) if project.path.exists() else None
+            self.project = pj.Project(path=project.path)
+            for video in videos:
+                self.add_clip(video)
+            pj.save(self.project)
+            refresh_review(self.project)
+            self.history.clear()
+            self._estimate = None
+            self.version += 1
+        return {"set_aside": None if aside is None else str(aside)}
 
     def _load_or_recover(self, project_path: Path, recover: str | None) -> tuple[pj.Project | None, dict | None]:
         """Projet relu, ou repris selon `recover` (projet None : repartir de zéro)."""
@@ -567,7 +638,8 @@ class Engine:
                     # Nom libre proposé pour l'export (relatif au dossier du projet).
                     "default_output": default_output(project),
                     # Avis à lire une fois : {"code", "clip", "message"} (vidéo redressée…).
-                    "notices": rotation_notices(project) + place_notices(project),
+                    "notices": rotation_notices(project) + place_notices(project)
+                    + list(getattr(self, "open_notices", [])),
                     "export_folder": str(export_folder(project)),
                 },
                 "job": job,
@@ -1682,6 +1754,11 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/analyze" and method == "POST":
                 engine.start_analysis(self._body().get("device", "auto"))
                 self._json(engine.state())
+            elif route == "/api/clip/relink" and method == "POST":
+                engine.relink(self._body())
+                self._json(engine.state())
+            elif route == "/api/project/recreate" and method == "POST":
+                self._json({**engine.recreate(), "state": engine.state()})
             elif route == "/api/save" and method == "POST":
                 self._json({**engine.save_again(self._body()), "state": engine.state()})
             elif route == "/api/export/plan" and method == "POST":
