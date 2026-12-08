@@ -1,18 +1,27 @@
 name: Installeurs
 
-# Fabrique l'application de bureau pour macOS (Apple Silicon) et Windows, et la publie.
+# Fabrique l'application de bureau pour macOS (Apple Silicon) et Windows, et la publie en
+# PRÉ-VERSION. Une pré-version n'est jamais proposée aux applications installées : celles-ci
+# lisent releases/latest/download/latest.json, et GitHub n'expose jamais une pré-version comme
+# « latest ». Seul le flux « Promotion » (promotion.yml), lancé à la main après essai sur le PC
+# et sur le Mac, fait arriver une version chez les utilisateurs.
 #
-# - Fusion dans main (si l'application, le moteur ou l'interface ont changé) : nouvelle version
-#   publiée automatiquement. Numéro : le dernier v… publié, dernier chiffre + 1 (v0.0.1, v0.0.2…).
-#   Pour changer de numéro (v0.1.0, v1.0.0…), pousser soi-même l'étiquette voulue : la suite
-#   repartira de là.
-# - Étiquette de version poussée à la main (v0.3.0…) : publie cette version.
-# - Lancement manuel (onglet Actions, « Run workflow ») : fabrique les installeurs sans rien
-#   publier ; ils sont dans « Artifacts », en bas de la page de l'exécution.
+# - Fusion dans main (si l'application, le moteur ou l'interface ont changé) : tests, puis
+#   nouvelle pré-version. Numéro : le dernier v… existant, dernier chiffre + 1 (v0.0.1,
+#   v0.0.2…). Pour changer de numéro (v0.1.0, v1.0.0…), pousser soi-même l'étiquette voulue :
+#   la suite repartira de là.
+# - Étiquette de version poussée à la main (v0.3.0…) : tests, puis pré-version de ce numéro.
+# - Lancement manuel (onglet Actions, « Run workflow ») : tests, puis installeurs fabriqués
+#   sans rien publier ; ils sont dans « Artifacts », en bas de la page de l'exécution.
 #
-# Une version est d'abord préparée en brouillon ; elle n'est publiée (et proposée en mise à
-# jour aux applications installées) que si Windows ET macOS ont réussi.
-# Les paquets de mise à jour sont signés avec le secret TAURI_SIGNING_PRIVATE_KEY.
+# Aucun installeur n'est fabriqué si les tests échouent. La pré-version est d'abord préparée
+# en brouillon ; elle n'est publiée que si Windows ET macOS ont réussi et si le fichier des
+# mises à jour est complet, avec des liens vers cette version précise.
+# Les paquets de mise à jour sont signés avec le secret TAURI_SIGNING_PRIVATE_KEY, visible des
+# seules étapes qui signent.
+#
+# Les actions tierces sont référencées par étiquette (@v4…), pas par empreinte de commit :
+# à figer plus tard (fiche B6).
 on:
   workflow_dispatch:
   push:
@@ -26,8 +35,10 @@ on:
       - "uv.lock"
       - ".github/workflows/installeurs.yml"
 
+# Par défaut, lecture seule ; l'écriture n'est accordée qu'aux tâches qui créent ou modifient
+# la version.
 permissions:
-  contents: write
+  contents: read
 
 # Deux fusions rapprochées : les versions se suivent, elles ne se chevauchent pas.
 concurrency:
@@ -35,8 +46,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Les mêmes tests que pour une demande de fusion (tests.yml), sur le commit à publier.
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
   preparation:
+    needs: tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       publish: ${{ steps.version.outputs.publish }}
       version: ${{ steps.version.outputs.version }}
@@ -50,61 +70,99 @@ jobs:
         id: version
         shell: bash
         run: |
+          TAGS=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=v:refname)
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
+            # Version précédente : l'étiquette qui précède celle-ci dans l'ordre des numéros.
+            PREV=$(echo "$TAGS" | awk -v t="$GITHUB_REF_NAME" '$0 == t { print p; exit } { p = $0 }')
             PUBLISH=true
           elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            LAST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
+            LAST=$(echo "$TAGS" | tail -1)
             if [ -z "$LAST" ]; then
               VERSION=0.0.1
             else
               IFS=. read -r MAJ MIN PAT <<< "${LAST#v}"
               VERSION="$MAJ.$MIN.$((PAT + 1))"
             fi
+            PREV="$LAST"
             PUBLISH=true
           else
             VERSION=0.0.0
+            PREV=""
             PUBLISH=false
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
-          echo "Version : $VERSION (publication : $PUBLISH)"
+          {
+            echo "version=$VERSION"
+            echo "prev=$PREV"
+            echo "publish=$PUBLISH"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version : $VERSION (précédente : ${PREV:-aucune}, publication : $PUBLISH)"
 
+      # Seule la présence de la clé est transmise ici (« true » ou « false »), jamais la clé.
       - name: Clé de signature des mises à jour
         if: steps.version.outputs.publish == 'true'
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          CLE_PRESENTE: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         shell: bash
         run: |
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+          if [ "$CLE_PRESENTE" != "true" ]; then
             echo "::error::Le secret TAURI_SIGNING_PRIVATE_KEY manque (Settings > Secrets and variables > Actions). Voir TUTORIEL.md, section 9."
             exit 1
           fi
 
-      - name: Version en brouillon
+      - name: Pré-version en brouillon
         id: brouillon
         if: steps.version.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: v${{ steps.version.outputs.version }}
+          PREV: ${{ steps.version.outputs.prev }}
         shell: bash
         run: |
           # Les brouillons laissés par des fabrications ratées sont supprimés (seul ce workflow en
           # crée, et deux exécutions ne se chevauchent pas).
           OLD=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.draft) | .id")
           for id in $OLD; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done
-          cat > notes.md <<'NOTES'
-          **Windows** : téléchargez le fichier qui finit par `_x64-setup.exe` ci-dessous et lancez-le. Si Windows affiche « Windows a protégé votre ordinateur », cliquez « Informations complémentaires », puis « Exécuter quand même ».
 
-          **Mac (puce Apple)** : téléchargez le fichier `.dmg`, ouvrez-le et glissez Flouto dans Applications. Au premier lancement, ouvrez Réglages Système > Confidentialité et sécurité et cliquez « Ouvrir quand même ». Si macOS dit que l'application est « endommagée », tapez dans le Terminal : `xattr -cr /Applications/Flouto.app`
+          # Liste des changements depuis la version précédente, générée par GitHub (titres des
+          # demandes de fusion). Facultative : son absence ne bloque pas la publication.
+          ARGS=(-f tag_name="$TAG" -f target_commitish="$GITHUB_SHA")
+          if [ -n "$PREV" ]; then ARGS+=(-f previous_tag_name="$PREV"); fi
+          if ! CHANGES=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${ARGS[@]}" --jq '.body'); then
+            CHANGES="_Liste des changements indisponible._"
+          fi
+          CHANGES=$(echo "$CHANGES" | sed -e "s/^## What's Changed/### Changements/" \
+            -e 's/^## New Contributors/### Nouveaux contributeurs/' \
+            -e 's/^\*\*Full Changelog\*\*/**Tous les changements**/')
+
+          # Le bloc entre les deux marqueurs est remplacé par le flux « Promotion ».
+          cat > notes.md <<NOTES
+          <!-- debut-preversion -->
+          > **Pré-version à essayer avant diffusion.** Elle n'est pas proposée aux applications déjà installées. Une fois essayée sur le PC Windows et sur le Mac, la diffuser avec le flux « Promotion » (onglet Actions).
+
+          **À vérifier avant de la diffuser**, sur le PC Windows et sur le Mac :
+          1. Installer cette version par-dessus la précédente : l'application s'ouvre normalement.
+          2. Ouvrir une vraie vidéo : l'aperçu se prépare, sans message d'erreur.
+          3. Lancer l'analyse jusqu'au bout, relire, exporter : la vidéo exportée se lit et les flous sont en place.
+          4. Fermer puis rouvrir l'application : le projet se rouvre tel qu'il était.
+          <!-- fin-preversion -->
+
+          **Windows** : téléchargez le fichier qui finit par \`_x64-setup.exe\` ci-dessous et lancez-le. Si Windows affiche « Windows a protégé votre ordinateur », cliquez « Informations complémentaires », puis « Exécuter quand même ».
+
+          **Mac (puce Apple)** : téléchargez le fichier \`.dmg\`, ouvrez-le et glissez Flouto dans Applications. Au premier lancement, ouvrez Réglages Système > Confidentialité et sécurité et cliquez « Ouvrir quand même ». Si macOS dit que l'application est « endommagée », tapez dans le Terminal : \`xattr -cr /Applications/Flouto.app\`
 
           Une fois installé, Flouto propose lui-même les versions suivantes au démarrage.
+
+          ## Changements depuis ${PREV:-le début}
+
+          ${CHANGES}
           NOTES
-          sed -i 's/^          //' notes.md
-          # L'identifiant est pris dans la réponse de la création : relire la liste juste après
-          # ne le montre pas toujours encore.
+
+          # Créée d'emblée comme pré-version, jamais « latest ». L'identifiant est pris dans la
+          # réponse de la création : relire la liste juste après ne le montre pas toujours encore.
           ID=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
-            -f name="Flouto $TAG" -F body=@notes.md -F draft=true --jq '.id')
+            -f name="Flouto $TAG (pré-version)" -F body=@notes.md -F draft=true -F prerelease=true \
+            -f make_latest=false --jq '.id')
           if [ -z "$ID" ]; then
             echo "::error::Le brouillon de la version $TAG n'a pas pu être créé."
             exit 1
@@ -114,14 +172,14 @@ jobs:
 
   application:
     needs: preparation
+    # Écriture : tauri-action dépose les installeurs dans le brouillon de version.
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -130,11 +188,21 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
 
+      # Le même numéro pour l'application et pour le moteur (`flouto-engine info`).
       - name: Numéro de version
         if: needs.preparation.outputs.publish == 'true'
         shell: bash
+        env:
+          VERSION: ${{ needs.preparation.outputs.version }}
         run: |
-          node -e "const f='desktop/src-tauri/tauri.conf.json',fs=require('fs');const c=JSON.parse(fs.readFileSync(f));c.version=process.argv[1];fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')" "${{ needs.preparation.outputs.version }}"
+          node -e "const f='desktop/src-tauri/tauri.conf.json',fs=require('fs');const c=JSON.parse(fs.readFileSync(f));c.version=process.argv[1];fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')" "$VERSION"
+          # Sans « $ » final : sous Windows, le fichier peut avoir des fins de ligne CRLF.
+          node -e "
+            const f='src/flouto/__init__.py',fs=require('fs');const s=fs.readFileSync(f,'utf8');
+            const re=/^__version__ = \"[^\"]*\"/m;
+            if(!re.test(s)){console.error('__version__ introuvable dans '+f);process.exit(1)}
+            fs.writeFileSync(f,s.replace(re,'__version__ = \"'+process.argv[1]+'\"'))" "$VERSION"
+          grep -n '^__version__' src/flouto/__init__.py
 
       - name: Interface web
         working-directory: ui
@@ -144,16 +212,23 @@ jobs:
 
       - name: Moteur autonome (PyInstaller)
         shell: bash
+        env:
+          PUBLISH: ${{ needs.preparation.outputs.publish }}
+          VERSION: ${{ needs.preparation.outputs.version }}
         run: |
           uv sync --no-dev
-          uv run --with pyinstaller pyinstaller desktop/engine.spec --distpath desktop/engine-dist --workpath desktop/engine-build -y
-          ./desktop/engine-dist/flouto-engine/flouto-engine info
+          # Version figée : celle qui a fabriqué la 0.0.4.
+          uv run --with pyinstaller==6.22.3 pyinstaller desktop/engine.spec --distpath desktop/engine-dist --workpath desktop/engine-build -y
+          ./desktop/engine-dist/flouto-engine/flouto-engine info | tee info.txt
+          if [ "$PUBLISH" = "true" ] && ! head -1 info.txt | grep -qF "flouto $VERSION "; then
+            echo "::error::Le moteur fabriqué n'annonce pas la version $VERSION."
+            exit 1
+          fi
 
-      # Essai réel du moteur sur ce système : accélération (CoreML, DirectML), encodeur retenu,
-      # suivi du compteur. Informatif : un échec ici n'empêche pas de produire l'installeur.
+      # Essai réel du moteur empaqueté sur ce système : accélération (CoreML, DirectML),
+      # encodeur retenu, suivi du compteur. Bloquant : un moteur qui échoue ici n'est pas publié.
       - name: Essai du moteur
         shell: bash
-        continue-on-error: true
         run: |
           uv run python desktop/make_sample.py essai.mp4
           ENGINE=./desktop/engine-dist/flouto-engine/flouto-engine
@@ -163,6 +238,40 @@ jobs:
           $ENGINE render essai.flouto.json -o essai_hevc.mp4 --codec hevc
           $ENGINE probe essai_floute.mp4 essai_hevc.mp4
 
+      # Situation de l'application installée (fiche R1) : le moteur y est lancé sans sortie
+      # d'erreur utilisable. Modèles téléchargés dans un dossier neuf pour passer aussi par le
+      # téléchargement, puis courte analyse et export.
+      # À rendre bloquant dès que la correction de R1 est fusionnée
+      - name: Essai du moteur sans sortie d'erreur
+        shell: bash
+        continue-on-error: true
+        run: |
+          ENGINE=./desktop/engine-dist/flouto-engine/flouto-engine
+          export FLOUTO_MODELS="$RUNNER_TEMP/modeles-sans-sortie-erreur"
+          rm -f essai_sans_stderr.flouto.json essai_sans_stderr.mp4
+          set +e
+          $ENGINE run essai.mp4 -p essai_sans_stderr.flouto.json -o essai_sans_stderr.mp4 --keep 0-0.3 \
+            > essai_sans_stderr.txt 2>&-
+          CODE=$?
+          set -e
+          cat essai_sans_stderr.txt
+          if [ "$CODE" -eq 0 ] && [ -s essai_sans_stderr.mp4 ] && $ENGINE probe essai_sans_stderr.mp4; then
+            VERDICT="réussi"
+          else
+            VERDICT="ÉCHEC (code $CODE)"
+          fi
+          {
+            echo "### Essai du moteur sans sortie d'erreur (${{ runner.os }}) : $VERDICT"
+            echo
+            echo "Reproduit l'application installée, où le moteur n'a pas de sortie d'erreur (fiche R1)."
+            echo "Informatif pour l'instant : ce résultat n'empêche pas la publication."
+            echo
+            echo '```'
+            tail -20 essai_sans_stderr.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$VERDICT" = "réussi" ]
+
       - name: Dépendances de l'application
         working-directory: desktop
         run: npm ci
@@ -170,25 +279,34 @@ jobs:
       - name: Identifiant du brouillon
         if: needs.preparation.outputs.publish == 'true'
         shell: bash
+        env:
+          RELEASE_ID: ${{ needs.preparation.outputs.release_id }}
         run: |
-          if [ -z "${{ needs.preparation.outputs.release_id }}" ]; then
+          if [ -z "$RELEASE_ID" ]; then
             echo "::error::Identifiant du brouillon de version manquant : les installeurs n'auraient été déposés nulle part."
             exit 1
           fi
 
+      # Étape qui signe (1/2) : la clé n'est visible que d'ici et de l'étape suivante.
       - name: Installeurs ajoutés à la version
         if: needs.preparation.outputs.publish == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           projectPath: desktop
           releaseId: ${{ needs.preparation.outputs.release_id }}
           includeUpdaterJson: true
 
+      # Étape qui signe (2/2).
       - name: Installeurs (sans publication)
         if: needs.preparation.outputs.publish != 'true'
         working-directory: desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: npx tauri build
 
       - uses: actions/upload-artifact@v4
@@ -204,26 +322,111 @@ jobs:
     needs: [preparation, application]
     if: needs.preparation.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ID: ${{ needs.preparation.outputs.release_id }}
+      VERSION: ${{ needs.preparation.outputs.version }}
     steps:
-      - name: Publication de la version
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Contrôle des pièces jointes
         shell: bash
         run: |
-          ID="${{ needs.preparation.outputs.release_id }}"
-          # Une version n'est publiée que si l'installeur Windows, l'image Mac et le fichier des
-          # mises à jour y sont bien.
-          ASSETS=$(gh api "repos/$GITHUB_REPOSITORY/releases/$ID/assets" --paginate --jq '.[].name')
-          echo "$ASSETS"
-          for want in '_x64-setup.exe$' '_x64-setup.exe.sig$' '\.dmg$' '\.app\.tar\.gz$' '\.app\.tar\.gz\.sig$' '^latest\.json$'; do
-            echo "$ASSETS" | grep -Eq "$want" || { echo "::error::Fichier manquant dans la version : $want"; exit 1; }
+          # Une version n'est publiée que si l'installeur Windows, l'image Mac, les paquets de
+          # mise à jour signés et le fichier des mises à jour y sont bien.
+          gh api "repos/$GITHUB_REPOSITORY/releases/$ID/assets" --paginate --jq '.[].name' > noms.txt
+          cat noms.txt
+          for want in '_x64-setup\.exe$' '_x64-setup\.exe\.sig$' '\.dmg$' '\.app\.tar\.gz$' '\.app\.tar\.gz\.sig$' '^latest\.json$'; do
+            grep -Eq "$want" noms.txt || { echo "::error::Fichier manquant dans la version : $want"; exit 1; }
           done
-          # Le fichier des mises à jour doit connaître Windows ET le Mac.
-          ASSET=$(gh api "repos/$GITHUB_REPOSITORY/releases/$ID/assets" --paginate --jq '.[] | select(.name == "latest.json") | .id')
+
+      # Le latest.json produit par tauri-action pointe vers « releases/latest/download/… » : une
+      # version sortie pendant une mise à jour casserait celle-ci (fiche B5). Ses adresses sont
+      # réécrites vers cette version précise. Le fichier lui-même n'est pas signé (les
+      # signatures qu'il contient portent sur les archives) : le réécrire n'invalide rien.
+      - name: Liens datés dans le fichier des mises à jour
+        shell: bash
+        run: |
+          cat > maj.py <<'PY'
+          import json
+          import sys
+          import urllib.parse
+
+          # maj.py <reecrire|verifier> <latest.json> <noms des pièces jointes (JSON)> <dépôt> <version>
+          mode, chemin, chemin_noms, depot, version = sys.argv[1:6]
+          noms = set(json.load(open(chemin_noms, encoding="utf-8")))
+          prefixe = f"https://github.com/{depot}/releases/download/v{version}/"
+          texte = open(chemin, encoding="utf-8").read()
+          donnees = json.loads(texte)
+          erreurs = []
+          plateformes = donnees.get("platforms") or {}
+          for plateforme, infos in plateformes.items():
+              adresse = infos.get("url", "")
+              nom = urllib.parse.unquote(adresse.rsplit("/", 1)[-1])
+              if nom not in noms and nom.replace(" ", ".") in noms:
+                  nom = nom.replace(" ", ".")  # GitHub remplace les espaces des noms par des points
+              if nom not in noms:
+                  erreurs.append(f"{plateforme} : « {nom} » n'est pas une pièce jointe de la version")
+                  continue
+              datee = prefixe + urllib.parse.quote(nom, safe="")
+              if mode == "reecrire":
+                  infos["url"] = datee
+              elif adresse != datee:
+                  erreurs.append(f"{plateforme} : lien non daté ou inattendu : {adresse} (attendu : {datee})")
+          if donnees.get("version") != version:
+              erreurs.append(f"version annoncée {donnees.get('version')!r}, attendue {version!r}")
+          for plateforme in ("windows-x86_64", "darwin-aarch64"):
+              if not (plateformes.get(plateforme) or {}).get("signature"):
+                  erreurs.append(f"{plateforme} absent du fichier des mises à jour, ou sans signature")
+          if mode == "reecrire":
+              texte = json.dumps(donnees, indent=2, ensure_ascii=False) + "\n"
+              open(chemin, "w", encoding="utf-8").write(texte)
+          if "/releases/latest/" in texte:
+              erreurs.append("un lien vers « releases/latest » subsiste")
+          for erreur in erreurs:
+              print(f"::error::latest.json : {erreur}")
+          sys.exit(1 if erreurs else 0)
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/releases/$ID/assets" --paginate > pieces.json
+          jq -s 'add | map(.name)' pieces.json > noms.json
+          ASSET=$(jq -s -r 'add | .[] | select(.name == "latest.json") | .id' pieces.json)
           gh api "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" -H "Accept: application/octet-stream" > latest.json
-          cat latest.json
-          for platform in windows-x86_64 darwin-aarch64; do
-            jq -e --arg p "$platform" '.platforms[$p].signature | length > 0' latest.json >/dev/null \
-              || { echo "::error::$platform absent du fichier des mises à jour"; exit 1; }
-          done
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -F draft=false -f make_latest=true --jq '.html_url'
+          echo "--- avant"; cat latest.json
+          python3 maj.py reecrire latest.json noms.json "$GITHUB_REPOSITORY" "$VERSION"
+          # Remplacement de la pièce jointe : suppression, puis dépôt du fichier réécrit.
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET"
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
+            --data-binary @latest.json \
+            "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$ID/assets?name=latest.json" > /dev/null
+          # Vérification sur le fichier réellement déposé.
+          gh api "repos/$GITHUB_REPOSITORY/releases/$ID/assets" --paginate > pieces.json
+          jq -s 'add | map(.name)' pieces.json > noms.json
+          ASSET=$(jq -s -r 'add | .[] | select(.name == "latest.json") | .id' pieces.json)
+          if [ -z "$ASSET" ]; then
+            echo "::error::latest.json n'a pas pu être redéposé dans la version."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" -H "Accept: application/octet-stream" > depose.json
+          echo "--- après"; cat depose.json
+          python3 maj.py verifier depose.json noms.json "$GITHUB_REPOSITORY" "$VERSION"
+
+      # Pré-version seulement : jamais « latest », donc jamais proposée aux applications
+      # installées. La diffusion se fait avec le flux « Promotion ».
+      - name: Publication de la pré-version
+        shell: bash
+        run: |
+          URL=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -F draft=false -F prerelease=true \
+            -f make_latest=false --jq '.html_url')
+          PRE=$(gh api "repos/$GITHUB_REPOSITORY/releases/$ID" --jq '.prerelease')
+          if [ "$PRE" != "true" ]; then
+            echo "::error::La version v$VERSION n'est pas marquée pré-version."
+            exit 1
+          fi
+          {
+            echo "## Pré-version v$VERSION publiée"
+            echo
+            echo "Page : $URL"
+            echo
+            echo "Elle n'est **pas** proposée aux applications installées. Après l'avoir essayée sur le PC Windows et sur le Mac :"
+            echo "onglet **Actions** → **Promotion** → **Run workflow** → version \`$VERSION\` → **Run workflow**."
+          } >> "$GITHUB_STEP_SUMMARY"
