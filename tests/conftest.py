@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from fractions import Fraction
 from pathlib import Path
 
@@ -10,8 +11,44 @@ import numpy as np
 import pytest
 
 from flouto import project as pj
+from flouto.models import models_dir
 
 W, H, FPS = 320, 180, 30
+
+# Modèles communs à toute la session de test : le vrai dossier de l'utilisateur (celui que
+# l'intégration continue garde en cache), calculé avant que la fixture ci-dessous n'isole le
+# dossier de l'application. Une variable FLOUTO_MODELS déjà définie l'emporte.
+os.environ.setdefault("FLOUTO_MODELS", str(models_dir()))
+
+
+def in_ci() -> bool:
+    """Vrai en intégration continue (variable CI, mise par GitHub Actions)."""
+    return os.environ.get("CI", "").strip().lower() not in ("", "0", "false", "no")
+
+
+def offline_failure(exc: BaseException) -> str | None:
+    """Un test qui saute faute de pouvoir télécharger un modèle (`pytest.skip` appelé en
+    traitant une erreur réseau ou de fichier) doit échouer en intégration continue : une panne
+    de l'hébergeur ne doit pas donner un résultat vert sans ces tests. Renvoie alors le
+    message d'échec ; `None` si le saut est légitime (en local, ou pour une autre raison)."""
+    cause = exc.__context__
+    if not in_ci() or not isinstance(exc, pytest.skip.Exception) or not isinstance(cause, OSError):
+        return None
+    return (
+        f"Modèle indisponible en intégration continue : ce test ne doit pas sauter. {exc.msg}"
+    )
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Seul point de passage des sauts sur erreur réseau (voir `offline_failure`)."""
+    outcome = yield
+    report = outcome.get_result()
+    if report.skipped and call.excinfo is not None:
+        message = offline_failure(call.excinfo.value)
+        if message:
+            report.outcome = "failed"
+            report.longrepr = message
 
 
 @pytest.fixture(autouse=True)
