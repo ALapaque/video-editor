@@ -32,6 +32,7 @@ from . import (
     confirm,
     contour,
     dash,
+    eveil,
     library,
     media,
     names,
@@ -53,7 +54,7 @@ from .analyze import (
 )
 from .blur import SUPPORTED_FORMATS, blur_frame, zone_outline
 from .history import History, snapshot
-from .models import available
+from .models import DownloadError, available
 from .postprocess import (
     ZoneIndex,
     below_min_score,
@@ -119,10 +120,13 @@ def _filename(exc: BaseException) -> str:
 
 def describe_error(exc: BaseException) -> ApiError:
     """Traduit une erreur imprévue en message français lisible, avec un code stable :
-    `not_found`, `permission`, `read_only`, `disk_full`, `video_unreadable`, `file_error`,
-    `internal`."""
+    `not_found`, `permission`, `read_only`, `disk_full`, `video_unreadable`, `download_failed`,
+    `file_error`, `internal`."""
     if isinstance(exc, ApiError):
         return exc
+    if isinstance(exc, DownloadError):
+        # message déjà rédigé pour l'utilisateur (pas de connexion, reprise possible)
+        return ApiError(str(exc), 503, "download_failed")
     where = _filename(exc)
     if isinstance(exc, OSError) and (exc.errno in _DISK_FULL or getattr(exc, "winerror", None) in _WIN_DISK_FULL):
         return ApiError("Le disque est plein : libérez de la place, puis recommencez.", 507, "disk_full")
@@ -997,8 +1001,10 @@ class Engine:
 
         def run() -> None:
             progress.hook = on_progress
+            log.info("traitement « %s » : début (%s)", job.kind, label)
             try:
-                message = work(job)
+                with eveil.keep_awake():  # la machine ne se met pas en veille pendant un traitement
+                    message = work(job)
                 job.state = "cancelled" if job.cancel else "done"
                 job.message = message or ""
             except progress.Cancelled:
@@ -1015,6 +1021,7 @@ class Engine:
             finally:
                 progress.hook = None
                 job.finished = int(time.time())
+                log.info("traitement « %s » : %s", job.kind, job.state)
                 if undo_size is not None:
                     self.settle(undo_size, failed=job.state == "error")
                 with self.lock:

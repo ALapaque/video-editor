@@ -588,3 +588,39 @@ def test_system_errors_in_a_job_are_translated(api, caplog):
     _wait(api.engine)
     assert api.engine.job.state == "error" and "NoneType" not in api.engine.job.message
     assert any("NoneType" in str(r.exc_info[1]) for r in caplog.records if r.exc_info)
+
+
+def test_a_failed_download_keeps_its_own_message(api):
+    """Le message de téléchargement est déjà rédigé pour l'utilisateur : il n'est pas remplacé
+    par la traduction générale des erreurs de fichier."""
+    from flouto.models import DownloadError
+
+    text = "impossible de télécharger le modèle X : pas de connexion à Internet."
+
+    def offline(job):
+        raise DownloadError(text)
+
+    api.engine.start("analyze", "Analyse", offline)
+    _wait(api.engine)
+    assert api.engine.job.state == "error"
+    assert api.engine.job.message == text
+
+
+def test_a_job_keeps_the_machine_awake(api, monkeypatch):
+    """Chaque traitement tient la machine éveillée, et la relâche à la fin, même en cas d'erreur."""
+    from flouto import eveil
+
+    events = []
+    monkeypatch.setattr(eveil, "_acquire", lambda system: events.append("on") or (lambda: events.append("off")))
+
+    api.engine.start("proxy", "Aperçu", lambda job: events.append("work") or "fait")
+    _wait(api.engine)
+    assert events == ["on", "work", "off"] and api.engine.job.state == "done"
+
+    def fails(job):
+        raise ValueError("raté")
+
+    events.clear()
+    api.engine.start("proxy", "Aperçu", fails)
+    _wait(api.engine)
+    assert events == ["on", "off"] and api.engine.job.state == "error"
