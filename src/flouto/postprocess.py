@@ -927,3 +927,106 @@ def build_review(
         alerts = lost_alerts(tracks, video, settings, analyzed)
     out = _gather(flagged, clip_id, video, merge_s, False) + _gather(alerts, clip_id, video, merge_s, True)
     return sorted(out, key=lambda r: (r["start_pts"], r["end_pts"], r["risk"]))
+
+
+# --- Objets écartés par le tri : les plus plausibles d'abord (fiches Z4 et Z8) -----------------
+#
+# Une piste écartée (score trop faible, trop peu d'images sûres, non retrouvée par la
+# contre-vérification) n'est pas floutée. Le risque de fuite est de ce côté : ces fonctions
+# classent ces pistes par vraisemblance, pour présenter d'abord celles qui ressemblent le plus à
+# un vrai visage ou à une vraie plaque, et chiffrer ce qui ne sera pas flouté à l'export.
+#
+# Elles ne modifient rien et ne sont PAS mêlées aux passages de `build_review` : l'interface
+# actuelle présenterait une piste écartée comme « le flou de ce passage ». À brancher par le
+# serveur et l'interface (forme décrite dans `dropped_review` et `doubtful_count`).
+
+PLAUSIBLE_MIN = 0.55  # vraisemblance à partir de laquelle une piste écartée est présentée
+MAX_DROPPED_ALERTS = 20  # par clip, les plus plausibles d'abord : ne pas noyer la vérification
+DROPPED_REASON = "objet vu mais non flouté (détection peu sûre)"
+
+
+def plausibility(track: Track, settings: BlurSettings) -> float:
+    """Vraisemblance (0 à 1) qu'une détection soit un vrai visage ou une vraie plaque.
+
+    Moyenne pondérée de quatre indices, chacun ramené entre 0 et 1 :
+    - meilleur score, rapporté au score « très net » (minimum + STRONG_MARGIN) : poids 0,4 ;
+    - images assez sûres, rapportées au nombre exigé (`min_hits`) : 0,2 ;
+    - durée, en détections, rapportée au double du nombre exigé : 0,2 ;
+    - taille (plus petit côté médian), rapportée à 28 pixels : 0,2.
+    Divisée par deux si la contre-vérification n'a pas retrouvé l'objet, réduite d'un tiers s'il
+    n'y a ni personne ni véhicule autour. Réglage à l'estime, à mesurer (fiche Z6).
+    """
+    if not track.obs:
+        return 0.0
+    minimum = settings.min_score_for(track.kind)
+    need = max(1, settings.min_hits)
+    scores = [o[5] for o in track.obs]
+    clamp = lambda x: min(1.0, max(0.0, x))  # noqa: E731
+    best = clamp(max(scores) / max(minimum + STRONG_MARGIN, 1e-6))
+    hits = clamp(sum(1 for x in scores if x >= minimum) / need)
+    length = clamp(len(scores) / (2 * need))
+    side = float(np.median([min(o[3] - o[1], o[4] - o[2]) for o in track.obs]))
+    size = clamp(side / (2 * ReviewThresholds().small_px))
+    p = 0.4 * best + 0.2 * hits + 0.2 * length + 0.2 * size
+    if settings.confirm and track.confirm is not None:
+        if track.confirm < settings.confirm_min:
+            p *= 0.5
+        elif track.context is not None and track.context < settings.context_min and track.confirm < settings.confirm_strong:
+            p *= 2 / 3
+    return round(p, 3)
+
+
+def _dropped(track: Track, settings: BlurSettings) -> bool:
+    return track.source == "auto" and bool(track.obs) and not track.disabled and below_min_score(track, settings)
+
+
+def dropped_review(
+    clip_id: str, tracks: list[Track], video: VideoInfo, settings: BlurSettings, limit: int = MAX_DROPPED_ALERTS
+) -> list[dict]:
+    """Pistes écartées les plus plausibles d'un clip, à présenter comme alertes (fiche Z4).
+
+    Une entrée par piste, de la plus plausible à la moins plausible, `limit` au plus :
+    {"clip", "start_pts", "end_pts", "kinds": [catégorie], "reasons": [DROPPED_REASON + score],
+     "tracks": [numéro], "risk": True, "dropped": True, "plausibility": 0.0 à 1.0}.
+    Réponse attendue de l'utilisateur : « flouter » (forcer la piste) ou « ce n'est rien ».
+    """
+    found = []
+    for t in tracks:
+        if not _dropped(t, settings):
+            continue
+        p = plausibility(t, settings)
+        if p >= PLAUSIBLE_MIN:
+            found.append((p, t))
+    found.sort(key=lambda x: (-x[0], _ordered(x[1])[0][0], x[1].id))
+    out = []
+    for p, t in found[:limit]:
+        obs = _ordered(t)
+        out.append({
+            "clip": clip_id, "start_pts": int(obs[0][0]), "end_pts": int(obs[-1][0]), "kinds": [t.kind],
+            "reasons": [f"{DROPPED_REASON} (meilleur score {max(o[5] for o in obs):.2f}, {len(obs)} détection"
+                        f"{'s' if len(obs) > 1 else ''})"],
+            "tracks": [t.id], "risk": True, "dropped": True, "plausibility": p,
+        })
+    return out
+
+
+def doubtful_count(tracks: list[Track], settings: BlurSettings, ignore: list[list[int]] | None = None) -> dict:
+    """Rappel d'export : « N objets douteux ne seront pas floutés » (fiches Z4 et Z8).
+
+    Compte les pistes écartées plausibles (voir `plausibility`) et les objets vraisemblables
+    retirés parce qu'ils se tiennent dans une zone « à ne jamais flouter » (`ignore`, les zones du
+    clip). Renvoie {"count": N, "dropped": [numéros], "ignored": [numéros]} ; « tout flouter quand
+    même » revient à forcer les premières et à réactiver les secondes.
+    """
+    dropped, ignored = [], []
+    for t in tracks:
+        if t.source != "auto" or not t.obs:
+            continue
+        if _dropped(t, settings):
+            if plausibility(t, settings) >= PLAUSIBLE_MIN:
+                dropped.append(t.id)
+        elif t.disabled and ignore and in_ignore_zone(t, ignore):
+            # Retirée par la zone : vrai objet si elle aurait été floutée, ou si elle est plausible.
+            if not below_min_score(t, settings) or plausibility(t, settings) >= PLAUSIBLE_MIN:
+                ignored.append(t.id)
+    return {"count": len(dropped) + len(ignored), "dropped": dropped, "ignored": ignored}
