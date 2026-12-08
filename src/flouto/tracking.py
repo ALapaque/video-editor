@@ -173,6 +173,11 @@ class Tracker:
                 track.add(pts, high[di])
                 self.active.append(track)
 
+    def snapshot(self) -> list[LiveTrack]:
+        """Pistes du passage à cet instant (terminées et actives), sans rien modifier : ni fin
+        de passage ni rechaînage. Sert aux points de reprise de l'analyse."""
+        return [*self.finished, *self.active]
+
     def finish(self) -> list[LiveTrack]:
         """Termine le passage et renvoie toutes les pistes."""
         self.finished.extend(self.active)
