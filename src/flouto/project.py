@@ -618,9 +618,26 @@ def parse(raw: bytes, path: Path) -> Project:
     if version != PROJECT_VERSION:
         raise _damaged(path, "incomplete")
     try:
-        return _build(doc, path)
+        project = _build(doc, path)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
         raise _damaged(path, "incomplete") from exc
+    _redress(project)
+    return project
+
+
+def _redress(project: Project) -> None:
+    """Ancien projet d'une vidéo tournée : images désormais redressées au décodage, coordonnées
+    tournées avec elles et analyse automatique à refaire (voir `video.redress_rotated`). Les
+    clips concernés sont notés sur le projet en mémoire (`redressed_clips`), pas dans le fichier."""
+    from .video import redress_rotated  # import tardif : `video` importe ce module
+
+    project.__dict__["_redressed"] = redress_rotated(project)
+
+
+def redressed_clips(project: Project) -> list[str]:
+    """Clips redressés à l'ouverture de ce projet (vidéo tournée analysée couchée par une
+    ancienne version) : à dire à l'utilisateur, leur analyse est à refaire."""
+    return list(project.__dict__.get("_redressed", []))
 
 
 def load(path: Path) -> Project:

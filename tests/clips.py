@@ -121,19 +121,35 @@ FORMATS = {
 }
 
 
-def make_clip(path: Path, fmt: Format, frames: int = 120, audio: bool = True) -> Path:
-    """Écrit le clip `fmt` de `frames` images (30 i/s, 320 × 180), avec un son continu."""
+def make_clip(
+    path: Path, fmt: Format, frames: int = 120, audio: bool = True, rotation: int = 0,
+    sound: str = "aac", layout: str = "stereo", size: tuple[int, int] = (W, H), first_pts: int = 0,
+) -> Path:
+    """Écrit le clip `fmt` de `frames` images (30 i/s, 320 × 180), avec un son continu.
+
+    `rotation` (degrés, sens inverse des aiguilles d'une montre) : le clip est écrit comme par un
+    téléphone, image stockée tournée et consigne d'affichage qui la redresse. Un lecteur, et
+    Flouto, doivent alors montrer exactement la même scène 320 × 180 que sans rotation.
+    `sound`, `layout` : encodeur et disposition du son. `size` : image recadrée (dimensions
+    impaires, par exemple). `first_pts` : la première image est datée de `first_pts` / 30 s.
+    """
+    turns = round(rotation / 90) % 4
     with av.open(str(path), "w", format=fmt.format, options=dict(fmt.container)) as out:
         v = out.add_stream(fmt.codec, rate=FPS)
-        v.width, v.height, v.pix_fmt = W, H, "yuv420p"
+        w, h = size
+        v.width, v.height = (h, w) if turns % 2 else (w, h)
+        v.pix_fmt = "yuv420p"
         v.codec_context.options = dict(fmt.options)
+        if rotation:
+            v.set_display_rotation(rotation)
         a = None
         if audio:
-            a = out.add_stream("aac", rate=48000)
-            a.layout = "stereo"
+            a = out.add_stream(sound, rate=48000)
+            a.layout = layout
         for i in range(frames):
-            frame = av.VideoFrame.from_ndarray(scene(i), format="rgb24")
-            frame.pts, frame.time_base = i, Fraction(1, FPS)
+            stored = np.ascontiguousarray(np.rot90(scene(i)[:h, :w], -turns))
+            frame = av.VideoFrame.from_ndarray(stored, format="rgb24")
+            frame.pts, frame.time_base = first_pts + i, Fraction(1, FPS)
             for p in v.encode(frame):
                 out.mux(p)
         if a is not None:
@@ -141,11 +157,20 @@ def make_clip(path: Path, fmt: Format, frames: int = 120, audio: bool = True) ->
             t = np.arange(n) / 48000
             wave = (0.3 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
             chunk = 1024
+            channels = av.AudioLayout(layout).nb_channels
+            resampler = av.AudioResampler(
+                format=a.format.name, layout=layout, rate=48000, frame_size=a.codec_context.frame_size or None
+            )
+            start = first_pts * 48000 // FPS
             for k in range(0, n, chunk):
-                part = np.ascontiguousarray(np.stack([wave[k : k + chunk]] * 2))
-                af = av.AudioFrame.from_ndarray(part, format="fltp", layout="stereo")
-                af.rate, af.pts, af.time_base = 48000, k, Fraction(1, 48000)
-                for p in a.encode(af):
+                part = np.ascontiguousarray(np.stack([wave[k : k + chunk]] * channels))
+                af = av.AudioFrame.from_ndarray(part, format="fltp", layout=layout)
+                af.rate, af.pts, af.time_base = 48000, start + k, Fraction(1, 48000)
+                for ready in resampler.resample(af):
+                    for p in a.encode(ready):
+                        out.mux(p)
+            for ready in resampler.resample(None):
+                for p in a.encode(ready):
                     out.mux(p)
             for p in a.encode(None):
                 out.mux(p)

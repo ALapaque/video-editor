@@ -65,10 +65,10 @@ from .postprocess import (
     nuisance,
     similar_tracks,
 )
-from .proxy import build_proxy, fine_is_useful, proxy_path
+from .proxy import build_proxy, fine_is_useful, forget_previews, proxy_path
 from .render import RenderError, check_ready, formats_differ, render_project, used_clips
 from .timeline import pts_to_sec, resolve_segments, sec_to_pts
-from .video import iter_frames, probe
+from .video import iter_frames, probe, rotation_notices
 
 VIDEO_EXTENSIONS = batch.VIDEO_EXTENSIONS
 UI_DIR = Path(__file__).parent / "ui"
@@ -369,6 +369,7 @@ class Engine:
             self._estimate = None
             library.remember(self.project.path)
             remove_orphan_partials(self.project)
+            forget_previews(self.project, pj.redressed_clips(self.project))  # vidéo tournée : aperçus couchés
             self.version += 1
             return recovered
 
@@ -522,6 +523,8 @@ class Engine:
                     "problem": problem,
                     # Nom libre proposé pour l'export (relatif au dossier du projet).
                     "default_output": default_output(project),
+                    # Avis à lire une fois : {"code", "clip", "message"} (vidéo redressée…).
+                    "notices": rotation_notices(project),
                 },
                 "job": job,
                 "version": self.version,

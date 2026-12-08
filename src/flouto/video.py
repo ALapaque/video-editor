@@ -7,13 +7,147 @@ précises et pour indexer l'analyse sur le temps source.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterator
 from fractions import Fraction
 from pathlib import Path
 
 import av
+import numpy as np
 
 from .project import AudioInfo, VideoInfo
+
+# --- Vidéos tournées (téléphone tenu verticalement, ou à l'envers) -----------------------------
+#
+# Un téléphone stocke souvent l'image couchée et ajoute une consigne « à tourner de 90° » que les
+# lecteurs appliquent à l'affichage. Flouto redresse chaque image DÈS LE DÉCODAGE (`upright`) :
+# l'analyse, l'aperçu, l'image exacte, la contre-vérification et l'export travaillent tous dans le
+# sens de l'affichage, et l'export sort droit, sans consigne. `probe` annonce donc les dimensions
+# affichées, et `VideoInfo.rotation` vaut 0 : il ne reste plus rien à tourner. Un ancien projet
+# porte encore la rotation non appliquée (et les dimensions stockées) : il est redressé à
+# l'ouverture (`redress_rotated`).
+
+# Formats dont tous les plans ont le même sous-échantillonnage horizontal et vertical : chaque
+# plan se tourne tel quel. Les autres sont d'abord convertis (`_ROTATE_AS`, sinon 4:4:4).
+_ROTATABLE = {
+    "yuv420p", "yuvj420p", "yuv444p", "yuvj444p", "yuv420p10le", "yuv444p10le", "yuv420p12le",
+    "yuv444p12le", "gbrp", "gbrp10le", "gray", "gray10le",
+}
+_ROTATE_AS = {"nv12": "yuv420p", "nv21": "yuv420p", "p010le": "yuv420p10le"}
+
+
+def quarter_turns(rotation: float | int | None) -> int:
+    """Nombre de quarts de tour, dans le sens inverse des aiguilles d'une montre (0 à 3), qui
+    redressent une image portant la consigne `rotation` (degrés, sens de `VideoFrame.rotation`)."""
+    return round((rotation or 0) / 90) % 4
+
+
+def upright(frame: av.VideoFrame) -> av.VideoFrame:
+    """Image dans le sens de l'affichage : la consigne de rotation du fichier est appliquée.
+
+    Sans consigne (le cas courant), l'image est rendue telle quelle, sans aucune copie.
+    """
+    k = quarter_turns(getattr(frame, "rotation", 0))
+    if k == 0:
+        return frame
+    source = frame
+    name = frame.format.name
+    if name not in _ROTATABLE:
+        bits = max(c.bits for c in frame.format.components)
+        name = _ROTATE_AS.get(name, "yuv444p10le" if bits > 8 else "yuv444p")
+        source = frame.reformat(format=name)
+    width, height = (source.height, source.width) if k % 2 else (source.width, source.height)
+    turned = av.VideoFrame(width, height, name)
+    bps = 2 if max(c.bits for c in source.format.components) > 8 else 1
+    dtype = np.uint16 if bps == 2 else np.uint8
+    for src_plane, dst_plane in zip(source.planes, turned.planes, strict=True):
+        src = np.frombuffer(src_plane, dtype=dtype).reshape(src_plane.height, src_plane.line_size // bps)
+        dst = np.frombuffer(dst_plane, dtype=dtype).reshape(dst_plane.height, dst_plane.line_size // bps)
+        dst[:, : dst_plane.width] = np.rot90(src[:, : src_plane.width], k)
+    turned.pts = frame.pts
+    if frame.time_base is not None:
+        turned.time_base = frame.time_base
+    for attr in ("colorspace", "color_range", "color_primaries", "color_trc"):
+        with contextlib.suppress(AttributeError, ValueError, TypeError):
+            setattr(turned, attr, getattr(frame, attr))
+    return turned
+
+
+def turn_box(box, k: int, width: int, height: int) -> list[float]:
+    """Boîte [x1, y1, x2, y2] d'une image stockée (`width` × `height`) ramenée dans l'image
+    tournée de `k` quarts de tour (sens inverse des aiguilles d'une montre, comme `np.rot90`)."""
+    x1, y1, x2, y2 = box
+    if k == 1:
+        return [y1, width - x2, y2, width - x1]
+    if k == 2:
+        return [width - x2, height - y2, width - x1, height - y1]
+    if k == 3:
+        return [height - y2, x1, height - y1, x2]
+    return [x1, y1, x2, y2]
+
+
+def _turn_point(u: float, v: float, k: int) -> tuple[float, float]:
+    """Point exprimé relativement à sa boîte (0 à 1), après la même rotation que la boîte."""
+    return {1: (v, 1 - u), 2: (1 - u, 1 - v), 3: (1 - v, u)}.get(k, (u, v))
+
+
+def redress_rotated(project) -> list[str]:
+    """Redresse un projet créé avant que Flouto ne tourne les images au décodage.
+
+    Pour chaque clip qui porte encore une rotation non appliquée : dimensions affichées,
+    rotation remise à 0, et toutes les coordonnées (pistes, contours, zones à ne pas flouter)
+    tournées avec l'image, pour qu'aucune correction faite à la main ne tombe à côté. L'analyse
+    automatique de ce clip, faite sur l'image couchée, est déclarée à refaire : sa signature est
+    vidée, elle ne correspond donc plus aux réglages (les pistes automatiques seront refaites, les
+    zones et objets posés à la main gardés). Renvoie les identifiants des clips redressés : vide
+    pour un projet sans vidéo tournée, qui n'est pas touché.
+    """
+    done = []
+    for clip in project.clips:
+        v = clip.video
+        k = quarter_turns(v.rotation)
+        if k == 0:
+            v.rotation = 0  # aucune rotation, ou un tour complet : rien à faire
+            continue
+        w, h = v.width, v.height
+        state = project.analysis.get(clip.id)
+        if state is not None:
+            for track in state.tracks:
+                for o in track.obs:
+                    o[1:5] = [round(x) for x in turn_box(o[1:5], k, w, h)]
+                for row in track.outline or []:
+                    points = [_turn_point(row[i], row[i + 1], k) for i in range(1, len(row) - 1, 2)]
+                    row[1:] = [round(c, 3) for p in points for c in p]
+            state.signature = ""
+            state.analyzed = []
+            state.confirmed = 0
+        if clip.id in project.ignore:
+            project.ignore[clip.id] = [[round(x) for x in turn_box(b, k, w, h)] for b in project.ignore[clip.id]]
+        if k % 2:
+            v.width, v.height = h, w
+        v.rotation = 0
+        done.append(clip.id)
+    return done
+
+
+def rotation_notices(project) -> list[dict]:
+    """Avis à montrer à l'utilisateur pour les clips redressés à l'ouverture (ancien projet d'une
+    vidéo tournée) : {"code": "rotation_redressed", "clip", "message"}."""
+    from .project import redressed_clips
+
+    notices = []
+    for clip in project.clips:
+        if clip.id in redressed_clips(project):
+            notices.append({
+                "code": "rotation_redressed", "clip": clip.id,
+                "message": (
+                    f"La vidéo « {Path(clip.path).name} » a été filmée téléphone tourné : Flouto la "
+                    "remet désormais à l'endroit. Son analyse automatique est à refaire. Les flous "
+                    "ajoutés à la main ont été tournés avec l'image : vérifiez-les. Les flous "
+                    "retirés ou forcés sur les détections automatiques sont à refaire."
+                ),
+            })
+    return notices
 
 
 def probe(path: Path) -> tuple[VideoInfo, AudioInfo | None]:
@@ -35,16 +169,17 @@ def probe(path: Path) -> tuple[VideoInfo, AudioInfo | None]:
         bit_rate = v.bit_rate or 0
         if not bit_rate and container.bit_rate:
             bit_rate = container.bit_rate
-        rotation = 0
+        width, height = v.codec_context.width, v.codec_context.height
         try:
             first = next(container.decode(v))
-            rotation = int(getattr(first, "rotation", 0) or 0)
+            if quarter_turns(getattr(first, "rotation", 0)) % 2:
+                width, height = height, width  # dimensions affichées : l'image sera redressée
         except (StopIteration, av.FFmpegError):
             pass
         video = VideoInfo(
             codec=v.codec_context.name,
-            width=v.codec_context.width,
-            height=v.codec_context.height,
+            width=width,
+            height=height,
             pix_fmt=v.codec_context.pix_fmt or "yuv420p",
             fps=str(fps),
             time_base=str(tb),
@@ -52,7 +187,7 @@ def probe(path: Path) -> tuple[VideoInfo, AudioInfo | None]:
             end_pts=int(end),
             frames=int(frames),
             bit_rate=int(bit_rate),
-            rotation=rotation,
+            rotation=0,  # les images sont redressées au décodage (`upright`)
         )
         audio = None
         if container.streams.audio:
@@ -72,7 +207,8 @@ _FIRST_STEP_S = 1.0
 
 
 class FrameReader:
-    """Images dont le PTS est dans [start_pts, end_pts), dans l'ordre d'affichage (voir `iter_frames`).
+    """Images dont le PTS est dans [start_pts, end_pts), dans l'ordre d'affichage (voir `iter_frames`),
+    redressées selon la consigne de rotation du fichier (`upright`).
 
     Après lecture, deux constats servent à n'inscrire comme analysé que ce qui l'a réellement été :
     - `exact` : vrai si l'on sait qu'aucune image n'a pu manquer entre `start_pts` et la première
@@ -154,7 +290,7 @@ class FrameReader:
                 if self.first_pts is None:
                     self.first_pts = pts
                 self.last_pts = pts
-                yield frame
+                yield upright(frame)
             frame = next(frames, None)
         self.finished = True
 

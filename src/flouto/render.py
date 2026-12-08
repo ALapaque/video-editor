@@ -35,7 +35,7 @@ from .dash import missing_span
 from .postprocess import ZoneIndex
 from .progress import Progress
 from .timeline import ResolvedSegment, format_time, mute_intervals, pts_to_sec, resolve_segments
-from .video import iter_frames
+from .video import iter_frames, upright
 
 FADE_S = 0.008  # fondu audio à chaque point de coupe ou de silence
 COPYABLE_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
@@ -686,5 +686,5 @@ def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debu
                 if frame.pts is None:
                     continue
                 pts = frame.pts
-                ready = process_frame(frame, index, project.blur_settings, clip.video, choice.pix_fmt, debug)
+                ready = process_frame(upright(frame), index, project.blur_settings, clip.video, choice.pix_fmt, debug)
                 encode(ready, pts)
