@@ -1,0 +1,10 @@
+Polices hébergées avec le site (aucun appel à un service de polices tiers).
+
+Fichiers copiés tels quels depuis les paquets npm Fontsource, version 5.3.1, sous-ensemble « latin » :
+
+- bricolage-grotesque-latin-opsz-normal.woff2  @fontsource-variable/bricolage-grotesque (axes graisse et taille optique)
+- figtree-latin-wght-normal.woff2              @fontsource-variable/figtree (axe graisse)
+- jetbrains-mono-latin-wght-normal.woff2       @fontsource-variable/jetbrains-mono (axe graisse)
+
+Les trois familles sont sous licence SIL Open Font License 1.1 : voir les fichiers OFL-*.txt
+de ce dossier (texte de licence et mentions de droits d'auteur fournis avec chaque paquet).

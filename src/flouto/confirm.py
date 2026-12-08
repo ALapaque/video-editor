@@ -11,7 +11,13 @@ Prudence (exigence « zéro fuite ») :
   visage flou n'est plus reconnu non plus ;
 - il suffit d'UNE vue où l'objet est retrouvé, même faiblement, pour le garder ;
 - un objet non retrouvé n'est pas supprimé : il n'est plus flouté, mais reste listé parmi les
-  objets non floutés, d'où l'on peut le flouter quand même.
+  objets non floutés, d'où l'on peut le flouter quand même ;
+- tout échec d'une étape de vérification laisse le flou en place : un objet dont les vues
+  prévues n'ont pas TOUTES pu être examinées (image introuvable, erreur de lecture) ne reçoit
+  aucun verdict qui puisse lui retirer son flou ; il reste flouté et « à vérifier », et la
+  contre-vérification sera retentée à la prochaine analyse. Une seule vue suffit en revanche
+  pour le garder s'il y est nettement retrouvé. « Je n'ai pas pu regarder » ne vaut jamais
+  « j'ai regardé et il n'y a rien ».
 
 Mesure sur la scène de rue d'essai (124 objets floutés, surtout de petits visages) : 5 fausses
 détections écartées (pare-brise, vitre, intérieur de voiture, nuque), aucun vrai visage perdu.
@@ -19,6 +25,8 @@ Jamais mesuré sur de vraies vidéos de moto : le réglage se coupe dans les ré
 """
 
 from __future__ import annotations
+
+import sys
 
 import av
 import cv2
@@ -113,8 +121,9 @@ def confirm_tracks(
     progress: Progress | None = None, context=None,
 ) -> dict:
     """Réexamine les objets douteux du clip : gros plan, puis contexte si `context` (un
-    `context.ContextDetector`) est donné. Renvoie {"examined", "unconfirmed"}."""
-    from . import context as ctx
+    `context.ContextDetector`) est donné. Renvoie {"examined", "unconfirmed"} : objets ayant
+    reçu un verdict et objets écartés ; s'y ajoute "unreviewed" quand des objets n'ont pu être
+    revus (leurs vues n'ont pas toutes pu être lues : ils restent floutés, sans verdict)."""
     from .postprocess import is_blurred
 
     video = clip.video
@@ -125,9 +134,11 @@ def confirm_tracks(
     zoom = {t.id for t in tracks if _needs_zoom(t) and t.kind in detectors}
     around = {t.id for t in tracks if context is not None and _needs_context(t, blur)}
     wanted: dict[int, list[tuple[pj.Track, list[float]]]] = {}
+    planned: dict[int, int] = {}  # nombre d'instants à revoir pour chaque objet
     for t in tracks:
         for o in sorted(t.obs, key=lambda o: -o[5])[:SAMPLES]:
             wanted.setdefault(int(o[0]), []).append((t, o))
+        planned[t.id] = len({int(o[0]) for o in sorted(t.obs, key=lambda o: -o[5])[:SAMPLES]})
     moments = sorted(wanted)
     progress = progress or Progress(f"Contre-vérification {clip.id}", len(moments), 0, unit="images")
     best: dict[int, float] = {t.id: 0.0 for t in tracks}
@@ -140,35 +151,80 @@ def confirm_tracks(
             runs[-1].append(m)
         else:
             runs.append([m])
-    with av.open(str(project.clip_path(clip))) as container:
-        for run in runs:
-            index = 0
-            for frame in iter_frames(container, run[0] - half, run[-1] + half + 1):
-                while index < len(run) and run[index] < frame.pts - half:
-                    index += 1
-                    progress.step()
-                if index >= len(run):
-                    break
-                if abs(frame.pts - run[index]) > half:
-                    continue
-                rgb = frame.to_ndarray(format="rgb24")
-                by_kind: dict[str, list] = {}
-                for t, o in wanted[run[index]]:
-                    if t.id in zoom:
-                        for target in ZOOMS:
-                            view, box = zoom_view(rgb, o[1:5], detectors[t.kind].spec.input_size, target)
-                            by_kind.setdefault(t.kind, []).append((t, view, box))
-                    if t.id in around and near[t.id] < ctx.ENOUGH:
-                        near[t.id] = max(near[t.id], ctx.score(context, rgb, t.kind, o[1:5]))
-                for kind, items in by_kind.items():
-                    results = detectors[kind].examine([view for _, view, _ in items])
-                    for (t, _, box), detections in zip(items, results, strict=True):
-                        best[t.id] = max(best[t.id], _found(detections, box))
-                index += 1
-                progress.step()
+    # Nombre d'instants réellement examinés pour chaque objet (gros plan, contexte). Un verdict
+    # qui peut retirer le flou exige tous les instants prévus : avec une partie seulement des
+    # vues, « pas retrouvé » ne prouve rien.
+    zoomed: dict[int, int] = {}
+    surveyed: dict[int, int] = {}
+    try:
+        with av.open(str(project.clip_path(clip))) as container:
+            for run in runs:
+                try:
+                    _review_run(container, run, half, wanted, zoom, around, detectors, context, best, near,
+                                zoomed, surveyed, progress)
+                except Exception as exc:  # noqa: BLE001 - tout échec laisse le flou en place
+                    # Erreur de lecture ou d'examen : les objets de ce groupe d'images qui n'ont pu
+                    # être revus ne reçoivent aucun verdict et gardent leur flou.
+                    print(f"Contre-vérification : images illisibles ({exc}) ; les objets concernés "
+                          "restent floutés.", file=sys.stderr)
+    except (av.FFmpegError, OSError) as exc:
+        print(f"Contre-vérification impossible, fichier illisible ({exc}) : les objets restent floutés.",
+              file=sys.stderr)
+    reviewed = 0
     for t in tracks:
-        if t.id in zoom:
+        seen = False
+        # Verdict complet (tous les instants vus), ou objet si nettement retrouvé que le verdict
+        # ne peut que le garder : sinon aucun verdict, le flou reste et l'examen sera retenté.
+        if t.id in zoom and zoomed.get(t.id) and (
+            zoomed[t.id] >= planned[t.id] or best[t.id] >= blur.confirm_strong
+        ):
             t.confirm = round(best[t.id], 3)
-        if t.id in around:
+            seen = True
+        if t.id in around and surveyed.get(t.id) and (
+            surveyed[t.id] >= planned[t.id] or near[t.id] >= blur.context_min
+        ):
             t.context = round(near[t.id], 3)
-    return {"examined": len(tracks), "unconfirmed": sum(1 for t in tracks if not is_blurred(t, blur))}
+            seen = True
+        reviewed += seen
+    result = {"examined": reviewed, "unconfirmed": sum(1 for t in tracks if not is_blurred(t, blur))}
+    if reviewed < len(tracks):
+        result["unreviewed"] = len(tracks) - reviewed
+    return result
+
+
+def _review_run(container, run, half, wanted, zoom, around, detectors, context, best, near,
+                zoomed, surveyed, progress) -> None:
+    """Relit un groupe d'instants proches et note, pour chaque objet, le meilleur score retrouvé
+    et le nombre d'instants réellement examinés (`zoomed`, `surveyed`)."""
+    from . import context as ctx
+
+    index = 0
+    for frame in iter_frames(container, run[0] - half, run[-1] + half + 1):
+        while index < len(run) and run[index] < frame.pts - half:
+            index += 1
+            progress.step()
+        if index >= len(run):
+            break
+        if abs(frame.pts - run[index]) > half:
+            continue
+        rgb = frame.to_ndarray(format="rgb24")
+        by_kind: dict[str, list] = {}
+        for t, o in wanted[run[index]]:
+            if t.id in zoom:
+                for target in ZOOMS:
+                    view, box = zoom_view(rgb, o[1:5], detectors[t.kind].spec.input_size, target)
+                    by_kind.setdefault(t.kind, []).append((t, view, box))
+            if t.id in around:
+                if near[t.id] < ctx.ENOUGH:  # déjà assez sûr : inutile de regarder encore
+                    near[t.id] = max(near[t.id], ctx.score(context, rgb, t.kind, o[1:5]))
+                surveyed[t.id] = surveyed.get(t.id, 0) + 1
+        examined: set[int] = set()
+        for kind, items in by_kind.items():
+            results = detectors[kind].examine([view for _, view, _ in items])
+            for (t, _, box), detections in zip(items, results, strict=True):
+                best[t.id] = max(best[t.id], _found(detections, box))
+                examined.add(t.id)
+        for track_id in examined:  # un instant compte une fois, quel que soit le nombre de gros plans
+            zoomed[track_id] = zoomed.get(track_id, 0) + 1
+        index += 1
+        progress.step()

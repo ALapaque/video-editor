@@ -29,7 +29,7 @@ import numpy as np
 from av.video.frame import PictureType
 
 from . import project as pj
-from .analyze import needed_intervals
+from .analyze import needed_intervals, unanalyzed_edge_frames
 from .blur import SUPPORTED_FORMATS, blur_frame, plane_array
 from .dash import missing_span
 from .postprocess import ZoneIndex
@@ -73,6 +73,14 @@ def check_ready(project: pj.Project, segments: list[ResolvedSegment], output: Pa
                 f"le clip {clip.id} contient des passages gardés qui n'ont pas été analysés. "
                 "Lancez d'abord « flouto analyze » sur ce projet : sans cela, ces passages "
                 "sortiraient sans flou."
+            )
+        outside = unanalyzed_edge_frames(project, clip)
+        if outside:
+            # Filet : des images que l'export écrirait n'ont jamais été montrées au détecteur.
+            raise RenderError(
+                f"{len(outside)} images du clip {clip.id}, placées au-delà des limites annoncées par "
+                "le fichier, n'ont pas été analysées : elles sortiraient sans flou. Relancez "
+                "l'analyse de ce projet : elle les couvrira."
             )
         if missing_span(project, clip):
             raise RenderError(

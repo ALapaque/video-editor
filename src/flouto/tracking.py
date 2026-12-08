@@ -13,6 +13,13 @@ Principe (inspiré de ByteTrack) :
 
 L'identité exacte des pistes importe peu ici : ce qui compte est qu'aucune
 détection ne soit perdue. Toute détection retenue finit dans une piste.
+
+Objet rapide : une piste neuve n'a pas encore de vitesse. Si l'objet se déplace de plus
+d'environ une fois et demie sa largeur entre deux images analysées, aucune détection ne
+recouvre la précédente et chaque image crée une piste d'une seule détection, ensuite
+écartée par la règle des « 3 images sûres ». En fin de passage, ces morceaux sont donc
+rechaînés quand ils dessinent une trajectoire régulière (voir `chain_fragments`) : les
+fausses détections isolées, elles, ne s'alignent pas.
 """
 
 from __future__ import annotations
@@ -100,6 +107,10 @@ class Tracker:
         self.next_id = first_id
         self.active: list[LiveTrack] = []
         self.finished: list[LiveTrack] = []
+        # Écart (PTS) entre deux images analysées, appris au fil des appels : il sert à rechaîner
+        # les morceaux d'un objet rapide quelle que soit la cadence d'analyse.
+        self.step = 0.0
+        self._last_update: int | None = None
 
     def _match(self, tracks: list[LiveTrack], dets: np.ndarray, pts: int) -> list[tuple[int, int]]:
         """Associe pistes et détections par recouvrement décroissant."""
@@ -126,6 +137,10 @@ class Tracker:
 
     def update(self, pts: int, dets: np.ndarray) -> None:
         """Intègre les détections (n, 5) de l'image d'horodatage `pts`."""
+        if self._last_update is not None and pts > self._last_update:
+            delta = float(pts - self._last_update)
+            self.step = delta if not self.step else min(self.step, delta)
+        self._last_update = pts
         # Pistes perdues depuis trop longtemps : terminées.
         still = []
         for t in self.active:
@@ -162,4 +177,103 @@ class Tracker:
         """Termine le passage et renvoie toutes les pistes."""
         self.finished.extend(self.active)
         self.active = []
+        if self.step:
+            self.finished = chain_fragments(self.finished, self.step)
         return sorted(self.finished, key=lambda t: t.obs[0][0])
+
+
+# --- Objets rapides : rechaînage des morceaux --------------------------------
+#
+# Seuls les « morceaux » (pistes de FRAGMENT_MAX_OBS détections au plus) sont rechaînés : une
+# piste plus longue a sa vitesse et n'est jamais modifiée, donc rien de ce qui était flouté ne
+# peut cesser de l'être. Les distances sont comptées en tailles d'objet (plus grand côté de
+# la boîte) et par image ANALYSÉE : avec une image sur deux (réglage « rapide »), l'objet va
+# deux fois plus loin entre deux images analysées, d'où une portée large.
+
+FRAGMENT_MAX_OBS = 2
+# Saut maximal entre deux morceaux sans vitesse connue, en tailles d'objet par image analysée :
+# 10 couvre un objet qui parcourt 4 fois sa largeur par image avec une image analysée sur deux
+# (8 tailles), avec de la marge. Seul l'alignement des maillons suivants protège des faux
+# chaînages ; un chaînage à tort ne fait que flouter un peu plus.
+CHAIN_REACH = 10.0
+# Écart toléré à la trajectoire prévue (vitesse du maillon précédent), en tailles d'objet, plus
+# une part du déplacement prévu (objet qui accélère ou freine).
+CHAIN_TOLERANCE = 1.0
+CHAIN_TOLERANCE_SPEED = 0.35
+# Rapport de taille maximal entre deux maillons voisins (côté moyen).
+CHAIN_SIZE_RATIO = 1.6
+# Images analysées sans détection tolérées entre deux maillons.
+CHAIN_MAX_STEPS = 2
+# Une chaîne n'est gardée qu'à partir de ce nombre de détections : deux fausses détections
+# voisines ne forment pas une trajectoire, et la règle des 3 images reste juge.
+CHAIN_MIN_OBS = 3
+
+
+def _center_size(o: list[float]) -> tuple[float, float, float, float]:
+    """(centre x, centre y, plus grand côté, côté moyen) d'une observation [pts, x1, y1, x2, y2, s]."""
+    w, h = o[3] - o[1], o[4] - o[2]
+    return (o[1] + o[3]) / 2, (o[2] + o[4]) / 2, max(w, h, 1.0), max((w + h) / 2, 1.0)
+
+
+def _fits(chain: list[list[float]], first: list[float], step: float) -> float | None:
+    """Écart (en tailles d'objet) entre le maillon `first` et la trajectoire de la chaîne ; None
+    si le maillon ne peut pas la prolonger."""
+    last = chain[-1]
+    dt = first[0] - last[0]
+    if dt <= 0 or dt > CHAIN_MAX_STEPS * step * 1.01:
+        return None
+    lx, ly, size, mean_l = _center_size(last)
+    fx, fy, _, mean_f = _center_size(first)
+    if max(mean_l, mean_f) / min(mean_l, mean_f) > CHAIN_SIZE_RATIO:
+        return None
+    if len(chain) == 1:
+        # Vitesse inconnue : n'importe quelle direction, dans la portée.
+        gap = float(np.hypot(fx - lx, fy - ly)) / size
+        return gap if gap <= CHAIN_REACH * dt / step else None
+    px, py, _, _ = _center_size(chain[-2])
+    vx, vy = (lx - px) / (last[0] - chain[-2][0]), (ly - py) / (last[0] - chain[-2][0])
+    ex, ey = lx + vx * dt, ly + vy * dt  # position prévue
+    error = float(np.hypot(fx - ex, fy - ey)) / size
+    moved = float(np.hypot(vx * dt, vy * dt)) / size
+    return error if error <= CHAIN_TOLERANCE + CHAIN_TOLERANCE_SPEED * moved else None
+
+
+def chain_fragments(tracks: list[LiveTrack], step: float) -> list[LiveTrack]:
+    """Réunit les morceaux de piste qui dessinent une trajectoire régulière (objet rapide).
+
+    `step` : écart en PTS entre deux images analysées. Les pistes longues sont rendues telles
+    quelles ; une chaîne de moins de CHAIN_MIN_OBS détections est défaite.
+    """
+    fragments = sorted(
+        (t for t in tracks if len(t.obs) <= FRAGMENT_MAX_OBS), key=lambda t: (t.obs[0][0], t.id)
+    )
+    if len(fragments) < 2:
+        return tracks
+    # Chaque chaîne : (morceaux, observations dans l'ordre). Seules les chaînes encore
+    # « ouvertes » (dernier maillon assez récent) sont comparées : le coût reste linéaire.
+    chains: list[tuple[list[LiveTrack], list[list[float]]]] = []
+    open_chains: list[tuple[list[LiveTrack], list[list[float]]]] = []
+    reach = CHAIN_MAX_STEPS * step * 1.01
+    for frag in fragments:
+        start = frag.obs[0][0]
+        open_chains = [c for c in open_chains if start - c[1][-1][0] <= reach]
+        best, best_gap = None, None
+        for chain in open_chains:
+            gap = _fits(chain[1], frag.obs[0], step)
+            if gap is not None and (best_gap is None or gap < best_gap):
+                best, best_gap = chain, gap
+        if best is None:
+            best = ([], [])
+            chains.append(best)
+            open_chains.append(best)
+        best[0].append(frag)
+        best[1].extend(frag.obs)
+    out = [t for t in tracks if len(t.obs) > FRAGMENT_MAX_OBS]
+    for pieces, obs in chains:
+        if len(pieces) == 1 or len(obs) < CHAIN_MIN_OBS:
+            out.extend(pieces)
+            continue
+        joined = LiveTrack(pieces[0].id, pieces[0].kind)
+        joined.obs = sorted(obs, key=lambda o: o[0])
+        out.append(joined)
+    return out
