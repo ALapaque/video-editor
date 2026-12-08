@@ -1,0 +1,192 @@
+name: Promotion
+
+# Diffuse une pré-version aux utilisateurs. C'est le SEUL chemin par lequel une version devient
+# « latest », donc proposée au démarrage des applications installées (elles lisent
+# releases/latest/download/latest.json).
+#
+# Mode d'emploi : après avoir essayé la pré-version sur le PC Windows et sur le Mac, onglet
+# Actions → « Promotion » → « Run workflow » → saisir la version (par exemple 0.0.7, ou rien
+# pour la pré-version la plus récente) → « Run workflow ».
+#
+# Avant de diffuser, le flux vérifie que la version est une pré-version publiée et complète
+# (installeurs, paquets de mise à jour signés, fichier des mises à jour avec des liens vers
+# cette version précise) et que chaque lien de ce fichier se télécharge réellement.
+#
+# Les actions tierces seraient à figer par empreinte de commit (fiche B6) ; ce flux n'en
+# utilise aucune.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version à diffuser (par exemple 0.0.7). Vide : la pré-version la plus récente."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promotion
+  cancel-in-progress: false
+
+jobs:
+  promotion:
+    runs-on: ubuntu-latest
+    # Écriture : seule cette tâche modifie la version (pré-version → version diffusée).
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Version à diffuser
+        id: version
+        shell: bash
+        env:
+          DEMANDEE: ${{ inputs.version }}
+        run: |
+          DEMANDEE=$(echo "$DEMANDEE" | tr -d '[:space:]')
+          DEMANDEE="${DEMANDEE#v}"
+          if [ -z "$DEMANDEE" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+              --jq '.[] | select(.draft | not) | select(.prerelease) | .tag_name' > preversions.txt
+            TAG=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' preversions.txt | sort -V | tail -1 || true)
+            if [ -z "$TAG" ]; then
+              echo "::error::Aucune pré-version publiée à diffuser."
+              exit 1
+            fi
+            VERSION="${TAG#v}"
+            echo "Aucune version demandée : pré-version la plus récente, $TAG."
+          else
+            if ! [[ "$DEMANDEE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::« $DEMANDEE » n'est pas un numéro de version (attendu : par exemple 0.0.7)."
+              exit 1
+            fi
+            VERSION="$DEMANDEE"
+          fi
+          TAG="v$VERSION"
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > version.json; then
+            echo "::error::La version $TAG est introuvable (ou encore en brouillon)."
+            exit 1
+          fi
+          if [ "$(jq -r '.draft' version.json)" != "false" ]; then
+            echo "::error::La version $TAG est encore un brouillon : sa fabrication n'est pas terminée."
+            exit 1
+          fi
+          if [ "$(jq -r '.prerelease' version.json)" != "true" ]; then
+            echo "::error::La version $TAG n'est pas une pré-version : elle est déjà diffusée."
+            exit 1
+          fi
+          ID=$(jq -r '.id' version.json)
+          echo "Version $TAG, identifiant $ID."
+          {
+            echo "version=$VERSION"
+            echo "id=$ID"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Contrôle de la version
+        shell: bash
+        env:
+          ID: ${{ steps.version.outputs.id }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Les mêmes contrôles que la tâche « publication » du flux Installeurs.
+          gh api "repos/$GITHUB_REPOSITORY/releases/$ID/assets" --paginate > pieces.json
+          jq -s 'add | map(.name)' pieces.json > noms.json
+          jq -r '.[]' noms.json
+          for want in '_x64-setup\.exe$' '_x64-setup\.exe\.sig$' '\.dmg$' '\.app\.tar\.gz$' '\.app\.tar\.gz\.sig$' '^latest\.json$'; do
+            jq -r '.[]' noms.json | grep -Eq "$want" || { echo "::error::Fichier manquant dans la version : $want"; exit 1; }
+          done
+          ASSET=$(jq -s -r 'add | .[] | select(.name == "latest.json") | .id' pieces.json)
+          gh api "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" -H "Accept: application/octet-stream" > latest.json
+          cat latest.json
+          cat > maj.py <<'PY'
+          import json
+          import sys
+          import urllib.parse
+
+          # maj.py <reecrire|verifier> <latest.json> <noms des pièces jointes (JSON)> <dépôt> <version>
+          mode, chemin, chemin_noms, depot, version = sys.argv[1:6]
+          noms = set(json.load(open(chemin_noms, encoding="utf-8")))
+          prefixe = f"https://github.com/{depot}/releases/download/v{version}/"
+          texte = open(chemin, encoding="utf-8").read()
+          donnees = json.loads(texte)
+          erreurs = []
+          plateformes = donnees.get("platforms") or {}
+          for plateforme, infos in plateformes.items():
+              adresse = infos.get("url", "")
+              nom = urllib.parse.unquote(adresse.rsplit("/", 1)[-1])
+              if nom not in noms and nom.replace(" ", ".") in noms:
+                  nom = nom.replace(" ", ".")  # GitHub remplace les espaces des noms par des points
+              if nom not in noms:
+                  erreurs.append(f"{plateforme} : « {nom} » n'est pas une pièce jointe de la version")
+                  continue
+              datee = prefixe + urllib.parse.quote(nom, safe="")
+              if mode == "reecrire":
+                  infos["url"] = datee
+              elif adresse != datee:
+                  erreurs.append(f"{plateforme} : lien non daté ou inattendu : {adresse} (attendu : {datee})")
+          if donnees.get("version") != version:
+              erreurs.append(f"version annoncée {donnees.get('version')!r}, attendue {version!r}")
+          for plateforme in ("windows-x86_64", "darwin-aarch64"):
+              if not (plateformes.get(plateforme) or {}).get("signature"):
+                  erreurs.append(f"{plateforme} absent du fichier des mises à jour, ou sans signature")
+          if mode == "reecrire":
+              texte = json.dumps(donnees, indent=2, ensure_ascii=False) + "\n"
+              open(chemin, "w", encoding="utf-8").write(texte)
+          if "/releases/latest/" in texte:
+              erreurs.append("un lien vers « releases/latest » subsiste")
+          for erreur in erreurs:
+              print(f"::error::latest.json : {erreur}")
+          sys.exit(1 if erreurs else 0)
+          PY
+          python3 maj.py verifier latest.json noms.json "$GITHUB_REPOSITORY" "$VERSION"
+
+          # Chaque lien répond réellement (200 après redirections) et donne le fichier entier.
+          # Téléchargement complet (GET) : une simple requête HEAD est refusée par le stockage
+          # de GitHub après redirection.
+          jq -r '.platforms[].url' latest.json | sort -u > liens.txt
+          while read -r LIEN; do
+            NOM=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1].rsplit("/", 1)[-1]))' "$LIEN")
+            ATTENDU=$(jq -s -r --arg n "$NOM" 'add | .[] | select(.name == $n) | .size' pieces.json)
+            RESULTAT=$(curl -sSL --retry 3 -o /dev/null -w '%{http_code} %{size_download}' "$LIEN" || true)
+            echo "$LIEN → $RESULTAT (taille attendue : $ATTENDU)"
+            if [ "$RESULTAT" != "200 $ATTENDU" ]; then
+              echo "::error::Lien de mise à jour inutilisable : $LIEN (réponse : $RESULTAT, taille attendue : $ATTENDU)."
+              exit 1
+            fi
+          done < liens.txt
+
+      - name: Diffusion
+        shell: bash
+        env:
+          ID: ${{ steps.version.outputs.id }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          TAG="v$VERSION"
+          ACTUELLE=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+          if [ -n "$ACTUELLE" ] && [ "$(printf '%s\n%s\n' "$ACTUELLE" "$TAG" | sort -V | tail -1)" != "$TAG" ]; then
+            echo "::warning::$TAG est plus ancienne que la version diffusée actuelle ($ACTUELLE) : les applications déjà en $ACTUELLE ne la recevront pas."
+          fi
+          # Notes : le bandeau « Pré-version à essayer » laisse place à la date de diffusion.
+          gh api "repos/$GITHUB_REPOSITORY/releases/$ID" --jq '.body' > notes.md
+          DATE=$(TZ=Europe/Paris date '+%d/%m/%Y')
+          awk -v d="$DATE" '
+            /<!-- debut-preversion -->/ { print "> **Version diffusée le " d ".**"; cache = 1; next }
+            /<!-- fin-preversion -->/ { cache = 0; next }
+            !cache' notes.md > notes-diffusion.md
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -F prerelease=false -f make_latest=true \
+            -f name="Flouto $TAG" -F body=@notes-diffusion.md --jq '.html_url' > page.txt
+          LATEST=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
+          if [ "$LATEST" != "$TAG" ]; then
+            echo "::error::GitHub annonce $LATEST comme dernière version, au lieu de $TAG."
+            exit 1
+          fi
+          {
+            echo "## Version $TAG diffusée"
+            echo
+            echo "Page : $(cat page.txt)"
+            echo
+            echo "Elle est désormais la « dernière version » : les applications installées la proposeront à leur prochain démarrage, et le site renvoie vers elle."
+            if [ -n "$ACTUELLE" ]; then echo; echo "Version diffusée auparavant : $ACTUELLE."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
