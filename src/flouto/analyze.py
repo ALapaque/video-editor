@@ -222,9 +222,14 @@ def _confirm_clip(project: pj.Project, clip: pj.Clip, device: str, detect: Detec
     project.analysis[clip.id].confirmed = confirm.VERSION
     refresh_review(project)
     pj.save(project)
+    notes = []
     if result["examined"]:
-        note = (f"{result['examined']} objets douteux revus de plus près, "
-                f"{result['unconfirmed']} écartés et donc non floutés")
+        notes.append(f"{result['examined']} objets douteux revus de plus près, "
+                     f"{result['unconfirmed']} écartés et donc non floutés")
+    if result.get("unreviewed"):
+        # Tout échec d'une étape de vérification laisse le flou en place : on le dit.
+        notes.append(f"{result['unreviewed']} objets n'ont pas pu être revus : ils restent floutés")
+    for note in notes:
         print(f"{clip.id} : {note}.")
         project.notes = [*getattr(project, "notes", []), note[0].upper() + note[1:] + "."]
     return True
