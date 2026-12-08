@@ -56,8 +56,15 @@ def stale_reading(clip: pj.Clip, state: pj.ClipAnalysis) -> bool:
     )
 
 
-def needed_intervals(project: pj.Project, clip: pj.Clip) -> list[intervals.Interval]:
-    """Intervalles de PTS du clip qui doivent être analysés et ne le sont pas encore."""
+def needed_intervals(project: pj.Project, clip: pj.Clip, edges: bool = False) -> list[intervals.Interval]:
+    """Intervalles de PTS du clip qui doivent être analysés et ne le sont pas encore.
+
+    `edges` : y ajouter les images placées hors des bornes annoncées par le fichier qu'un export
+    écrirait sans qu'elles aient été analysées (voir `edge_intervals`), un intervalle par bord.
+    Ne lève jamais d'erreur : un fichier absent ou illisible n'en ajoute aucune (l'export le
+    refuse de toute façon). Sans `edges`, ces images sont refusées à part par l'export (avec un
+    message qui les compte, voir `render.check_ready`).
+    """
     if not project.analysis_settings.kinds:
         return []  # ni visages ni plaques à chercher : rien à analyser
     video = clip.video
@@ -67,7 +74,39 @@ def needed_intervals(project: pj.Project, clip: pj.Clip) -> list[intervals.Inter
     state = project.analysis.get(clip.id)
     if state is None or state.signature != project.analysis_settings.signature() or stale_reading(clip, state):
         return wanted
-    return intervals.subtract(wanted, [tuple(i) for i in state.analyzed])
+    missing = intervals.subtract(wanted, [tuple(i) for i in state.analyzed])
+    if not edges:
+        return missing
+    return sorted(missing + edge_intervals(project, clip, missing))
+
+
+def edge_intervals(
+    project: pj.Project, clip: pj.Clip, missing: list[intervals.Interval]
+) -> list[intervals.Interval]:
+    """Images hors des bornes annoncées, pas encore analysées, regroupées en un intervalle par
+    bord (une seule passe de lecture par bord). Un bord déjà couvert par un intervalle de
+    `missing` est omis : la passe qui l'analysera lit de toute façon au-delà des bornes (voir
+    `analyze_range`). Ne lève jamais d'erreur."""
+    video = clip.video
+    head_due = not any(a <= video.start_pts for a, _ in missing)
+    tail_due = not any(b >= video.end_pts for _, b in missing)
+    if not (head_due or tail_due):
+        return []
+    try:
+        if not project.clip_path(clip).exists():
+            return []
+        found = unanalyzed_edge_frames(project, clip)
+    except (av.FFmpegError, OSError, ValueError):
+        return []  # fichier illisible : l'export le refusera de toute façon
+    frame = max(1, round(video.frame_pts))
+    head = [p for p in found if p < video.start_pts] if head_due else []
+    tail = [p for p in found if p >= video.end_pts] if tail_due else []
+    out = []
+    if head:
+        out.append((min(head), max(min(max(head) + frame, video.start_pts), max(head) + 1)))
+    if tail:
+        out.append((min(tail), max(tail) + frame))
+    return out
 
 
 
@@ -89,13 +128,30 @@ def unanalyzed_edge_frames(project: pj.Project, clip: pj.Clip) -> list[int]:
         return []
     state = project.analysis.get(clip.id)
     analyzed = [tuple(i) for i in state.analyzed] if state else []
-    with av.open(str(project.clip_path(clip))) as container:
-        outside = frames_outside(container, video.start_pts, video.end_pts)
+    outside = _frames_outside(project.clip_path(clip), video)
     return [
         p for p in outside
         if ((p < video.start_pts and head) or (p >= video.end_pts and tail))
         and not any(a <= p < b for a, b in analyzed)
     ]
+
+
+# Images hors des bornes annoncées, par fichier : (chemin, taille, date, bornes) -> PTS. Évite
+# de rouvrir la vidéo à chaque demande d'état de l'interface.
+_outside_cache: dict[tuple, tuple[int, ...]] = {}
+
+
+def _frames_outside(path, video: pj.VideoInfo) -> list[int]:
+    """`video.frames_outside` du fichier, gardé en mémoire tant que le fichier ne change pas."""
+    info = path.stat()
+    key = (str(path), info.st_size, info.st_mtime_ns, video.start_pts, video.end_pts)
+    if key not in _outside_cache:
+        with av.open(str(path)) as container:
+            found = frames_outside(container, video.start_pts, video.end_pts)
+        if len(_outside_cache) > 64:
+            _outside_cache.clear()
+        _outside_cache[key] = tuple(found)
+    return list(_outside_cache[key])
 
 
 _loaded: dict[tuple, Detector] = {}
@@ -335,14 +391,8 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             kept = [t for t in state.tracks if t.source != "auto"] if state else []
             state = pj.ClipAnalysis(signature=signature, tracks=kept)
             project.analysis[clip.id] = state
-        todo = needed_intervals(project, clip)
-        if not todo and state.analyzed and project.clip_path(clip).exists():
-            # Images hors des bornes annoncées que l'export écrirait : on les analyse aussi.
-            try:
-                edges = unanalyzed_edge_frames(project, clip)
-            except (av.FFmpegError, OSError):
-                edges = []  # fichier illisible : l'export le refusera de toute façon
-            todo = intervals.normalize([(p, p + 1) for p in edges])
+        # Avec les images hors des bornes annoncées que l'export écrirait : une passe par bord.
+        todo = needed_intervals(project, clip, edges=True)
         if dash.missing_span(project, clip):
             print(f"{clip.id} : prolongation du suivi du compteur sur les nouveaux passages.")
             dash.extend_tracking(project, clip)
@@ -504,10 +554,14 @@ def matching_preset(project: pj.Project) -> str:
 
 
 def frames_to_analyze(project: pj.Project) -> int:
+    """Nombre d'images qui restent à analyser (images hors des bornes annoncées comprises) : au
+    moins une dès qu'il reste quelque chose, jamais zéro."""
     total = 0
     for clip in project.clips:
         v = clip.video
-        total += round(intervals.total(needed_intervals(project, clip)) * v.tb * v.fps_fraction)
+        todo = needed_intervals(project, clip, edges=True)
+        if todo:
+            total += max(1, round(intervals.total(todo) * v.tb * v.fps_fraction))
     return total
 
 
@@ -519,8 +573,8 @@ def estimate(project: pj.Project, device: str = "auto", samples: int = 8) -> dic
     total = frames_to_analyze(project)
     if not total:
         return {"frames": 0, "seconds": 0.0, "fps": 0.0}
-    clip = next(c for c in project.clips if needed_intervals(project, c))
-    start, end = needed_intervals(project, clip)[0]
+    clip = next(c for c in project.clips if needed_intervals(project, c, edges=True))
+    start, end = needed_intervals(project, clip, edges=True)[0]
     detect, _ = make_detect_fn(project, clip, device)
     every = max(1, project.analysis_settings.detect_every)
     decode_s = detect_s = 0.0
