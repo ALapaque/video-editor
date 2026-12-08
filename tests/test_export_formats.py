@@ -8,8 +8,8 @@ from __future__ import annotations
 import av
 import pytest
 
-from clips import FORMATS, make_clip, read_code
-from conftest import FakeDetector, make_project
+from clips import FORMATS, Format, H, W, make_clip, object_box, read_code
+from conftest import FakeDetector, detail, make_project
 from flouto import project as pj
 from flouto.analyze import analyze_project
 from flouto.render import plan_export, render_project
@@ -71,6 +71,30 @@ def test_mono_sound_stays_mono(tmp_path):
     _, out = _export(tmp_path, clip, cuts=True)
     assert _audio(out) == ("aac", "mono", 1)
     assert not plan_export(make_project(tmp_path, clip), tmp_path / "x.mp4").notes
+
+
+# --- F7 : dimensions impaires --------------------------------------------------------------------
+
+VP9 = Format("vp9", ".webm", codec="libvpx-vp9", options={"crf": "20", "b": "0", "deadline": "realtime"})
+
+
+@pytest.mark.parametrize("cuts", [False, True])
+def test_odd_dimensions_are_exported_one_pixel_smaller(tmp_path, cuts):
+    clip = make_clip(tmp_path / "impair.webm", VP9, frames=N, size=(W - 1, H - 1), sound="libopus")
+    project = make_project(tmp_path, clip)
+    assert (project.clips[0].video.width, project.clips[0].video.height) == (W - 1, H - 1)
+    plan = plan_export(project, tmp_path / "x.mp4")
+    assert "odd_size" in [n["code"] for n in plan.notes]
+    assert (plan.video.width, plan.video.height) == (W - 2, H - 2)
+    _, out = _export(tmp_path, clip, cuts)
+    with av.open(str(out)) as c:
+        frames = [f.to_ndarray(format="rgb24") for f in c.decode(video=0)]
+    assert {f.shape[:2] for f in frames} == {(H - 2, W - 2)}
+    codes = [read_code(f) for f in frames]
+    assert -1 not in codes  # recadré, pas mis à l'échelle : le numéro reste lisible
+    for f, i in zip(frames, codes, strict=True):
+        x1, y1, x2, y2 = object_box(i)
+        assert detail(f[y1:y2, x1 : min(x2, W - 2)]) < 8, f"image {i} : objet net"
 
 
 def test_codes_survive(tmp_path):

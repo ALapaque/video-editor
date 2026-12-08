@@ -129,6 +129,8 @@ def fit_frame(frame: av.VideoFrame, width: int, height: int) -> av.VideoFrame:
     """Met une image planaire aux dimensions voulues, sans la déformer (bandes noires)."""
     if (frame.width, frame.height) == (width, height):
         return frame
+    if 0 <= frame.width - width <= 1 and 0 <= frame.height - height <= 1:
+        return crop_frame(frame, width, height)
     scale = min(width / frame.width, height / frame.height)
     fw = min(width, max(2, round(frame.width * scale / 2) * 2))
     fh = min(height, max(2, round(frame.height * scale / 2) * 2))
@@ -150,6 +152,21 @@ def fit_frame(frame: av.VideoFrame, width: int, height: int) -> av.VideoFrame:
         source = plane_array(scaled.planes[i], bps)
         px, py = ox * plane.width // width, oy * plane.height // height
         target[py : py + source.shape[0], px : px + source.shape[1]] = source
+    return canvas
+
+
+def crop_frame(frame: av.VideoFrame, width: int, height: int) -> av.VideoFrame:
+    """Image planaire recadrée en haut à gauche (dimensions impaires ramenées à des dimensions
+    paires : une colonne ou une ligne de pixels en moins, sans mise à l'échelle)."""
+    canvas = av.VideoFrame(width, height, frame.format.name)
+    for attr in ("colorspace", "color_range", "color_primaries", "color_trc"):
+        with contextlib.suppress(AttributeError, ValueError, TypeError):
+            setattr(canvas, attr, getattr(frame, attr))
+    bps = 2 if frame.format.components[0].bits > 8 else 1
+    for src_plane, dst_plane in zip(frame.planes, canvas.planes, strict=True):
+        target = plane_array(dst_plane, bps)
+        target[...] = plane_array(src_plane, bps)[: target.shape[0], : target.shape[1]]
+    canvas.pts = frame.pts
     return canvas
 
 
@@ -578,6 +595,21 @@ def plan_export(
             video, width=max(2, round(video.width * k / 2) * 2), height=max(2, round(video.height * k / 2) * 2),
             bit_rate=int(video.bit_rate * k * k),
         )
+    if video.width % 2 or video.height % 2:
+        # Les encodeurs refusent des dimensions impaires (4:2:0) : une colonne ou une ligne de
+        # pixels en moins, au bord droit ou en bas.
+        even = replace(video, width=max(2, video.width // 2 * 2), height=max(2, video.height // 2 * 2))
+        lost = " et ".join(
+            part for odd, part in ((video.width % 2, "une colonne"), (video.height % 2, "une ligne")) if odd
+        )
+        notes.append({
+            "code": "odd_size",
+            "message": (
+                f"Dimensions impaires ({video.width} × {video.height}) : la vidéo exportée perd {lost} "
+                f"de pixels au bord ({even.width} × {even.height})."
+            ),
+        })
+        video = even
     if codec == "source":
         codec = video.codec if video.codec in ("h264", "hevc") else "hevc"
     has_audio = any(c.audio for c in clips)
@@ -668,7 +700,7 @@ def render_project(
 
             if copy_audio:
                 print("Audio : aucune coupe, piste recopiée sans réencodage.")
-                _render_with_audio_copy(project, first_clip, out, encode, zone_index, choice, debug)
+                _render_with_audio_copy(project, first_clip, out, encode, zone_index, choice, debug, size)
             else:
                 audio = AudioTimeline(project, segments, out) if has_audio else None
                 if audio:
@@ -729,7 +761,7 @@ def render_project(
     print(f"Vidéo écrite : {output}")
 
 
-def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debug) -> None:
+def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debug, size=None) -> None:
     """Un seul clip entier : l'image est réencodée, les paquets audio sont recopiés tels quels."""
     index = zone_index(clip)
     with av.open(str(project.clip_path(clip))) as src:
@@ -748,5 +780,7 @@ def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debu
                 if frame.pts is None:
                     continue
                 pts = frame.pts
-                ready = process_frame(upright(frame), index, project.blur_settings, clip.video, choice.pix_fmt, debug)
+                ready = process_frame(
+                    upright(frame), index, project.blur_settings, clip.video, choice.pix_fmt, debug, size
+                )
                 encode(ready, pts)
