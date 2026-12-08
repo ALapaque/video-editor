@@ -12,10 +12,12 @@ Prudence (exigence « zéro fuite ») :
 - il suffit d'UNE vue où l'objet est retrouvé, même faiblement, pour le garder ;
 - un objet non retrouvé n'est pas supprimé : il n'est plus flouté, mais reste listé parmi les
   objets non floutés, d'où l'on peut le flouter quand même ;
-- tout échec d'une étape de vérification laisse le flou en place : un objet dont aucune vue n'a
-  pu être réellement examinée (image introuvable, erreur de lecture) ne reçoit aucun verdict ;
-  il reste flouté et « à vérifier », et la contre-vérification sera retentée à la prochaine
-  analyse. « Je n'ai pas pu regarder » ne vaut jamais « j'ai regardé et il n'y a rien ».
+- tout échec d'une étape de vérification laisse le flou en place : un objet dont les vues
+  prévues n'ont pas TOUTES pu être examinées (image introuvable, erreur de lecture) ne reçoit
+  aucun verdict qui puisse lui retirer son flou ; il reste flouté et « à vérifier », et la
+  contre-vérification sera retentée à la prochaine analyse. Une seule vue suffit en revanche
+  pour le garder s'il y est nettement retrouvé. « Je n'ai pas pu regarder » ne vaut jamais
+  « j'ai regardé et il n'y a rien ».
 
 Mesure sur la scène de rue d'essai (124 objets floutés, surtout de petits visages) : 5 fausses
 détections écartées (pare-brise, vitre, intérieur de voiture, nuque), aucun vrai visage perdu.
@@ -121,7 +123,7 @@ def confirm_tracks(
     """Réexamine les objets douteux du clip : gros plan, puis contexte si `context` (un
     `context.ContextDetector`) est donné. Renvoie {"examined", "unconfirmed"} : objets ayant
     reçu un verdict et objets écartés ; s'y ajoute "unreviewed" quand des objets n'ont pu être
-    revus (aucune de leurs vues n'a pu être lue : ils restent floutés, sans verdict)."""
+    revus (leurs vues n'ont pas toutes pu être lues : ils restent floutés, sans verdict)."""
     from .postprocess import is_blurred
 
     video = clip.video
@@ -132,9 +134,11 @@ def confirm_tracks(
     zoom = {t.id for t in tracks if _needs_zoom(t) and t.kind in detectors}
     around = {t.id for t in tracks if context is not None and _needs_context(t, blur)}
     wanted: dict[int, list[tuple[pj.Track, list[float]]]] = {}
+    planned: dict[int, int] = {}  # nombre d'instants à revoir pour chaque objet
     for t in tracks:
         for o in sorted(t.obs, key=lambda o: -o[5])[:SAMPLES]:
             wanted.setdefault(int(o[0]), []).append((t, o))
+        planned[t.id] = len({int(o[0]) for o in sorted(t.obs, key=lambda o: -o[5])[:SAMPLES]})
     moments = sorted(wanted)
     progress = progress or Progress(f"Contre-vérification {clip.id}", len(moments), 0, unit="images")
     best: dict[int, float] = {t.id: 0.0 for t in tracks}
@@ -147,10 +151,11 @@ def confirm_tracks(
             runs[-1].append(m)
         else:
             runs.append([m])
-    # Objets dont au moins une vue a réellement été examinée (gros plan, contexte) : seuls ceux-là
-    # reçoivent un verdict.
-    zoomed: set[int] = set()
-    surveyed: set[int] = set()
+    # Nombre d'instants réellement examinés pour chaque objet (gros plan, contexte). Un verdict
+    # qui peut retirer le flou exige tous les instants prévus : avec une partie seulement des
+    # vues, « pas retrouvé » ne prouve rien.
+    zoomed: dict[int, int] = {}
+    surveyed: dict[int, int] = {}
     try:
         with av.open(str(project.clip_path(clip))) as container:
             for run in runs:
@@ -168,10 +173,16 @@ def confirm_tracks(
     reviewed = 0
     for t in tracks:
         seen = False
-        if t.id in zoom and t.id in zoomed:
+        # Verdict complet (tous les instants vus), ou objet si nettement retrouvé que le verdict
+        # ne peut que le garder : sinon aucun verdict, le flou reste et l'examen sera retenté.
+        if t.id in zoom and zoomed.get(t.id) and (
+            zoomed[t.id] >= planned[t.id] or best[t.id] >= blur.confirm_strong
+        ):
             t.confirm = round(best[t.id], 3)
             seen = True
-        if t.id in around and t.id in surveyed:
+        if t.id in around and surveyed.get(t.id) and (
+            surveyed[t.id] >= planned[t.id] or near[t.id] >= blur.context_min
+        ):
             t.context = round(near[t.id], 3)
             seen = True
         reviewed += seen
@@ -183,7 +194,8 @@ def confirm_tracks(
 
 def _review_run(container, run, half, wanted, zoom, around, detectors, context, best, near,
                 zoomed, surveyed, progress) -> None:
-    """Relit un groupe d'instants proches et note, pour chaque objet, le meilleur score retrouvé."""
+    """Relit un groupe d'instants proches et note, pour chaque objet, le meilleur score retrouvé
+    et le nombre d'instants réellement examinés (`zoomed`, `surveyed`)."""
     from . import context as ctx
 
     index = 0
@@ -202,13 +214,17 @@ def _review_run(container, run, half, wanted, zoom, around, detectors, context, 
                 for target in ZOOMS:
                     view, box = zoom_view(rgb, o[1:5], detectors[t.kind].spec.input_size, target)
                     by_kind.setdefault(t.kind, []).append((t, view, box))
-            if t.id in around and near[t.id] < ctx.ENOUGH:
-                near[t.id] = max(near[t.id], ctx.score(context, rgb, t.kind, o[1:5]))
-                surveyed.add(t.id)
+            if t.id in around:
+                if near[t.id] < ctx.ENOUGH:  # déjà assez sûr : inutile de regarder encore
+                    near[t.id] = max(near[t.id], ctx.score(context, rgb, t.kind, o[1:5]))
+                surveyed[t.id] = surveyed.get(t.id, 0) + 1
+        examined: set[int] = set()
         for kind, items in by_kind.items():
             results = detectors[kind].examine([view for _, view, _ in items])
             for (t, _, box), detections in zip(items, results, strict=True):
                 best[t.id] = max(best[t.id], _found(detections, box))
-                zoomed.add(t.id)
+                examined.add(t.id)
+        for track_id in examined:  # un instant compte une fois, quel que soit le nombre de gros plans
+            zoomed[track_id] = zoomed.get(track_id, 0) + 1
         index += 1
         progress.step()

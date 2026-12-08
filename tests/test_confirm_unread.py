@@ -71,6 +71,58 @@ def test_decoding_error_during_review_leaves_the_blur(tmp_path, monkeypatch):
     assert result["unreviewed"] == 1
 
 
+class Blind(Examiner):
+    """Faux détecteur de gros plan qui ne retrouve jamais rien."""
+
+    def examine(self, views):
+        self.views += len(views)
+        return [np.zeros((0, 5), dtype=np.float32) for _ in views]
+
+
+def _first_frame_only(monkeypatch):
+    """La relecture ne rend que la première image demandée, puis échoue (fichier abîmé)."""
+    real = confirm.iter_frames
+
+    def partial(container, start, end):
+        yield next(real(container, start, end))
+        raise av.error.InvalidDataError(1094995529, "Invalid data found when processing input")
+
+    monkeypatch.setattr(confirm, "iter_frames", partial)
+
+
+def test_partial_review_never_removes_the_blur(tmp_path, monkeypatch):
+    """Une seule des trois vues prévues a pu être relue, et l'objet n'y est pas retrouvé : ce
+    n'est pas « j'ai regardé et il n'y a rien ». Aucun verdict, le flou reste, on réessaiera."""
+    project, track = doubtful_project(tmp_path)
+    _first_frame_only(monkeypatch)
+    examiner = Blind()
+    result = confirm.confirm_tracks(project, project.clips[0], {"plate": examiner})
+    assert examiner.views == 2  # un instant, deux gros plans
+    assert track.confirm is None and is_blurred(track, project.blur_settings)
+    assert result == {"examined": 0, "unconfirmed": 0, "unreviewed": 1}
+    assert confirm.pending(project, project.clips[0]) == [track]  # sera retenté
+
+
+def test_partial_review_can_keep_an_object_clearly_found(tmp_path, monkeypatch):
+    """Une seule vue, mais l'objet y est nettement retrouvé : ce verdict ne peut que le garder."""
+    project, track = doubtful_project(tmp_path)
+    _first_frame_only(monkeypatch)
+    result = confirm.confirm_tracks(project, project.clips[0], {"plate": Examiner()})
+    assert track.confirm >= project.blur_settings.confirm_strong
+    assert is_blurred(track, project.blur_settings)
+    assert result == {"examined": 1, "unconfirmed": 0}
+
+
+def test_complete_review_can_still_discard_a_false_detection(tmp_path):
+    """Les trois vues relues, objet jamais retrouvé : la contre-vérification joue son rôle."""
+    project, track = doubtful_project(tmp_path)
+    examiner = Blind()
+    result = confirm.confirm_tracks(project, project.clips[0], {"plate": examiner})
+    assert examiner.views == 3 * 2
+    assert track.confirm == 0.0 and not is_blurred(track, project.blur_settings)
+    assert result == {"examined": 1, "unconfirmed": 1}
+
+
 def test_unreadable_file_leaves_the_blur(tmp_path):
     project, track = doubtful_project(tmp_path)
     project.clip_path(project.clips[0]).write_bytes(b"plus une video")
