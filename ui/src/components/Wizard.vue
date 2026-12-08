@@ -18,7 +18,7 @@ import {
 import { playback } from "../playback";
 import {
   addMark, almostItems, currentEntry, currentIndex, droppedInPassage, entries, explain, extra, forceZone, leave, loop, markEntries, next, objectHere,
-  plausibleItems, previous, relocate, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
+  plausibleItems, previous, redoCount, relocate, sweepRedo, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
 } from "../review";
 import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
@@ -35,6 +35,7 @@ import RecentList from "./RecentList.vue";
 import StorageDialog from "./StorageDialog.vue";
 import TrimBar from "./TrimBar.vue";
 import WizProgress from "./WizProgress.vue";
+import ExportRecap from "./ExportRecap.vue";
 import WizDoubts from "./WizDoubts.vue";
 import WizSheet from "./WizSheet.vue";
 import WizSpan from "./WizSpan.vue";
@@ -1981,6 +1982,7 @@ onBeforeUnmount(() => {
             </template>
             <template v-else>
               <h1>Tout ce dont le logiciel est sûr est flouté</h1>
+              <p v-if="sweepRedo" class="wiz-note shown warn" data-redo><Icon name="alert" /><span>{{ redoCount ? `${redoCount} flous ont été retirés` : "Des flous ont été retirés" }} depuis que vous avez regardé la vidéo&nbsp;: regardez-la à nouveau.</span></p>
               <p v-if="almostItems.length" class="wiz-lead" data-unsure>{{ almostItems.length > 1 ? `${almostItems.length} détections moins sûres ne le sont pas.` : "1 détection moins sûre ne l'est pas." }} Regardez la vidéo une fois pour être sûr.</p>
               <p v-else class="wiz-lead">Regardez la vidéo une fois pour être sûr.</p>
               <ul class="wiz-rules">
@@ -2159,6 +2161,8 @@ onBeforeUnmount(() => {
               <li><Icon name="lock" :size="18" /><span>Flouté : <strong>{{ blurred }}</strong></span></li>
               <li v-if="remaining.swept && !leftCount" data-watched><Icon name="check" :size="18" /><span>Vous avez regardé <strong>toute la vidéo</strong></span></li>
             </ul>
+            <!-- ce qui ne sera pas flouté : flous retirés, détections non floutées, zones écartées -->
+            <ExportRecap simple />
             <!-- tout à la main : la contrepartie, redite sobrement avant d'enregistrer -->
             <p v-if="allByHand && !needsAnalysis && !p.problem" class="wiz-note shown wiz-byhand" :class="{ warn: blurred === 'rien' }" data-by-hand>
               <Icon :name="blurred === 'rien' ? 'alert' : 'info'" /><span>{{ blurred === "rien" ? "Vous n'avez posé aucun flou : la vidéo sera enregistrée sans aucun flou." : "Rien d'autre n'est flouté : ce que vous n'avez pas entouré reste visible." }}</span>
@@ -2171,7 +2175,7 @@ onBeforeUnmount(() => {
                 <button class="small" data-see-left @click="seeLeft">{{ leftCount > 1 ? "Les regarder" : "Le regarder" }}</button>
               </p>
               <p v-if="!remaining.swept" data-unwatched>
-                <Icon name="alert" /><span><strong>Vous n'avez pas regardé la vidéo en entier.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
+                <Icon name="alert" /><span v-if="sweepRedo" data-redo><strong>Des flous ont été retirés depuis que vous avez regardé la vidéo.</strong> Regardez-la à nouveau pour vérifier ce qui reste visible.</span><span v-else><strong>Vous n'avez pas regardé la vidéo en entier.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
                 <button class="small" @click="watchAll">La regarder</button>
               </p>
               <label class="check"><input v-model="confirmed" type="checkbox" data-confirm /> Je crée la vidéo quand même</label>

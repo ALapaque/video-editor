@@ -94,6 +94,19 @@ export const remaining = computed(() => ({
 }));
 export const allClear = computed(() => remaining.value.swept && !remaining.value.risks && !remaining.value.marks);
 
+// --- Relecture à refaire (fiche I2) -------------------------------------------------------------
+// Une relecture faite ne vaut que pour les flous qu'elle a vus. Si des flous sont retirés en nombre
+// APRÈS elle (retrait groupé, réglage plus strict, catégorie décochée…), le moteur la remet « à
+// refaire » : `sweep` devient {position: 0, done: false, redo: N} (voir `sweep_watch`, server.py).
+
+/** La relecture est à refaire : des flous ont été retirés en nombre après elle. */
+export const sweepRedo = computed(() => {
+  const s = project.value?.sweep;
+  return !!s && !s.done && (s.redo ?? 0) > 0;
+});
+/** Combien de flous ont été retirés après la relecture (0 si elle n'est pas à refaire). */
+export const redoCount = computed(() => (sweepRedo.value ? (project.value?.sweep.redo ?? 0) : 0));
+
 function count(n: number, one: string, many: string): string {
   return `${n} ${n > 1 ? many : one}`;
 }
@@ -101,7 +114,7 @@ function count(n: number, one: string, many: string): string {
 export function remainingList(): string[] {
   const r = remaining.value;
   const out: string[] = [];
-  if (!r.swept) out.push("relecture non faite");
+  if (!r.swept) out.push(sweepRedo.value ? "relecture à refaire" : "relecture non faite");
   if (r.risks) out.push(count(r.risks, "alerte à regarder", "alertes à regarder"));
   if (r.marks) out.push(count(r.marks, "signalement à traiter", "signalements à traiter"));
   return out;

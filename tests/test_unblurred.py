@@ -61,3 +61,52 @@ def test_unblurred_is_cached_until_tracks_or_settings_change(tmp_path):
     engine.set_settings({"blur": {"face_min_score": 0.9}})
     strict = engine.state()["project"]["unblurred"][clip.id]
     assert 1 in strict["dropped"]
+
+
+def _many(tmp_path, n=6):
+    """Le projet d'essai, plus `n` visages nets (0,85) floutés."""
+    project, clip = _project(tmp_path)
+    state = project.analysis[clip.id]
+    base = state.tracks[0]
+    for k in range(n):
+        obs = [[o[0], 300 + 10 * k, 200, 330 + 10 * k, 230, 0.85] for o in base.obs]
+        state.tracks.append(pj.Track(id=10 + k, kind="face", obs=obs))
+    return project, clip
+
+
+def test_sweep_is_to_redo_after_many_blurs_are_removed(tmp_path):
+    project, clip = _many(tmp_path)
+    engine = Engine(project)
+    engine.set_sweep({"position": 2.0, "done": True})
+    assert engine.state()["project"]["sweep"]["done"] is True
+    # deux flous retirés : pas « en nombre », la relecture reste faite
+    engine.patch_track({"clip": clip.id, "ids": [10, 11], "disabled": True})
+    assert engine.state()["project"]["sweep"]["done"] is True
+    # un troisième : trois flous retirés depuis la relecture, elle est à refaire (et c'est enregistré)
+    engine.patch_track({"clip": clip.id, "id": 12, "disabled": True})
+    sweep = engine.state()["project"]["sweep"]
+    assert sweep["done"] is False and sweep["redo"] == 3
+    assert pj.load(project.path).sweep["done"] is False
+    # une relecture complète la remet « faite »
+    engine.set_sweep({"position": 2.0, "done": True})
+    sweep = engine.state()["project"]["sweep"]
+    assert sweep["done"] is True and "redo" not in sweep
+
+
+def test_sweep_is_to_redo_after_stricter_settings(tmp_path):
+    project, _clip = _many(tmp_path)
+    engine = Engine(project)
+    engine.set_sweep({"position": 2.0, "done": True})
+    engine.state()
+    engine.set_settings({"blur": {"face_min_score": 0.9}})  # les visages à 0,85 ne sont plus floutés
+    sweep = engine.state()["project"]["sweep"]
+    assert sweep["done"] is False and sweep["redo"] == 7
+
+
+def test_old_project_sweep_still_reads(tmp_path):
+    project, _clip = _many(tmp_path)
+    project.sweep = {"position": 1.5, "done": True}
+    pj.save(project)
+    again = pj.load(project.path)
+    assert again.sweep == {"position": 1.5, "done": True}
+    assert Engine(again).state()["project"]["sweep"]["done"] is True

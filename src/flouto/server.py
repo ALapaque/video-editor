@@ -263,6 +263,36 @@ def unblurred_summary(engine: Engine, project: pj.Project) -> dict:
     return out
 
 
+# Relecture à refaire (fiche I2) : une relecture faite ne vaut que pour les flous qu'elle a vus. Si
+# des flous sont retirés en nombre APRÈS elle (retrait groupé, réglage plus strict, catégorie
+# décochée…), elle repasse « à refaire » : `project.sweep` devient {"position": 0, "done": False,
+# "redo": N}, N étant le nombre de flous retirés depuis. "redo" disparaît quand la relecture est de
+# nouveau faite ; il n'est pas relu d'un fichier (la relecture reste alors simplement « non faite »).
+# Les anciens projets restent lisibles tels quels.
+
+SWEEP_REDO_FROM = 3  # flous retirés après la relecture à partir desquels elle est à refaire
+
+
+def sweep_watch(engine: Engine, project: pj.Project) -> None:
+    """Remet la relecture « à refaire » si des flous ont été retirés en nombre depuis qu'elle est
+    faite. Appelé à chaque état ; la référence (le plus grand nombre de flous appliqués vu depuis
+    que la relecture est faite) est gardée par le moteur, pas dans le projet."""
+    sweep = project.sweep
+    if not sweep.get("done"):
+        engine._sweep_applied = None  # « redo » reste, tant que la relecture n'est pas refaite
+        return
+    sweep.pop("redo", None)
+    settings = project.blur_settings
+    count = sum(1 for state in project.analysis.values() for t in state.tracks if is_blurred(t, settings))
+    seen = getattr(engine, "_sweep_applied", None)
+    if seen is None or seen[0] is not project or count > seen[1]:
+        engine._sweep_applied = (project, count)
+    elif seen[1] - count >= SWEEP_REDO_FROM:
+        project.sweep = {"position": 0.0, "done": False, "redo": seen[1] - count}
+        engine._sweep_applied = None
+        pj.save(project)
+
+
 class Job:
     """Traitement long en arrière-plan (proxy, analyse, suivi, rendu). Un seul à la fois."""
 
@@ -505,6 +535,7 @@ class Engine:
                     "profile": library.profile_summary(), "features": {"contour": True},
                     "models": {"face": available("face"), "plate": available("plate")},
                 }
+            sweep_watch(self, project)  # relecture à refaire si des flous ont été retirés après elle
             clips = []
             tracks = {}
             for clip in project.clips:

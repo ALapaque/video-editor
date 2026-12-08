@@ -106,7 +106,9 @@ export interface Project {
    *  quand les réglages de détection ont été modifiés à la main. */
   preset: Preset;
   /** Relecture complète : position atteinte (secondes du montage) et relecture terminée ou non. */
-  sweep: { position: number; done: boolean };
+  /** `redo` : nombre de flous retirés après la relecture, qui l'ont remise « à refaire » (absent sinon) ;
+   *  `applied` : flous appliqués quand elle a été faite (usage interne du moteur). */
+  sweep: { position: number; done: boolean; redo?: number; applied?: number };
   /** « Analyser » ne fera que revoir de plus près les flous douteux (court) : rien n'est à analyser. */
   recheck_only: boolean;
   /** Zones à ne jamais flouter, par clip : rectangles [x1, y1, x2, y2] en pixels de l'image source. */

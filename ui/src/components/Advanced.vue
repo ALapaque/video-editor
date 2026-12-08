@@ -18,7 +18,7 @@ import { batch, batchItemText, batchJob, batchRunning, openBatch } from "../batc
 import { followBlur, formatDuration, manualOnly, MANUAL_WARNING, measureEstimate, redo, undo } from "../extras";
 import { panels } from "../blurs";
 import { openProject } from "../recovery";
-import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepResume, validate } from "../review";
+import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepRedo, sweepResume, validate } from "../review";
 import {
   addMute, busy, current, deleteSegment, duration, formatTime, job, moveSegment, needsAnalysis, notify, player, project, refresh, saveManual, segments, send,
   setMode, splitAtPlayhead, start, state, time,
@@ -155,7 +155,8 @@ const guide = computed(() => {
 function todoText(plural: (n: number, one: string, many: string) => string): string {
   const r = remaining.value;
   const parts: string[] = [];
-  if (!r.swept) parts.push(sweepResume.value !== null ? "Finissez de regarder la vidéo avant d'exporter." : "Regardez la vidéo une fois avant d'exporter.");
+  if (!r.swept && sweepRedo.value) parts.push("Des flous ont été retirés après votre relecture : regardez la vidéo à nouveau.");
+  else if (!r.swept) parts.push(sweepResume.value !== null ? "Finissez de regarder la vidéo avant d'exporter." : "Regardez la vidéo une fois avant d'exporter.");
   if (r.marks) parts.push(`${plural(r.marks, "signalement", "signalements")} à traiter.`);
   if (r.risks) parts.push(`${plural(r.risks, "alerte", "alertes")} à regarder.`);
   return parts.length ? parts.join(" ") : "Relecture faite : vous pouvez exporter.";

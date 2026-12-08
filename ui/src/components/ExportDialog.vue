@@ -14,7 +14,8 @@ const kept = reactive({
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { RenderOptions } from "../api";
 import { exportPresets, manualOnly, render, renderExtract, type OutputExists } from "../extras";
-import { allClear, remaining } from "../review";
+import { allClear, openSheet, remaining, sweepRedo } from "../review";
+import ExportRecap from "./ExportRecap.vue";
 import { duration, formatTime, project, time } from "../store";
 import Icon from "./Icon.vue";
 
@@ -88,12 +89,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       <div v-if="!allClear" class="unchecked">
         <p><Icon name="alert" /><span><strong>Avant d'exporter, il reste :</strong></span></p>
         <ul class="unchecked-list">
-          <li v-if="!remaining.swept" data-left="sweep"><strong>La relecture n'est pas faite.</strong> Regarder la vidéo une fois est le seul moyen de voir ce que le logiciel n'a jamais détecté.</li>
+          <li v-if="!remaining.swept && sweepRedo" data-left="sweep" data-redo><strong>La relecture est à refaire&nbsp;: des flous ont été retirés après elle.</strong> Regardez la vidéo à nouveau pour vérifier ce qui reste visible.</li>
+          <li v-else-if="!remaining.swept" data-left="sweep"><strong>La relecture n'est pas faite.</strong> Regarder la vidéo une fois est le seul moyen de voir ce que le logiciel n'a jamais détecté.</li>
           <li v-if="remaining.marks" data-left="marks"><strong>{{ remaining.marks > 1 ? `${remaining.marks} signalements ne sont pas traités` : "1 signalement n'est pas traité" }}.</strong> Vous y avez vu quelque chose de lisible.</li>
           <li v-if="remaining.risks" data-left="alerts"><strong>{{ remaining.risks > 1 ? `${remaining.risks} alertes ne sont pas regardées` : "1 alerte n'est pas regardée" }}.</strong> À ces endroits, quelque chose peut rester visible.</li>
         </ul>
         <label class="check"><input v-model="confirmed" type="checkbox" /> J'exporte quand même</label>
       </div>
+      <!-- ce qui ne sera pas flouté : flous retirés, détections non floutées, zones écartées -->
+      <ExportRecap @almost="emit('close'); openSheet(undefined, 'almost')" />
       <!-- tout à la main : la contrepartie, rappelée sobrement -->
       <p v-if="manualOnly" class="note" data-manual-note><Icon name="info" /><span>Aucun flou automatique dans ce projet : seul ce que vous avez entouré est flouté. Ce que vous n'avez pas entouré reste visible.</span></p>
       <label>Fichier de sortie (dans le dossier du projet, ou chemin complet)

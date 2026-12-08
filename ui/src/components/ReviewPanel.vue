@@ -9,7 +9,7 @@ import { byDoubt, displayName, splitReasons } from "../blurs";
 import {
   addMark, allClear, almostItems, annoyingItems, currentEntry, currentIndex, dismiss, doubtDone, doubtEntries, doubtLeft, droppedInPassage, entries, explain, extra, finish, forceZone, leave,
   markEntries, missing, next, plausibleItems, objectHere, openSheet, previous, relocate, remaining, removeZone, replay, restoreZone, resume, resumeSweep, review, sheetItems, showObject, soloTrack, speeds,
-  startQueue, startSweep, sweepResume, unvalidate, validate,
+  redoCount, startQueue, startSweep, sweepRedo, sweepResume, unvalidate, validate,
 } from "../review";
 import { busy, droppedHere, duration, formatTime, kindLabel, needsAnalysis, objectNames, player, project, state, time, trackById } from "../store";
 import BlurRow from "./BlurRow.vue";
@@ -125,7 +125,8 @@ function addBlur(): void {
         </div>
         <!-- la relecture : la seule étape qui protège vraiment -->
         <div class="card entry-main" :class="{ todo: !sweepDone && (!manualOnly || handCount > 0) }">
-          <span class="choice-title">Relecture <span v-if="sweepDone" class="tag ok"><Icon name="check" :size="12" />faite</span></span>
+          <span class="choice-title">Relecture <span v-if="sweepDone" class="tag ok"><Icon name="check" :size="12" />faite</span><span v-else-if="sweepRedo" class="tag warn" data-redo>à refaire</span></span>
+          <p v-if="sweepRedo" class="entry-text redo" data-redo-text>{{ redoCount ? `${redoCount} flous ont été retirés` : "Des flous ont été retirés" }} après votre relecture&nbsp;: regardez la vidéo à nouveau.</p>
           <p class="entry-text">{{ manualOnly ? "Regardez la vidéo une fois, en accéléré, flou affiché, pour être sûr de n'avoir rien oublié." : "Regardez la vidéo une fois, en accéléré, flou affiché. C'est le seul moyen de voir ce que le logiciel n'a jamais détecté." }}</p>
           <ul class="rules">
             <li v-if="!manualOnly"><Icon name="close" :size="14" /><span><strong>Cliquez un flou en trop</strong> pour le retirer. La lecture continue.</span></li>
