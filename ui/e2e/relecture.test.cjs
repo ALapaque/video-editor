@@ -74,6 +74,34 @@ for (const mode of MODES) {
       }
     }));
 
+  test(`I12 (${mode}) : la vidéo de contrôle (non floutée) n'est jamais gardée cochée et le bouton le dit`, () =>
+    session(mode, async ({ page }) => {
+      if (mode === "simple") {
+        // l'assistant n'offre pas la vidéo de contrôle : la demande envoyée ne la réclame jamais
+        const { create, confirm } = await openExportUnchecked(page, mode);
+        await confirm.check();
+        const [request] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/api/render")), create.click()]);
+        assert.equal(request.postDataJSON().debug, false);
+        return;
+      }
+      let { create } = await openExportUnchecked(page, mode);
+      const dialog = page.locator(".export-dialog");
+      const debugBox = () => dialog.getByLabel(/Vidéo de contrôle/);
+      const details = async () => {
+        if (!(await debugBox().count())) await dialog.getByRole("button", { name: "Réglages détaillés" }).click();
+      };
+      await details();
+      assert.equal(await create.innerText(), "Exporter");
+      await debugBox().check();
+      assert.equal((await create.innerText()).trim(), "Créer la vidéo de contrôle (non floutée)");
+      await dialog.getByRole("button", { name: "Annuler", exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
+      ({ create } = await openExportUnchecked(page, mode));
+      await details();
+      assert.equal(await debugBox().isChecked(), false, "la case est décochée à la réouverture");
+      assert.equal((await create.innerText()).trim(), "Exporter");
+    }));
+
   test(`I4 (${mode}) : un clic sur un groupe de flous puis « Annuler la dernière action » rend l'état de départ`, () =>
     session(mode, async ({ engine, page }) => {
       const patches = [];

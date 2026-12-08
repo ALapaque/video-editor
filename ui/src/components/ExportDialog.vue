@@ -23,6 +23,8 @@ if (kept.path !== p.path) {
   const base = p.name.replace(/\.(flouto|motoblur)\.json$/, "").replace(/\.json$/, "");
   Object.assign(kept, { path: p.path, output: `${base}_floute.mp4`, preset: "source", custom: false, quality: 80, codec: "source", encoder: "auto", debug: false, details: false });
 }
+// La vidéo de contrôle n'est pas floutée : elle n'est jamais gardée cochée d'une ouverture à l'autre.
+kept.debug = false;
 const form = kept;
 const presetText = computed(() => exportPresets.find((e) => e.id === form.preset)?.text ?? "");
 
@@ -111,7 +113,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       </div>
       <div class="row end">
         <button @click="emit('close')">Annuler</button>
-        <button class="primary" :disabled="!!p.problem || (!allClear && !confirmed)" @click="run"><Icon name="export" />Exporter</button>
+        <button class="primary" :disabled="!!p.problem || (!allClear && !confirmed)" data-export @click="run"><Icon name="export" />{{ form.debug ? "Créer la vidéo de contrôle (non floutée)" : "Exporter" }}</button>
       </div>
     </div>
   </div>
