@@ -25,7 +25,7 @@ from .models import batchable, ensure_model, get_spec
 from .postprocess import build_review
 from .progress import Progress
 from .timeline import kept_intervals, pts_to_sec, resolve_segments
-from .tracking import Tracker
+from .tracking import LiveTrack, Tracker
 from .video import frames_outside, iter_frames
 
 # Marge analysée autour de chaque passage gardé : les flous sont prolongés avant et
@@ -462,16 +462,18 @@ def _flag_unreadable(project: pj.Project, clip: pj.Clip, spans: list[intervals.I
 # entre deux passages (passage rallongé après coup, annulation puis reprise, point de reprise)
 # devient deux pistes courtes, chacune pouvant tomber sous la règle des « 3 images sûres ».
 #
-# Les suiveurs d'un nouveau passage sont donc amorcés en leur faisant revoir les détections déjà
-# enregistrées juste avant sa limite (`REPLAY_S` au-delà du trou toléré), et, en fin de passage,
-# celles qui suivent juste après sa limite de fin. Ils se retrouvent dans l'état où les aurait
-# laissés une analyse d'une traite. Chaque piste qui sort des suiveurs est ensuite répartie : ses
+# Les suiveurs d'un nouveau passage sont donc amorcés avec les pistes enregistrées qui finissent
+# juste avant sa limite (une piste vivante par piste, liée à elle, voir `_Seam._seed`), et, en fin
+# de passage, revoient les détections qui suivent juste après sa limite de fin (`REPLAY_S`
+# au-delà du trou toléré). Ils se retrouvent dans l'état où les aurait laissés une analyse d'une
+# traite. Chaque piste qui sort des suiveurs est ensuite répartie : ses
 # détections nouvelles rejoignent la piste déjà enregistrée qu'elles prolongent (modifiée sur
 # place : ses détections d'avant ne bougent pas), et deux pistes enregistrées reliées par ce
 # passage n'en font plus qu'une. Jamais une piste corrigée à la main n'est fondue dans une autre,
 # et une piste ignorée à la main n'est ni rejouée ni prolongée.
 
 REPLAY_S = 0.5
+SEED_OBS = 30  # détections d'une piste enregistrée reprises pour amorcer un suiveur
 
 
 def _replayable(t: pj.Track) -> bool:
@@ -506,7 +508,38 @@ class _Seam:
         self.alias: dict[int, pj.Track] = {}
         self.keep: list[list[float]] = []
         if before:
-            self._replay(new_lo - self.window, new_lo)
+            self._seed(new_lo)
+
+    def _seed(self, limit: int) -> None:
+        """Amorce chaque suiveur avec une piste vivante par piste enregistrée dont la dernière
+        détection est à moins du trou toléré avant `limit` : ses dernières détections (quel que soit
+        leur score) lui rendent sa position et sa vitesse lissée, et elle reste liée à la piste
+        enregistrée. Une piste qui ne vit plus que de détections faibles continue donc comme d'une
+        traite (un suiveur neuf ne crée de piste que sur une détection sûre)."""
+        with pj.LOCK:
+            state = self.project.analysis.get(self.clip.id)
+            found = []
+            for t in state.tracks if state else []:
+                if not _replayable(t) or t.kind not in self.trackers:
+                    continue
+                pts = [o[0] for o in t.obs]
+                if max(pts) >= limit or limit - max(pts) > self.max_gap:
+                    continue
+                found.append((t, [list(o) for o in sorted(t.obs, key=lambda o: o[0])[-SEED_OBS:]]))
+        for t, obs in sorted(found, key=lambda x: (x[1][0][0], x[0].id)):
+            tracker = self.trackers[t.kind]
+            live = LiveTrack(tracker.next_id, t.kind)
+            tracker.next_id += 1
+            for o in obs:
+                live.add(int(o[0]), np.array(o[1:6], dtype=np.float32))
+            for o in live.obs:
+                self.home[id(o)] = t  # lien direct : ces détections sont celles de `t`
+                self.keep.append(o)
+            tracker.active.append(live)
+            # Pas d'analyse (écart entre deux images analysées), pour le rechaînage des morceaux.
+            steps = [b[0] - a[0] for a, b in zip(obs, obs[1:], strict=False) if b[0] > a[0]]
+            if steps:
+                tracker.step = min(steps) if not tracker.step else min(tracker.step, *steps)
 
     def _replay(self, lo: int, hi: int) -> None:
         """Fait revoir aux suiveurs les détections enregistrées dans [lo, hi), dans l'ordre."""

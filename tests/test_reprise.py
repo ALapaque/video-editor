@@ -349,3 +349,61 @@ def test_checkpoint_at_every_frame_gives_exactly_the_same_tracks(tmp_path, clip1
     assert len(saved) >= 150  # un point de reprise par image
     assert _tracks(cut) == _tracks(plain)
     assert _blurred(cut) == _blurred(plain)
+
+
+def _two_goes(folder, video, cut_frame: int, boxes):
+    """Analyse d'abord le passage gardé jusqu'à `cut_frame` - 30 (marge d'une seconde : limite à
+    l'image `cut_frame`), puis le clip entier."""
+    project = make_project(folder, video)
+    clip = project.clips[0]
+    project.timeline = [pj.Segment(clip.id, 0.0, round(cut_frame / 30 - 1.0, 6))]
+    analyze_project(project, detect_fn=Script(boxes))
+    assert project.analysis["c1"].analyzed[0][1] == cut_frame * 512
+    project.timeline = [pj.Segment(clip.id, 0.0, round(clip.video.duration_s, 6))]
+    analyze_project(project, detect_fn=Script(boxes))
+    return project
+
+
+@pytest.mark.parametrize("cut_frame", [32, 45, 60, 75, 90, 105, 120, 135])
+def test_cut_in_a_weak_tail_blurs_at_least_as_much_as_one_go(tmp_path, clip150, cut_frame):
+    """Propriété : une coupe placée dans la queue faible (score 0,10, 4 s) d'une piste nette ne
+    fait perdre aucune image floutée : la piste enregistrée amorce directement le suiveur."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    whole = make_project(tmp_path / "a", clip150)
+    analyze_project(whole, detect_fn=Script(_weak_tail))
+    assert _blurred(whole) == list(range(150))
+    two = _two_goes(tmp_path / "b", clip150, cut_frame, _weak_tail)
+    assert set(_blurred(whole)) <= set(_blurred(two))
+    assert _tracks(two) == _tracks(whole)  # même piste, mêmes détections
+
+
+def test_resume_after_a_brutal_stop_in_a_weak_tail(tmp_path, clip150, monkeypatch):
+    """Arrêt brutal pendant la queue faible, puis reprise : rien n'est perdu."""
+    from flouto import analyze
+
+    class Stops(Script):
+        def __call__(self, rgb):
+            out = super().__call__(rgb)
+            if len(self.seen) == 80:
+                raise SystemExit(9)
+            self.seen.append(1)
+            return out
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    whole = make_project(tmp_path / "a", clip150)
+    analyze_project(whole, detect_fn=Script(_weak_tail))
+    monkeypatch.setattr(analyze, "CHECKPOINT_S", 0.0)
+    project = make_project(tmp_path / "b", clip150)
+    stops = Stops(_weak_tail)
+    stops.seen = []
+    with pytest.raises(SystemExit):
+        analyze_project(project, detect_fn=stops)
+    saved = pj.load(project.path)
+    assert saved.analysis["c1"].analyzed == [[0, 79 * 512 + 1]]
+    assert analyze_project(saved, detect_fn=Script(_weak_tail))
+    assert _blurred(saved) == _blurred(whole)
+    # le projet relu a ses valeurs arrondies à l'écriture : comparaison à 1e-3 près
+    rounded = lambda p: [(k, [[round(x, 3) for x in o] for o in obs]) for k, obs in _tracks(p)]  # noqa: E731
+    assert rounded(saved) == rounded(whole)
