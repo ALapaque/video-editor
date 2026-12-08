@@ -4,6 +4,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -324,3 +325,302 @@ def test_dash_scope_is_validated_and_min_hits_is_a_setting(api):
     state = api("PUT", "/api/settings", {"blur": {"min_hits": 1}})
     assert state["project"]["settings"]["blur"]["min_hits"] == 1
     assert pj.load(api.project.path).blur_settings.min_hits == 1
+
+
+def test_settings_requests_are_bounded(api):
+    """Une requête ne peut pas rendre le flou transparent : chaque réglage reste dans sa plage
+    sûre (fiche Z8) ; les valeurs de l'interface passent telles quelles."""
+    state = api("PUT", "/api/settings", {"blur": {"cells": 400, "margin": -1, "extend_s": -2, "face_min_score": 3}})
+    blur = state["project"]["settings"]["blur"]
+    assert (blur["cells"], blur["margin"], blur["extend_s"], blur["face_min_score"]) == (5, 0.0, 0.0, 0.9)
+    assert pj.load(api.project.path).blur_settings.cells == 5
+    state = api("PUT", "/api/settings", {"blur": {"margin": 0.35, "extend_s": 1.5, "face_min_score": 0.05}})
+    blur = state["project"]["settings"]["blur"]
+    assert (blur["margin"], blur["extend_s"], blur["face_min_score"]) == (0.35, 1.5, 0.05)
+    state = api("PUT", "/api/settings", {"analysis": {"detect_every": 0, "conf_new": 0}})
+    analysis = state["project"]["settings"]["analysis"]
+    assert (analysis["detect_every"], analysis["conf_new"]) == (1, 0.01)
+
+
+def test_requests_for_another_host_name_are_refused(api):
+    """« DNS rebinding » : une page web fait pointer son nom vers 127.0.0.1. Le navigateur envoie
+    alors son propre nom dans `Host`, sans `Origin` sur les lectures : tout est refusé (fiche S1)."""
+    evil = {"Host": "site-malveillant.example:8890"}
+    for path in ("/api/state", "/api/browse?dir=/", "/api/recent", "/api/frame?clip=c1&frame=0", "/api/health"):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            api("GET", path, headers=evil)
+        assert error.value.code == 403, path
+        assert json.loads(error.value.read())["code"] == "host_refused"
+    with pytest.raises(urllib.error.HTTPError) as error:
+        api("PUT", "/api/montage", {"timeline": []}, headers=evil)
+    assert error.value.code == 403 and len(pj.load(api.project.path).timeline) == 1
+    for host in ("127.0.0.1", "localhost:1234", "[::1]:8890", "LOCALHOST"):
+        assert api("GET", "/api/health", headers={"Host": host})["ok"] is True
+    for host in ("127.0.0.1.evil.example", "localhost:abc", "[::1]x", "127.0.0.1:0", "evil.example:127.0.0.1"):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            api("GET", "/api/health", headers={"Host": host})
+        assert error.value.code == 403, host
+
+
+def test_health_is_light_and_describes_the_running_job(api, monkeypatch):
+    from flouto import __version__
+
+    assert api("GET", "/api/health") == {"ok": True, "version": __version__, "job": None}
+    started, release = threading.Event(), threading.Event()
+
+    def work(job):
+        started.set()
+        release.wait(5)
+        return "fini"
+
+    api.engine.start("analyze", "Analyse", work)
+    started.wait(5)
+    # le projet n'est pas lu, aucun verrou n'est pris : réponse même si l'état est inutilisable
+    # et pendant qu'un autre fil tient le verrou du projet (long enregistrement)
+    monkeypatch.setattr(api.engine, "state", lambda: 1 / 0)
+    result = {}
+    with api.engine.lock:
+        t = threading.Thread(target=lambda: result.update(api("GET", "/api/health")))
+        t.start()
+        t.join(5)
+    release.set()
+    assert result["job"] == {"kind": "analyze", "state": "running", "label": "Analyse"}
+
+
+def _error(call, method, path, body=None):
+    with pytest.raises(urllib.error.HTTPError) as error:
+        call(method, path, body)
+    return error.value.code, json.loads(error.value.read())
+
+
+def test_unexpected_errors_get_a_readable_answer(api, tmp_path, monkeypatch, caplog):
+    """Toute erreur imprévue donne une réponse JSON en français, jamais une connexion fermée
+    sans réponse (« moteur injoignable »), et la trace complète part dans le journal (fiche R3)."""
+    import errno
+    import logging
+
+    import av
+
+    # vidéo source déplacée : l'image exacte ne peut plus être lue
+    (tmp_path / "clip.mp4").rename(tmp_path / "ailleurs.mp4")
+    status, body = _error(api, "GET", "/api/frame?clip=c1&frame=3")
+    assert status == 404 and body["code"] == "not_found" and "déplacé ou renommé" in body["error"]
+    (tmp_path / "ailleurs.mp4").rename(tmp_path / "clip.mp4")
+
+    def failing(exc):
+        def save(project, path=None):
+            raise exc
+        return save
+
+    cases = [
+        (PermissionError(errno.EACCES, "Permission denied", "x.json"), 403, "permission"),
+        (OSError(errno.EROFS, "Read-only file system", "x.json"), 403, "read_only"),
+        (OSError(errno.ENOSPC, "No space left on device"), 507, "disk_full"),
+    ]
+    for exc, code, name in cases:
+        monkeypatch.setattr(pj, "save", failing(exc))
+        status, body = _error(api, "PUT", "/api/montage", {"timeline": []})
+        assert (status, body["code"]) == (code, name)
+        assert "Errno" not in body["error"] and "denied" not in body["error"]
+    monkeypatch.undo()
+
+    def unreadable(*args, **kwargs):
+        raise av.error.InvalidDataError(1094995529, "Invalid data found when processing input", "clip.mp4")
+
+    monkeypatch.setattr(api.engine, "frame_jpeg", unreadable)
+    status, body = _error(api, "GET", "/api/frame?clip=c1&frame=3")
+    assert status == 422 and body["code"] == "video_unreadable" and "illisible" in body["error"]
+
+    # erreur de programmation : message lisible, trace complète dans le journal « flouto »
+    monkeypatch.setattr(api.engine, "state", lambda: None.absent)
+    with caplog.at_level(logging.ERROR, logger="flouto"):
+        status, body = _error(api, "GET", "/api/state")
+    assert status == 500 and body["code"] == "internal" and "journal" in body["error"]
+    assert any(r.exc_info and r.exc_info[0] is AttributeError for r in caplog.records)
+    assert api("GET", "/api/health")["ok"] is True  # le moteur répond toujours
+
+
+@pytest.mark.parametrize(
+    ("damage", "code", "reason"),
+    [
+        (lambda text: text[: len(text) // 2], "project_damaged", "unreadable"),
+        (lambda text: "", "project_damaged", "empty"),
+        (lambda text: text.replace('"version": 1', '"version": 2', 1), "project_newer", "newer"),
+        (lambda text: json.dumps({k: v for k, v in json.loads(text).items() if k != "clips"}),
+         "project_damaged", "incomplete"),
+    ],
+)
+def test_a_damaged_project_no_longer_blocks_the_video(api, tmp_path, damage, code, reason):
+    """Projet abîmé, vide, incomplet ou plus récent : la vidéo s'ouvre quand même, après un
+    message clair et un choix (copie saine ou nouveau départ) ; rien n'est effacé (fiche R8)."""
+    video = tmp_path / "clip.mp4"
+    path = tmp_path / "clip.flouto.json"
+    api("POST", "/api/open", {"path": str(video)})  # projet de la vidéo, relu : copie de secours
+    api("POST", "/api/manual", {"clip": "c1", "keyframes": [[1.0, 200, 20, 260, 50], [2.0, 220, 20, 280, 50]]})
+    api("POST", "/api/open", {"path": str(video)})  # relu sans erreur : copie mise à jour
+    good = path.read_text(encoding="utf-8")
+    broken = damage(good)
+    path.write_text(broken, encoding="utf-8")
+
+    status, body = _error(api, "POST", "/api/open", {"path": str(video)})
+    assert status == 409 and body["code"] == code and body["reason"] == reason
+    assert body["project"] == str(path) and body["choices"] == ["backup", "fresh"]
+    assert body["backup"]["path"].endswith("clip.flouto.json.bak")
+    assert "Error" not in body["error"] and "Expecting" not in body["error"]
+    if code == "project_newer":
+        assert "version plus récente de Flouto" in body["error"] and "mettez l'application à jour" in body["error"]
+    else:
+        assert "copie saine" in body["error"] and "repartir de zéro" in body["error"]
+
+    # reprendre la copie saine : la correction faite est retrouvée, l'ancien fichier mis de côté
+    state = api("POST", "/api/open", {"path": str(video), "recover": "backup"})
+    assert state["recovered"]["action"] == "backup"
+    aside = state["recovered"]["set_aside"]
+    assert aside.startswith(str(path) + ".illisible-")
+    assert Path(aside).read_text(encoding="utf-8") == broken
+    assert [t["source"] for t in state["project"]["tracks"]["c1"]] == ["manual"]
+
+    # repartir de zéro : nouveau projet pour la même vidéo, l'ancien fichier renommé
+    path.write_text(broken, encoding="utf-8")
+    state = api("POST", "/api/open", {"path": str(video), "recover": "fresh"})
+    assert state["recovered"]["action"] == "fresh" and state["project"]["tracks"]["c1"] == []
+    assert state["project"]["clips"][0]["name"] == "clip.mp4"
+    assert len(list(tmp_path.glob("clip.flouto.json.illisible-*"))) == 2
+
+
+def test_damaged_project_without_backup_offers_a_fresh_start(api, tmp_path):
+    path = tmp_path / "seul.flouto.json"
+    path.write_text("{", encoding="utf-8")
+    status, body = _error(api, "POST", "/api/open", {"path": str(path)})
+    assert status == 409 and body["choices"] == ["fresh"] and body["backup"] is None
+    status, body = _error(api, "POST", "/api/open", {"path": str(path), "recover": "backup"})
+    assert status == 409 and body["code"] == "no_backup"
+    status, body = _error(api, "POST", "/api/open", {"path": str(path), "recover": "tout"})
+    assert status == 400
+    state = api("POST", "/api/open", {"path": str(path), "recover": "fresh"})
+    assert state["project"]["clips"] == [] and json.loads(path.read_text(encoding="utf-8"))["version"] == 1
+    # un projet lisible n'est jamais mis de côté, même si l'interface demande une reprise
+    api("POST", "/api/open", {"path": str(path), "recover": "fresh"})
+    assert len(list(tmp_path.glob("seul.flouto.json.illisible-*"))) == 1
+
+
+def test_export_never_replaces_a_file_without_confirmation(api, tmp_path):
+    """Une autre vidéo du dossier n'est jamais remplacée sans confirmation explicite (fiche I8)."""
+    import os
+    import time
+
+    other = tmp_path / "souvenir.mp4"
+    other.write_bytes(b"precieux")
+    status, body = _error(api, "POST", "/api/render", {"output": "souvenir.mp4", "encoder": "software"})
+    assert status == 409 and body["code"] == "exists" and body["path"] == str(other)
+    assert body["suggested"] == "souvenir_2.mp4" and "existe déjà" in body["error"]
+    assert other.read_bytes() == b"precieux" and api.engine.job is None
+    # le nom proposé par défaut est libre
+    assert api("GET", "/api/state")["project"]["default_output"] == "test_floute.mp4"
+    (tmp_path / "test_floute.mp4").write_bytes(b"x")
+    assert api("GET", "/api/state")["project"]["default_output"] == "test_floute_2.mp4"
+    # confirmé : le fichier est remplacé
+    api("POST", "/api/render", {"output": "souvenir.mp4", "encoder": "software", "overwrite": True})
+    _wait(api.engine)
+    assert api.engine.job.state == "done" and other.read_bytes() != b"precieux"
+    # un fichier « .partiel » orphelin (arrêt brutal pendant un export) est effacé à l'ouverture
+    orphan = tmp_path / "souvenir.partiel.mp4"
+    recent = tmp_path / "autre.partiel.mp4"
+    orphan.write_bytes(b"x")
+    recent.write_bytes(b"x")
+    past = time.time() - 3600
+    os.utime(orphan, (past, past))
+    api("POST", "/api/open", {"path": str(api.project.path)})
+    assert not orphan.exists() and recent.exists()
+
+
+def test_marks_are_accepted_during_a_job(api):
+    """« Il manque un flou ici » pendant la préparation d'un aperçu : le signalement est gardé
+    (fiche I6), même si la tâche de fond enregistre le projet au même moment."""
+    stop = threading.Event()
+
+    def work(job):
+        while not stop.is_set():
+            pj.save(api.project)  # comme une analyse qui enregistre son avancement
+        return "fini"
+
+    api.engine.start("proxy", "Préparation de l'aperçu", work)
+    created = [api("POST", "/api/marks", {"clip": "c1", "time": 0.5 + i / 10})["created"] for i in range(5)]
+    stop.set()
+    _wait(api.engine)
+    assert created == [1, 2, 3, 4, 5]
+    assert [m["id"] for m in pj.load(api.project.path).marks] == created
+    # pas d'étape « Annuler » : elle restaurerait aussi l'état d'avant le traitement
+    assert api("GET", "/api/state")["project"]["history"]["undo"] is None
+    # les autres corrections restent refusées pendant un traitement
+    stop.clear()
+    api.engine.start("proxy", "Préparation de l'aperçu", lambda job: stop.wait(5) and "")
+    status, body = _error(api, "DELETE", "/api/marks?id=1")
+    stop.set()
+    assert status == 409 and body["code"] == "busy" and body["error"] == "un traitement est déjà en cours."
+    _wait(api.engine)
+
+
+def _wait(engine):
+    import time
+
+    for _ in range(250):
+        if engine.job.state != "running":
+            return
+        time.sleep(0.02)
+
+
+def test_system_errors_in_a_job_are_translated(api, caplog):
+    import errno
+
+    def full(job):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    api.engine.start("render", "Rendu", full)
+    _wait(api.engine)
+    assert api.engine.job.state == "error"
+    assert api.engine.job.message == "Le disque est plein : libérez de la place, puis recommencez."
+
+    def bug(job):
+        raise AttributeError("'NoneType' object has no attribute 'write'")
+
+    api.engine.start("proxy", "Aperçu", bug)
+    _wait(api.engine)
+    assert api.engine.job.state == "error" and "NoneType" not in api.engine.job.message
+    assert any("NoneType" in str(r.exc_info[1]) for r in caplog.records if r.exc_info)
+
+
+def test_a_failed_download_keeps_its_own_message(api):
+    """Le message de téléchargement est déjà rédigé pour l'utilisateur : il n'est pas remplacé
+    par la traduction générale des erreurs de fichier."""
+    from flouto.models import DownloadError
+
+    text = "impossible de télécharger le modèle X : pas de connexion à Internet."
+
+    def offline(job):
+        raise DownloadError(text)
+
+    api.engine.start("analyze", "Analyse", offline)
+    _wait(api.engine)
+    assert api.engine.job.state == "error"
+    assert api.engine.job.message == text
+
+
+def test_a_job_keeps_the_machine_awake(api, monkeypatch):
+    """Chaque traitement tient la machine éveillée, et la relâche à la fin, même en cas d'erreur."""
+    from flouto import eveil
+
+    events = []
+    monkeypatch.setattr(eveil, "_acquire", lambda system: events.append("on") or (lambda: events.append("off")))
+
+    api.engine.start("proxy", "Aperçu", lambda job: events.append("work") or "fait")
+    _wait(api.engine)
+    assert events == ["on", "work", "off"] and api.engine.job.state == "done"
+
+    def fails(job):
+        raise ValueError("raté")
+
+    events.clear()
+    api.engine.start("proxy", "Aperçu", fails)
+    _wait(api.engine)
+    assert events == ["on", "off"] and api.engine.job.state == "error"
