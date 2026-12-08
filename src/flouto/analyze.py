@@ -247,6 +247,48 @@ def make_detect_fn(project: pj.Project, clip: pj.Clip, device: str) -> tuple[Det
     return detect, notes
 
 
+# Point de reprise (fiche R4) : toutes les CHECKPOINT_S secondes de calcul, les pistes déjà
+# trouvées et la partie réellement analysée sont rangées dans le projet et enregistrées ensemble
+# (un arrêt brutal ne perd que la dernière minute). Le passage continue ensuite avec des suiveurs
+# neufs, raccordés aux pistes enregistrées (voir `_Seam`) : le résultat est le même que d'une traite.
+CHECKPOINT_S = 60.0
+# Erreurs de lecture tolérées dans un même passage (vidéo abîmée) avant d'abandonner.
+MAX_UNREADABLE = 2000
+WATCH_S = 2.0
+UNREADABLE_REASON = ("images illisibles (vidéo abîmée) : sautées par l'analyse, vérifiez les images "
+                     "autour de ce passage")
+
+
+class _Resume:
+    """Suite de la lecture après une image illisible : le décodage reprend là où il s'est arrêté
+    (le décodeur abandonne le paquet fautif), sans nouveau saut qui ramènerait sur l'erreur. Rend
+    les images de PTS dans ]after, end_pts), avec les constats de `video.FrameReader`."""
+
+    def __init__(self, container, after: int, end_pts: int):
+        self._frames = container.decode(container.streams.video[0])
+        self.after, self.end_pts = after, end_pts
+        self.exact = True  # lecture continue : aucune image décodable n'est sautée
+        self.finished = False
+        self.first_pts: int | None = None
+        self.last_pts: int | None = None
+
+    def __iter__(self) -> _Resume:
+        return self
+
+    def __next__(self):
+        for frame in self._frames:
+            pts = frame.pts
+            if pts is None or pts <= self.after:
+                continue
+            if pts >= self.end_pts:
+                break
+            self.first_pts = pts if self.first_pts is None else self.first_pts
+            self.last_pts = pts
+            return frame
+        self.finished = True
+        raise StopIteration
+
+
 def analyze_range(
     project: pj.Project,
     clip: pj.Clip,
@@ -254,23 +296,31 @@ def analyze_range(
     end_pts: int,
     detect: DetectFn,
     progress: Progress | None = None,
-) -> tuple[list[pj.Track], list[intervals.Interval], dict[str, float], bool]:
+) -> tuple[list[pj.Track], list[intervals.Interval], dict[str, float], bool, list[intervals.Interval]]:
     """Analyse [start_pts, end_pts) d'un clip et range le résultat dans le projet.
 
     Les pistes trouvées rejoignent `project.analysis[clip.id]` (raccordées à celles qui finissent
     juste avant ou commencent juste après, voir `_Seam`), et la partie réellement analysée y est
     inscrite, sous `pj.LOCK`. Renvoie les pistes nouvelles, les intervalles de PTS réellement
-    analysés, les temps cumulés par étape, et vrai si la lecture a été interrompue (au clavier ou
-    depuis l'interface). Seul ce qui a réellement été décodé et montré au détecteur est inscrit
-    comme analysé : une lecture interrompue s'arrête à la dernière image traitée, et un début
-    dont on ne peut garantir qu'aucune image n'a manqué part de la première image reçue. Ce qui
-    manque reste « à analyser » (voir `needed_intervals`) et l'export le refuse.
+    analysés, les temps cumulés par étape, vrai si la lecture a été interrompue (au clavier ou
+    depuis l'interface), et les passages illisibles sautés (PTS de la dernière image lue avant,
+    de la première image lue après).
+
+    Seul ce qui a réellement été décodé et montré au détecteur est inscrit comme analysé : une
+    lecture interrompue s'arrête à la dernière image traitée, et un début dont on ne peut garantir
+    qu'aucune image n'a manqué part de la première image reçue. Ce qui manque reste « à analyser »
+    (voir `needed_intervals`) et l'export le refuse. Une image illisible (vidéo abîmée) est sautée
+    et signalée à vérifier ; aucun décodeur ne peut la lire, l'export ne peut donc pas l'écrire.
+    Toute autre erreur garde ce qui est déjà fait (rangé dans le projet) avant d'être relancée ;
+    un point de reprise est enregistré toutes les `CHECKPOINT_S` secondes.
     """
     s = project.analysis_settings
     video = clip.video
     timings = {"decode": 0.0, "detect": 0.0}
     reached = None  # fin de la partie analysée quand la lecture est interrompue
+    failure: Exception | None = None
     last_done = None  # PTS de la dernière image entièrement traitée
+    first_seen = None  # PTS de la première image reçue
     # Tuiles fines une image sur N : les autres images ne reçoivent que la passe d'ensemble.
     light = getattr(detect, "light", None) if s.tile_every > 1 else None
     every = max(1, s.detect_every)
@@ -282,14 +332,56 @@ def analyze_range(
     hi = end_pts if end_pts < video.end_pts else end_pts + round(EDGE_S / video.tb)
     seam = _Seam(project, clip, lo, hi, before=lo >= start_pts)
     trackers = seam.trackers
+    added: list[pj.Track] = []
+    covered: list[intervals.Interval] = []
+    unreadable: list[intervals.Interval] = []
+    errors = 0
+    gap = False  # erreur de lecture sans image reçue depuis
+    gap_before: int | None = None  # dernière image lue avant elle (None : début du passage)
+    # Après une erreur, le décodeur rend encore les images qu'il avait en réserve, puis saute
+    # celles des paquets fautifs sans le dire : tout saut dans les PTS qui suit une erreur (pendant
+    # WATCH_S) est donc noté comme passage illisible.
+    watch = 0
+    jump = 1.5 * float(video.frame_pts)
+    seg_begin = None  # début du segment en cours, après un point de reprise
+
+    def begin() -> int | None:
+        """Début garanti de la partie analysée : jamais avant la première image reçue sans preuve
+        qu'aucune image n'a manqué (voir `video.FrameReader.exact`)."""
+        if seg_begin is not None:
+            return seg_begin
+        if first.exact:
+            return start_pts if first_seen is None else min(start_pts, first_seen)
+        return first_seen  # le début n'est pas garanti : on part de la première image reçue
+
+    checkpoint_at = time.monotonic() + CHECKPOINT_S
     with av.open(str(project.clip_path(clip))) as container:
-        frames = iter_frames(container, lo, hi)
+        frames = first = iter_frames(container, lo, hi)
         try:
             while True:
                 t0 = time.perf_counter()
-                frame = next(frames, None)
+                try:
+                    frame = next(frames, None)
+                except av.FFmpegError:
+                    # Image illisible : on la saute, et la lecture reprend juste après.
+                    errors += 1
+                    if errors > MAX_UNREADABLE:
+                        raise
+                    if not gap:
+                        gap, gap_before = True, last_done
+                    watch = max(1, round(WATCH_S * float(video.fps_fraction)))
+                    frames = _Resume(container, last_done if last_done is not None else lo - 1, hi)
+                    continue
                 if frame is None:
                     break
+                if gap and gap_before is None:
+                    _close_gap(None, frame.pts, begin(), unreadable)
+                if watch:
+                    if last_done is not None and frame.pts - last_done > jump:
+                        unreadable.append((int(last_done), int(frame.pts)))
+                    watch -= 1
+                gap = False
+                first_seen = frame.pts if first_seen is None else first_seen
                 run = index % every == 0
                 rgb = frame.to_ndarray(format="rgb24") if run else None
                 t1 = time.perf_counter()
@@ -303,36 +395,69 @@ def analyze_range(
                 index += 1
                 if progress:
                     progress.step()
+                if time.monotonic() >= checkpoint_at:
+                    # Point de reprise : ce segment est rangé et enregistré, la suite repart de là.
+                    cut = last_done + 1
+                    part = [(begin(), cut)] if begin() is not None and cut > begin() else []
+                    added += seam.attach(part, None)
+                    covered += part
+                    _flag_unreadable(project, clip, unreadable)
+                    pj.save(project)
+                    seg_begin = cut
+                    seam = _Seam(project, clip, cut, hi, before=True)
+                    trackers = seam.trackers
+                    checkpoint_at = time.monotonic() + CHECKPOINT_S
         except KeyboardInterrupt:
             # On garde ce qui est fait : la zone analysée s'arrête après la dernière image traitée.
             reached = last_done + 1 if last_done is not None else start_pts
             print("\nInterruption : l'analyse déjà faite est conservée.", file=sys.stderr)
-    covered = _covered(frames, start_pts, end_pts, reached)
-    # Raccord en sortie : seulement si la lecture est allée jusqu'à la limite (sans la dépasser).
-    after = end_pts if reached is None and frames.finished and hi == end_pts else None
-    tracks = seam.attach(covered, after)
-    return tracks, covered, timings, reached is not None
-
-
-def _covered(frames, start_pts: int, end_pts: int, reached: int | None) -> list[intervals.Interval]:
-    """Partie de [start_pts, end_pts) réellement analysée, d'après les constats de la lecture
-    (`video.FrameReader`) : jamais l'intervalle demandé sans preuve qu'aucune image n'a manqué."""
-    first, last = frames.first_pts, frames.last_pts
-    if frames.exact:
-        begin = start_pts if first is None else min(start_pts, first)
-    elif first is not None:
-        begin = first  # le début n'est pas garanti : on part de la première image reçue
-    else:
-        return []  # rien de reçu, et rien ne prouve que l'intervalle soit vide : reste à analyser
+        except Exception as exc:  # noqa: BLE001 - relancée plus bas, une fois l'acquis rangé
+            reached = last_done + 1 if last_done is not None else start_pts
+            failure = exc
     if reached is not None:
         end = reached  # interrompu : jusqu'à la dernière image traitée, incluse
     elif frames.finished:
         # Lu jusqu'à `end_pts` ou jusqu'à la fin du fichier (et parfois au-delà de la fin
         # annoncée, jusqu'à la dernière image réellement présente).
-        end = end_pts if last is None else max(end_pts, last + 1)
+        end = end_pts if last_done is None else max(end_pts, last_done + 1)
+        if gap:
+            _close_gap(gap_before, end, begin(), unreadable)  # illisible jusqu'à la fin
     else:
-        end = begin  # lecture arrêtée sans raison connue : rien n'est garanti
-    return [(begin, end)] if end > begin else []
+        end = None  # lecture arrêtée sans raison connue : rien n'est garanti
+    b = begin()
+    part = [(b, end)] if b is not None and end is not None and end > b else []
+    # Raccord en sortie : seulement si la lecture est allée jusqu'à la limite (sans la dépasser).
+    after = end_pts if reached is None and frames.finished and hi == end_pts else None
+    added += seam.attach(part, after)
+    covered += part
+    _flag_unreadable(project, clip, unreadable)
+    if failure is not None:
+        raise failure
+    return added, intervals.normalize(covered), timings, reached is not None, unreadable
+
+
+def _close_gap(before: int | None, after: int, begin: int | None, out: list) -> None:
+    """Note un passage illisible entre l'image `before` (None : début du passage) et `after`.
+    Un début illisible dont on ne peut garantir qu'aucune image n'y a manqué n'est pas noté : il
+    reste hors de la partie analysée, donc « à analyser »."""
+    start = before if before is not None else begin
+    if start is not None and after > start:
+        out.append((int(start), int(after)))
+
+
+def _flag_unreadable(project: pj.Project, clip: pj.Clip, spans: list[intervals.Interval]) -> None:
+    """Passages illisibles à vérifier, marqués à risque (gardés par `refresh_review`)."""
+    if not spans:
+        return
+    with pj.LOCK:
+        for a, b in spans:
+            entry = {
+                "clip": clip.id, "start_pts": int(a), "end_pts": int(b),
+                "kinds": list(project.analysis_settings.kinds), "reasons": [UNREADABLE_REASON],
+                "tracks": [], "reasons_by_track": {}, "risk": True, "unreadable": True,
+            }
+            if entry not in project.review:
+                project.review.append(entry)
 
 
 # --- Raccord entre deux analyses (fiche Z3) ----------------------------------------------------
@@ -505,8 +630,11 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
                 print(f"{clip.id} : réglages d'analyse modifiés, l'analyse précédente est refaite.")
             # Le compteur et les zones manuelles ne dépendent pas des réglages de détection.
             kept = [t for t in state.tracks if t.source != "auto"] if state else []
-            state = pj.ClipAnalysis(signature=signature, tracks=kept)
-            project.analysis[clip.id] = state
+            with pj.LOCK:
+                state = pj.ClipAnalysis(signature=signature, tracks=kept)
+                project.analysis[clip.id] = state
+                # passages illisibles notés par l'analyse précédente : ils seront relus
+                project.review = [r for r in project.review if not (r.get("unreadable") and r["clip"] == clip.id)]
         # Avec les images hors des bornes annoncées que l'export écrirait : une passe par bord.
         todo = needed_intervals(project, clip, edges=True)
         if dash.missing_span(project, clip):
@@ -535,8 +663,17 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
         progress = Progress(f"Analyse {clip.id}", total, float(video.fps_fraction))
         timings = {"decode": 0.0, "detect": 0.0}
         unread: list[intervals.Interval] = []
+        unreadable: list[intervals.Interval] = []
         for start, end in todo:
-            tracks, covered, t, interrupted = analyze_range(project, clip, start, end, detect, progress)
+            try:
+                tracks, covered, t, interrupted, skipped = analyze_range(project, clip, start, end, detect, progress)
+            except Exception:
+                # Ce qui est fait est déjà rangé dans le projet : on l'enregistre avant de signaler l'erreur.
+                with pj.LOCK:
+                    refresh_review(project)
+                pj.save(project)
+                raise
+            unreadable.extend(skipped)
             for k in timings:
                 timings[k] += t[k]
             # Pistes et partie réellement analysée sont déjà rangées dans le projet.
@@ -557,6 +694,12 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             spans = ", ".join(f"{pts_to_sec(a, video):.2f} s à {pts_to_sec(b, video):.2f} s" for a, b in unread)
             note = (f"Une partie de {clip.path} n'a pas pu être lue ({spans}) : elle reste à analyser, "
                     "et l'export sera refusé tant qu'elle ne l'est pas.")
+            print(note, file=sys.stderr)
+            project.notes = [*getattr(project, "notes", []), note]
+        if unreadable:
+            spans = ", ".join(f"{pts_to_sec(a, video):.2f} s à {pts_to_sec(b, video):.2f} s" for a, b in unreadable)
+            note = (f"Des images de {Path(clip.path).name} sont illisibles (vidéo abîmée) et ont été sautées "
+                    f"({spans}) : ces passages sont à vérifier.")
             print(note, file=sys.stderr)
             project.notes = [*getattr(project, "notes", []), note]
         if progress.done:
@@ -597,7 +740,10 @@ def apply_ignore_zones(project: pj.Project, clip_id: str | None = None) -> int:
 
 
 def refresh_review(project: pj.Project) -> None:
-    review = []
+    # Passages illisibles (vidéo abîmée) notés par l'analyse : ils ne viennent pas des pistes, on
+    # les garde tant que leur clip est analysé.
+    analyzed = {c.id for c in project.clips if c.id in project.analysis}
+    review = [r for r in project.review if r.get("unreadable") and r.get("clip") in analyzed]
     for clip in project.clips:
         state = project.analysis.get(clip.id)
         if state:

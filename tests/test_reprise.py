@@ -141,3 +141,128 @@ def test_estimate_when_only_frames_beyond_the_end_remain(beyond_the_end, monkeyp
     monkeypatch.setattr(analyze, "make_detect_fn", lambda *a, **k: (FakeDetector(), []))
     result = analyze.estimate(beyond_the_end, samples=2)
     assert result["frames"] >= 1 and result["seconds"] >= 0
+
+
+# --- R4 : ne plus perdre l'analyse en cours ------------------------------------------------------
+
+
+class Failing(FakeDetector):
+    """Faux détecteur qui lève `error` à son appel numéro `at` (panne, mémoire, arrêt brutal)."""
+
+    def __init__(self, at: int, error: BaseException, **kw):
+        super().__init__(**kw)
+        self.at, self.error = at, error
+
+    def __call__(self, rgb):
+        if self.calls == self.at:
+            raise self.error
+        return super().__call__(rgb)
+
+
+@pytest.fixture(scope="module")
+def square(tmp_path_factory):
+    from conftest import make_video
+
+    return make_video(tmp_path_factory.mktemp("r4") / "v.mp4", frames=90, audio=False)
+
+
+def _blurred(project) -> list[int]:
+    from flouto.postprocess import ZoneIndex
+
+    clip = project.clips[0]
+    v = clip.video
+    index = ZoneIndex(project.analysis[clip.id].tracks, project.blur_settings, v)
+    return [i for i in range(v.frames) if index.shaped(v.start_pts + round(i * v.frame_pts))]
+
+
+def test_any_error_keeps_what_was_analyzed(tmp_path, square):
+    """R4a : une erreur imprévue (ici au détecteur) ne fait plus perdre ce qui est fait."""
+    project = make_project(tmp_path, square)
+    with pytest.raises(RuntimeError):
+        analyze_project(project, detect_fn=Failing(50, RuntimeError("panne")))
+    saved = pj.load(project.path)
+    state = saved.analysis["c1"]
+    assert state.analyzed == [[0, 49 * 512 + 1]]  # images 0 à 49, telles qu'enregistrées
+    assert sorted(int(o[0]) // 512 for t in state.tracks for o in t.obs) == list(range(50))
+    assert analyze_project(saved, detect_fn=FakeDetector())
+    assert len(saved.analysis["c1"].tracks) == 1  # reprise raccordée : un seul objet
+    assert _blurred(saved) == list(range(90))
+
+
+def test_checkpoints_survive_a_brutal_stop_and_join_seamlessly(tmp_path, square, monkeypatch):
+    """R4c : un point de reprise à chaque image (au lieu de chaque minute) ; un arrêt brutal (qui
+    ne laisse rien ranger) ne perd que ce qui suit le dernier point de reprise, et le résultat
+    final est le même que d'une traite."""
+    from flouto import analyze
+
+    monkeypatch.setattr(analyze, "CHECKPOINT_S", 0.0)
+    project = make_project(tmp_path, square)
+    with pytest.raises(SystemExit):
+        analyze_project(project, detect_fn=Failing(60, SystemExit(9)))
+    saved = pj.load(project.path)  # tel que sur le disque au moment de l'arrêt
+    state = saved.analysis["c1"]
+    assert state.analyzed == [[0, 59 * 512 + 1]]
+    assert sorted(int(o[0]) // 512 for t in state.tracks for o in t.obs) == list(range(60))
+    assert len(state.tracks) == 1
+    assert analyze_project(saved, detect_fn=FakeDetector())
+    assert len(saved.analysis["c1"].tracks) == 1 and _blurred(saved) == list(range(90))
+
+
+def test_checkpoints_do_not_break_fast_objects(tmp_path, monkeypatch):
+    """Un objet rapide (1,5 largeur par image, rechaîné en fin de passage) reste flouté quand le
+    passage est coupé par des points de reprise."""
+    from conftest import make_video
+    from flouto import analyze
+    from test_raccord import VISIBLE, Face
+
+    video = make_video(tmp_path / "v.mp4", frames=90, audio=False)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    whole = make_project(tmp_path / "a", video)
+    analyze_project(whole, detect_fn=Face(VISIBLE, dx=60.0))
+    assert set(VISIBLE) <= set(_blurred(whole))
+    monkeypatch.setattr(analyze, "CHECKPOINT_S", 0.0)
+    cut = make_project(tmp_path / "b", video)
+    analyze_project(cut, detect_fn=Face(VISIBLE, dx=60.0))
+    assert set(_blurred(whole)) <= set(_blurred(cut))
+
+
+def _damaged(folder, size: int):
+    import random
+
+    from conftest import make_video
+
+    video = make_video(folder / "v.mp4", frames=300, audio=False)
+    data = bytearray(video.read_bytes())
+    middle = len(data) // 2
+    rng = random.Random(5)
+    data[middle : middle + size] = bytes(rng.randrange(256) for _ in range(size))
+    broken = folder / "abime.mp4"
+    broken.write_bytes(data)
+    return broken
+
+
+def test_unreadable_frames_are_skipped_and_flagged(tmp_path):
+    """R4b : vidéo abîmée au milieu (60 ko) : l'analyse saute les images illisibles au lieu
+    d'abandonner, garde tout le reste, et signale le passage à vérifier, à risque."""
+    project = make_project(tmp_path, _damaged(tmp_path, 60000))
+    clip = project.clips[0]
+    detector = FakeDetector()
+    assert analyze_project(project, detect_fn=detector)
+    assert 134 <= detector.calls < 300
+    state = project.analysis[clip.id]
+    seen = sorted({int(o[0]) // 512 for t in state.tracks for o in t.obs})
+    assert seen[:134] == list(range(134))  # les pistes des 134 premières images sont gardées
+    assert needed_intervals(project, clip) == []  # le reste du fichier a été lu et analysé
+    flagged = [r for r in project.review if r.get("unreadable")]
+    assert len(flagged) >= 1 and all(r["risk"] for r in flagged)
+    missing = sorted(set(range(150)) - set(seen))  # le carré sort de l'image vers l'image 150
+    assert missing and any(i > max(missing) for i in seen)  # l'analyse a repris après le trou
+    assert all(any(r["start_pts"] < i * 512 < r["end_pts"] for r in flagged) for i in missing)
+    assert any("illisibles" in n for n in project.notes)
+    # gardé après rechargement et après une nouvelle vérification
+    from flouto.analyze import refresh_review
+
+    again = pj.load(project.path)
+    refresh_review(again)
+    assert [r for r in again.review if r.get("unreadable")] == flagged
