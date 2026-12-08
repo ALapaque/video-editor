@@ -471,12 +471,138 @@ class TrackZones:
         return None
 
 
+# --- Objet perdu puis retrouvé plus loin : pont entre deux pistes (fiche Z2, étage 2) --------
+#
+# Quand le détecteur perd un objet plus longtemps que le trou maximal du suivi (1 s), l'objet
+# revient sous la forme d'une seconde piste, et l'intervalle entre les deux n'était pas flouté.
+# Deux pistes floutées de même catégorie qui se suivent de peu, à des positions compatibles,
+# sont donc reliées par un « couloir » : la boîte qui englobe la dernière position de la
+# première et la première position de la seconde, floutée pendant tout le trou. Flouter en trop
+# est acceptable ; le trou est signalé comme un trou comblé.
+
+# Trou maximal entre les deux pistes. Mesure sur la scène de rue d'essai (8 s, 116 flous) :
+# 3 s ajoutaient 37 couloirs et un quart de surface floutée ; 2 s, 29 couloirs et 9 %.
+BRIDGE_MAX_S = 2.0
+# Écart toléré entre la reprise et la trajectoire de la piste perdue (position figée ou prolongée
+# par sa vitesse), en tailles d'objet (plus grand côté), plus tant par seconde de trou.
+BRIDGE_REACH = 1.0
+BRIDGE_REACH_PER_S = 1.5
+BRIDGE_SIZE_RATIO = 2.0  # rapport maximal des tailles (racine des surfaces) des deux bouts
+
+DETECTED_KINDS = ("face", "plate")
+
+
+def _ordered(track: Track) -> list[list[float]]:
+    obs = track.obs
+    if all(obs[i][0] <= obs[i + 1][0] for i in range(len(obs) - 1)):
+        return obs
+    return sorted(obs, key=lambda o: o[0])
+
+
+def _tip(track: Track, at_end: bool) -> tuple[int, Box, tuple[float, float]]:
+    """Bout d'une piste : (instant, boîte observée, vitesse du centre en pixels par PTS)."""
+    obs = _ordered(track)
+    part = obs[-5:] if at_end else obs[:5]
+    o = part[-1] if at_end else part[0]
+    a, b = part[0], part[-1]
+    dt = b[0] - a[0]
+    v = (0.0, 0.0) if dt <= 0 else (
+        ((b[1] + b[3]) - (a[1] + a[3])) / 2 / dt, ((b[2] + b[4]) - (a[2] + a[4])) / 2 / dt,
+    )
+    return int(o[0]), (o[1], o[2], o[3], o[4]), v
+
+
+def _box_at(track: Track, pts: float) -> Box:
+    """Boîte observée interpolée à `pts`, bornée aux deux bouts de la piste."""
+    obs = _ordered(track)
+    if pts <= obs[0][0]:
+        return tuple(obs[0][1:5])  # type: ignore[return-value]
+    if pts >= obs[-1][0]:
+        return tuple(obs[-1][1:5])  # type: ignore[return-value]
+    i = bisect.bisect_right([o[0] for o in obs], pts) - 1
+    a, b = obs[i], obs[i + 1]
+    w = (pts - a[0]) / (b[0] - a[0]) if b[0] > a[0] else 0.0
+    return tuple(a[k] + (b[k] - a[k]) * w for k in range(1, 5))  # type: ignore[return-value]
+
+
+def _compatible(box: Box, velocity: tuple[float, float], dt: float, other: Box, video: VideoInfo) -> bool:
+    """Vrai si `other`, vue `dt` PTS après (ou avant, dt < 0) `box`, peut être le même objet."""
+    wa, ha = box[2] - box[0], box[3] - box[1]
+    wb, hb = other[2] - other[0], other[3] - other[1]
+    if min(wa, ha, wb, hb) <= 0:
+        return False
+    sa, sb = (wa * ha) ** 0.5, (wb * hb) ** 0.5
+    if max(sa, sb) / min(sa, sb) > BRIDGE_SIZE_RATIO:
+        return False
+    ax, ay = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    bx, by = (other[0] + other[2]) / 2, (other[1] + other[3]) / 2
+    # Distance du point de reprise au segment [position figée, position prolongée].
+    ex, ey = velocity[0] * dt, velocity[1] * dt
+    norm = ex * ex + ey * ey
+    u = 0.0 if norm <= 0 else min(1.0, max(0.0, ((bx - ax) * ex + (by - ay) * ey) / norm))
+    distance = float(np.hypot(bx - (ax + u * ex), by - (ay + u * ey)))
+    unit = max(wa, ha, wb, hb)
+    seconds = abs(dt) * float(video.tb)
+    return distance <= unit * (BRIDGE_REACH + BRIDGE_REACH_PER_S * seconds)
+
+
+def _eligible(track: Track, settings: BlurSettings | None) -> bool:
+    """Piste détectée automatiquement (visage, plaque) et floutée."""
+    return (
+        track.source == "auto" and track.kind in DETECTED_KINDS and bool(track.obs)
+        and not track.disabled and (settings is None or not below_min_score(track, settings))
+    )
+
+
+def bridges(tracks: list[Track], settings: BlurSettings | None, video: VideoInfo) -> list[tuple[Track, Track]]:
+    """Paires (piste perdue, piste qui la reprend) à relier par un couloir de flou.
+
+    Chaque piste a au plus une suivante et une précédente ; la reprise la plus proche dans le
+    temps l'emporte."""
+    max_pts = BRIDGE_MAX_S / float(video.tb)
+    out: list[tuple[Track, Track]] = []
+    for kind in DETECTED_KINDS:
+        pool = sorted((t for t in tracks if t.kind == kind and _eligible(t, settings)), key=lambda t: _ordered(t)[0][0])
+        firsts = [int(_ordered(t)[0][0]) for t in pool]
+        taken: set[int] = set()
+        for a in sorted(pool, key=lambda t: _ordered(t)[-1][0]):
+            at, box, v = _tip(a, at_end=True)
+            lo = bisect.bisect_right(firsts, at)
+            hi = bisect.bisect_right(firsts, at + max_pts)
+            for j in range(lo, hi):  # par reprise de plus en plus tardive
+                b = pool[j]
+                if b is a or id(b) in taken:
+                    continue
+                bt, bbox, _ = _tip(b, at_end=False)
+                if _compatible(box, v, bt - at, bbox, video):
+                    taken.add(id(b))
+                    out.append((a, b))
+                    break
+    return out
+
+
+def corridor(a: Track, b: Track) -> Track:
+    """Piste fictive qui floute le couloir entre la fin de `a` et le début de `b`.
+
+    Elle porte le numéro de `a` : retirer ce flou à la vérification retire aussi le couloir."""
+    at, abox, _ = _tip(a, at_end=True)
+    bt, bbox, _ = _tip(b, at_end=False)
+    hull = _union(abox, bbox)
+    score = min(max(o[5] for o in a.obs), max(o[5] for o in b.obs))
+    return Track(
+        a.id, a.kind, [[at, *hull, score], [bt, *hull, score]],
+        extend_before_s=0.0, extend_after_s=0.0,
+    )
+
+
 class ZoneIndex:
     """Toutes les zones de flou d'un clip, avec recherche rapide par instant."""
 
     def __init__(self, tracks: list[Track], settings: BlurSettings, video: VideoInfo):
         self.merge = settings.merge_overlaps
         self.items = [TrackZones(t, settings, video) for t in tracks if is_blurred(t, settings)]
+        # Couloirs entre une piste perdue et celle qui la reprend (fiche Z2).
+        self.items += [TrackZones(corridor(a, b), settings, video) for a, b in bridges(tracks, settings, video)]
         self.bucket = max(1.0, float(1 / video.tb))  # une case par seconde
         self.buckets: dict[int, list[TrackZones]] = {}
         for item in self.items:
@@ -620,26 +746,96 @@ MAX_OBJECTS_PER_PASSAGE = 3
 MAX_SPLIT_OBJECTS = 8
 
 
-def build_review(
-    clip_id: str,
+# --- Flou qui commence ou s'arrête en pleine image (fiche Z2, étage 1) -------------------------
+#
+# Une piste qui finit loin des bords, alors que l'objet est encore assez grand pour être lisible,
+# et qui n'est reprise par aucune autre : le détecteur a sans doute perdu un objet encore visible
+# (visage qui se tourne, plaque à moitié masquée, contre-jour). Le flou s'arrête peu après, sans
+# que rien ne le dise. Idem au début d'une piste (objet déjà là avant d'être détecté). Ces
+# passages sont des ALERTES (« risk ») : quelque chose peut rester visible.
+#
+# Seuils prudents, jamais mesurés sur un jeu de vidéos de référence (fiche Z6) : chaque passage
+# derrière un poteau peut déclencher une alerte.
+
+LOST_ALERT_S = 2.0  # durée signalée après la fin du flou (ou avant son début)
+SHARP_MIN_PX = 24.0  # plus petit côté à partir duquel l'objet est jugé encore lisible
+EDGE_SIZES = 1.0  # « loin du bord » : au moins une taille d'objet entre la boîte et le bord
+
+LOST_END = "le flou s'arrête en pleine image : l'objet est peut-être encore visible ensuite"
+LOST_START = "le flou commence en pleine image : l'objet était peut-être déjà visible avant"
+
+
+def _continued(track: Track, at_end: bool, others: list[Track], video: VideoInfo) -> bool:
+    """Vrai si une autre piste floutée prend le relais de ce bout (pont, ou piste en parallèle)."""
+    at, box, v = _tip(track, at_end)
+    reach = BRIDGE_MAX_S / float(video.tb)
+    for o in others:
+        if o is track or o.kind != track.kind:
+            continue
+        first, last = _ordered(o)[0][0], _ordered(o)[-1][0]
+        if at_end and first <= at + reach and last > at:
+            when = max(at, first)
+        elif not at_end and last >= at - reach and first < at:
+            when = min(at, last)
+        else:
+            continue
+        if _compatible(box, v, when - at, _box_at(o, when), video):
+            return True
+    return False
+
+
+def lost_alerts(
     tracks: list[Track],
     video: VideoInfo,
-    detect_every: int = 1,
-    merge_s: float = 1.0,
-    settings: BlurSettings | None = None,
-) -> list[dict]:
-    """Regroupe les pistes douteuses d'un clip en passages à vérifier (PTS source)."""
-    flagged = []
-    for t in tracks:
-        if not t.obs or t.disabled or t.source != "auto":
-            continue
-        if settings is not None and below_min_score(t, settings):
-            continue  # piste écartée : rien à vérifier, elle n'est pas floutée
-        reasons = track_reasons(t, video, detect_every)
-        if reasons:
-            pts = [o[0] for o in t.obs]
-            flagged.append((int(min(pts)), int(max(pts)), t.kind, reasons, t.id))
-    flagged.sort()
+    settings: BlurSettings,
+    analyzed: list[list[int]] | None = None,
+    border_px: int = 4,
+) -> list[tuple[int, int, str, list[str], int]]:
+    """Alertes « le flou commence ou s'arrête en pleine image » : (début, fin, catégorie,
+    raisons, piste), le passage couvrant les images où l'objet peut être resté visible.
+
+    `analyzed` : intervalles de PTS analysés du clip ; un bout de piste au bord de la zone
+    analysée (ou de la vidéo) n'est pas une perte. Sans lui, seuls les bords de la vidéo comptent.
+    """
+    pool = [t for t in tracks if _eligible(t, settings)]
+    spans = [(int(a), int(b)) for a, b in analyzed] if analyzed else [(video.start_pts, video.end_pts)]
+    frame = float(video.frame_pts)
+    window = LOST_ALERT_S / float(video.tb)
+    out = []
+    for t in pool:
+        extend = {
+            True: settings.extend_s if t.extend_after_s is None else t.extend_after_s,
+            False: settings.extend_s if t.extend_before_s is None else t.extend_before_s,
+        }
+        for at_end in (True, False):
+            at, box, v = _tip(t, at_end)
+            w, h = box[2] - box[0], box[3] - box[1]
+            if min(w, h) < SHARP_MIN_PX:
+                continue  # objet déjà trop petit pour être lisible
+            lo, hi = next(((a, b) for a, b in spans if a <= at < b), (video.start_pts, video.end_pts))
+            covered = extend[at_end] / float(video.tb) + frame  # flou prolongé, plus une image
+            if (at + covered >= hi - frame) if at_end else (at - covered <= lo):
+                continue  # bord de la zone analysée : le flou va jusqu'au bout
+            # Boîte prolongée par le mouvement pendant la prolongation du flou : si elle touche le
+            # bord, l'objet sort de l'image (ou y entre), ce n'est pas une perte.
+            dt = covered if at_end else -covered
+            moved = _union(box, _shift(box, v[0] * dt, v[1] * dt))
+            margin = max(border_px, EDGE_SIZES * max(w, h))
+            if (moved[0] <= margin or moved[1] <= margin
+                    or moved[2] >= video.width - margin or moved[3] >= video.height - margin):
+                continue
+            if _continued(t, at_end, pool, video):
+                continue
+            if at_end:
+                out.append((at, int(min(at + window, hi - frame)), t.kind, [LOST_END], t.id))
+            else:
+                out.append((int(max(at - window, lo)), at, t.kind, [LOST_START], t.id))
+    return out
+
+
+def _gather(flagged: list, clip_id: str, video: VideoInfo, merge_s: float, risk: bool) -> list[dict]:
+    """Réunit des entrées (début, fin, catégorie, raisons, piste) en passages à vérifier."""
+    flagged = sorted(flagged)
     merge_pts = float(merge_s / video.tb)
     # Longueur maximale d'un passage : dans une scène chargée (foule), les pistes douteuses
     # s'enchaînent sans interruption ; on découpe pour garder des passages vérifiables.
@@ -649,7 +845,8 @@ def build_review(
         last = passages[-1] if passages else None
         if last and start <= last["end_pts"] + merge_pts and start - last["start_pts"] < max_pts:
             last["end_pts"] = max(last["end_pts"], end)
-            last["tracks"].append(track_id)
+            if track_id not in last["tracks"]:
+                last["tracks"].append(track_id)
             last["_parts"].append((start, end, kind, reasons, track_id))
             if kind not in last["kinds"]:
                 last["kinds"].append(kind)
@@ -666,7 +863,9 @@ def build_review(
                     "kinds": [kind],
                     "reasons": list(reasons),
                     "tracks": [track_id],
-                    "risk": False,  # flouté de toute façon : le vérifier est facultatif
+                    # Faux : flouté de toute façon, le vérifier est facultatif. Vrai : alerte,
+                    # quelque chose peut rester visible.
+                    "risk": risk,
                     "_parts": [(start, end, kind, reasons, track_id)],
                 }
             )
@@ -676,12 +875,163 @@ def build_review(
     for p in passages:
         parts = p.pop("_parts")
         # Raisons de chaque flou du passage, pour que l'interface dise de quel objet elle parle.
-        p["reasons_by_track"] = {str(track_id): list(reasons) for _s, _e, _k, reasons, track_id in parts}
-        if len(parts) <= MAX_OBJECTS_PER_PASSAGE or len(parts) > MAX_SPLIT_OBJECTS:
+        by_track: dict[str, list[str]] = {}
+        for _s, _e, _k, reasons, track_id in parts:
+            mine = by_track.setdefault(str(track_id), [])
+            mine.extend(r for r in reasons if r not in mine)
+        p["reasons_by_track"] = by_track
+        if len(by_track) <= MAX_OBJECTS_PER_PASSAGE or len(by_track) > MAX_SPLIT_OBJECTS:
             out.append(p)
             continue
-        for start, end, kind, reasons, track_id in parts:
-            out.append({"clip": clip_id, "start_pts": start, "end_pts": end, "kinds": [kind],
-                        "reasons": list(reasons), "tracks": [track_id], "risk": False,
+        for track_id in p["tracks"]:
+            mine = [x for x in parts if x[4] == track_id]
+            reasons = by_track[str(track_id)]
+            out.append({"clip": clip_id, "start_pts": min(x[0] for x in mine), "end_pts": max(x[1] for x in mine),
+                        "kinds": [mine[0][2]], "reasons": list(reasons), "tracks": [track_id], "risk": risk,
                         "reasons_by_track": {str(track_id): list(reasons)}})
-    return sorted(out, key=lambda r: (r["start_pts"], r["end_pts"]))
+    return out
+
+
+def build_review(
+    clip_id: str,
+    tracks: list[Track],
+    video: VideoInfo,
+    detect_every: int = 1,
+    merge_s: float = 1.0,
+    settings: BlurSettings | None = None,
+    analyzed: list[list[int]] | None = None,
+) -> list[dict]:
+    """Regroupe les pistes douteuses d'un clip en passages à vérifier (PTS source).
+
+    Avec `settings` s'ajoutent les trous comblés par un couloir (pont entre deux pistes) et les
+    alertes « le flou commence ou s'arrête en pleine image » (`risk` vrai, voir `lost_alerts`).
+    `analyzed` : intervalles analysés du clip (`ClipAnalysis.analyzed`), pour ne pas prendre le
+    bord de la zone analysée pour une perte.
+    """
+    flagged = []
+    for t in tracks:
+        if not t.obs or t.disabled or t.source != "auto":
+            continue
+        if settings is not None and below_min_score(t, settings):
+            continue  # piste écartée : rien à vérifier, elle n'est pas floutée
+        reasons = track_reasons(t, video, detect_every)
+        if reasons:
+            pts = [o[0] for o in t.obs]
+            flagged.append((int(min(pts)), int(max(pts)), t.kind, reasons, t.id))
+    alerts = []
+    if settings is not None:
+        step = float(video.frame_pts) * max(1, detect_every)
+        for a, b in bridges(tracks, settings, video):
+            at, bt = _tip(a, True)[0], _tip(b, False)[0]
+            if bt - at > ReviewThresholds().gap_frames * step:
+                reason = [f"suivi perdu puis retrouvé (trou de {float((bt - at) * video.tb):.2f} s comblé)"]
+                flagged += [(at, bt, a.kind, reason, a.id), (at, bt, b.kind, reason, b.id)]
+        alerts = lost_alerts(tracks, video, settings, analyzed)
+    out = _gather(flagged, clip_id, video, merge_s, False) + _gather(alerts, clip_id, video, merge_s, True)
+    return sorted(out, key=lambda r: (r["start_pts"], r["end_pts"], r["risk"]))
+
+
+# --- Objets écartés par le tri : les plus plausibles d'abord (fiches Z4 et Z8) -----------------
+#
+# Une piste écartée (score trop faible, trop peu d'images sûres, non retrouvée par la
+# contre-vérification) n'est pas floutée. Le risque de fuite est de ce côté : ces fonctions
+# classent ces pistes par vraisemblance, pour présenter d'abord celles qui ressemblent le plus à
+# un vrai visage ou à une vraie plaque, et chiffrer ce qui ne sera pas flouté à l'export.
+#
+# Elles ne modifient rien et ne sont PAS mêlées aux passages de `build_review` : l'interface
+# actuelle présenterait une piste écartée comme « le flou de ce passage ». À brancher par le
+# serveur et l'interface (forme décrite dans `dropped_review` et `doubtful_count`).
+
+# Vraisemblance à partir de laquelle une piste écartée est présentée et comptée. Scène de rue
+# d'essai (133 pistes écartées) : 57 au-dessus de 0,5 ; 34 au-dessus de 0,6 ; 13 de 0,7.
+PLAUSIBLE_MIN = 0.6
+MAX_DROPPED_ALERTS = 20  # par clip, les plus plausibles d'abord : ne pas noyer la vérification
+DROPPED_REASON = "objet vu mais non flouté (détection peu sûre)"
+
+
+def plausibility(track: Track, settings: BlurSettings) -> float:
+    """Vraisemblance (0 à 1) qu'une détection soit un vrai visage ou une vraie plaque.
+
+    Moyenne pondérée de quatre indices, chacun ramené entre 0 et 1 :
+    - meilleur score, rapporté au score « très net » (minimum + STRONG_MARGIN) : poids 0,4 ;
+    - images assez sûres, rapportées au nombre exigé (`min_hits`) : 0,2 ;
+    - durée, en détections, rapportée au double du nombre exigé : 0,2 ;
+    - taille (plus petit côté médian), rapportée à 28 pixels : 0,2.
+    Divisée par deux si la contre-vérification n'a pas retrouvé l'objet, réduite d'un tiers s'il
+    n'y a ni personne ni véhicule autour. Réglage à l'estime, à mesurer (fiche Z6).
+    """
+    if not track.obs:
+        return 0.0
+    minimum = settings.min_score_for(track.kind)
+    need = max(1, settings.min_hits)
+    scores = [o[5] for o in track.obs]
+    clamp = lambda x: min(1.0, max(0.0, x))  # noqa: E731
+    best = clamp(max(scores) / max(minimum + STRONG_MARGIN, 1e-6))
+    hits = clamp(sum(1 for x in scores if x >= minimum) / need)
+    length = clamp(len(scores) / (2 * need))
+    side = float(np.median([min(o[3] - o[1], o[4] - o[2]) for o in track.obs]))
+    size = clamp(side / (2 * ReviewThresholds().small_px))
+    p = 0.4 * best + 0.2 * hits + 0.2 * length + 0.2 * size
+    if settings.confirm and track.confirm is not None:
+        if track.confirm < settings.confirm_min:
+            p *= 0.5
+        elif track.context is not None and track.context < settings.context_min and track.confirm < settings.confirm_strong:
+            p *= 2 / 3
+    return round(p, 3)
+
+
+def _dropped(track: Track, settings: BlurSettings) -> bool:
+    return track.source == "auto" and bool(track.obs) and not track.disabled and below_min_score(track, settings)
+
+
+def dropped_review(
+    clip_id: str, tracks: list[Track], video: VideoInfo, settings: BlurSettings, limit: int = MAX_DROPPED_ALERTS
+) -> list[dict]:
+    """Pistes écartées les plus plausibles d'un clip, à présenter comme alertes (fiche Z4).
+
+    Une entrée par piste, de la plus plausible à la moins plausible, `limit` au plus :
+    {"clip", "start_pts", "end_pts", "kinds": [catégorie], "reasons": [DROPPED_REASON + score],
+     "tracks": [numéro], "risk": True, "dropped": True, "plausibility": 0.0 à 1.0}.
+    Réponse attendue de l'utilisateur : « flouter » (forcer la piste) ou « ce n'est rien ».
+    """
+    found = []
+    for t in tracks:
+        if not _dropped(t, settings):
+            continue
+        p = plausibility(t, settings)
+        if p >= PLAUSIBLE_MIN:
+            found.append((p, t))
+    found.sort(key=lambda x: (-x[0], _ordered(x[1])[0][0], x[1].id))
+    out = []
+    for p, t in found[:limit]:
+        obs = _ordered(t)
+        out.append({
+            "clip": clip_id, "start_pts": int(obs[0][0]), "end_pts": int(obs[-1][0]), "kinds": [t.kind],
+            "reasons": [f"{DROPPED_REASON} (meilleur score {max(o[5] for o in obs):.2f}, {len(obs)} détection"
+                        f"{'s' if len(obs) > 1 else ''})"],
+            "tracks": [t.id], "risk": True, "dropped": True, "plausibility": p,
+        })
+    return out
+
+
+def doubtful_count(tracks: list[Track], settings: BlurSettings, ignore: list[list[int]] | None = None) -> dict:
+    """Rappel d'export : « N objets douteux ne seront pas floutés » (fiches Z4 et Z8).
+
+    Compte les pistes écartées plausibles (voir `plausibility`) et les objets vraisemblables
+    retirés parce qu'ils se tiennent dans une zone « à ne jamais flouter » (`ignore`, les zones du
+    clip). Renvoie {"count": N, "dropped": [numéros], "ignored": [numéros]} ; « tout flouter quand
+    même » revient à forcer les premières et à réactiver les secondes.
+    """
+    dropped, ignored = [], []
+    for t in tracks:
+        if t.source != "auto" or not t.obs:
+            continue
+        if _dropped(t, settings):
+            if plausibility(t, settings) >= PLAUSIBLE_MIN:
+                dropped.append(t.id)
+        # Retirée par une zone : vrai objet si elle aurait été floutée, ou si elle est plausible.
+        elif t.disabled and ignore and in_ignore_zone(t, ignore) and (
+            not below_min_score(t, settings) or plausibility(t, settings) >= PLAUSIBLE_MIN
+        ):
+            ignored.append(t.id)
+    return {"count": len(dropped) + len(ignored), "dropped": dropped, "ignored": ignored}
