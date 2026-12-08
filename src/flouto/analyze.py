@@ -412,6 +412,8 @@ def refresh_review(project: pj.Project) -> None:
                 build_review(
                     clip.id, state.tracks, clip.video, project.analysis_settings.detect_every,
                     settings=project.blur_settings,
+                    # un flou qui s'arrête au bord de la zone analysée n'est pas une perte
+                    analyzed=state.analyzed,
                 )
             )
             review.extend(dash.build_dash_review(clip, state.tracks))
