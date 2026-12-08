@@ -35,8 +35,35 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.flouto/models
-          key: modeles-${{ hashFiles('src/flouto/models.py', 'src/flouto/contour.py') }}
+          key: modeles-${{ hashFiles('src/flouto/models.py', 'src/flouto/contour.py', 'tests/test_vraie_detection.py') }}
       - run: uv run ruff check src tests
+      - run: uv run pytest -q
+
+  # La même suite sous Windows et macOS, les deux systèmes des utilisateurs : chemins, fichiers
+  # ouverts qu'on remplace, encodage de la console, vraie détection avec ONNX Runtime de chaque
+  # système. Mêmes règles que sous Linux : modèles gardés en cache, et un modèle qu'on ne peut
+  # pas télécharger fait échouer la suite (variable CI), jamais sauter.
+  moteur-systemes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      # Chemin natif du système (sous Windows, « $HOME » de bash donnerait /c/Users/…, que
+      # Python ne comprend pas) : le même dossier que « ~/.flouto/models » du cache.
+      - name: Dossier des modèles
+        run: echo "FLOUTO_MODELS=$(uv run python -c 'import pathlib; print(pathlib.Path.home() / ".flouto" / "models")')" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.flouto/models
+          key: modeles-${{ runner.os }}-${{ hashFiles('src/flouto/models.py', 'src/flouto/contour.py', 'tests/test_vraie_detection.py') }}
       - run: uv run pytest -q
 
   interface:

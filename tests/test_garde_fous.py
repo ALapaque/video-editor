@@ -15,6 +15,7 @@ import shutil
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -256,7 +257,11 @@ def test_interface_files_never_leave_their_folder(tmp_path, serve, monkeypatch):
 
     assert get("/assets/app.js") == (200, "console.log(1)")
     assert get("/") == (200, "ACCUEIL")
-    for sneaky in ("/../secret.txt", "/assets/../../secret.txt", "/%2e%2e/secret.txt", "/..%2fsecret.txt"):
+    # Sous Windows, « \ » sépare aussi les dossiers et un chemin avec lecteur est absolu : les
+    # deux dernières formes y visent vraiment le fichier secret.
+    absolute = "/" + urllib.parse.quote((tmp_path / "secret.txt").as_posix().lstrip("/"), safe="/:")
+    for sneaky in ("/../secret.txt", "/assets/../../secret.txt", "/%2e%2e/secret.txt",
+                   "/..%2fsecret.txt", "/..\\secret.txt", absolute):
         status, body = get(sneaky)
         assert "SECRET" not in body, sneaky
         assert (status, body) == (200, "ACCUEIL"), sneaky
