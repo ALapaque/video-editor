@@ -483,6 +483,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from . import journal
+
+    journal.ensure_streams()  # application sans console : aucune sortie ne doit manquer
     for stream in (sys.stdout, sys.stderr):  # consoles Windows : accents et flèches
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")

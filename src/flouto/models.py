@@ -252,7 +252,7 @@ def ensure_model(spec: ModelSpec) -> Path:
         while chunk := response.read(100_000):
             out.write(chunk)
             progress.step()
-    sys.stderr.write("\r" + " " * 100 + "\r")
+    progress.clear()
     print(f"Modèle {spec.name} téléchargé ({spec.size_mb:.0f} Mo).", file=sys.stderr)
     digest = _sha256(tmp)
     if digest != spec.sha256:
