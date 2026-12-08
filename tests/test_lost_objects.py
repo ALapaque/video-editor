@@ -104,20 +104,23 @@ def test_alerts_are_risk_passages_and_do_not_change_the_other_passages():
     assert all(r["tracks"] == [2] and r["reasons_by_track"] == {"2": r["reasons"]} for r in risky)
 
 
-def test_bridge_corridor_only_adds_blur():
+def test_bridge_corridor_only_adds_blur(monkeypatch):
     """Le couloir ne retire rien : chaque zone d'avant est encore couverte, et le trou l'est."""
+    from flouto import postprocess
+
     s, v = pj.BlurSettings(), _video()
     a = _track(1, range(0, 40), (400, 400, 460, 460), dx=2.0)
-    b = _track(2, range(100, 160), (560, 410, 620, 470), dx=2.0)  # 2 s plus tard, plus loin
+    b = _track(2, range(85, 160), (570, 410, 630, 470), dx=2.0)  # 1,5 s plus tard, plus loin
     far = _track(3, range(100, 160), (1500, 100, 1560, 160))  # ailleurs : pas un pont
     index = ZoneIndex([a, b, far], s, v)
-    for i in range(40, 100):
+    for i in range(40, 85):
         zones = index.shaped(i * F)
-        hull = (478, 400, 620, 470)
+        hull = (478, 400, 630, 470)
         assert any(z.box[0] <= hull[0] and z.box[1] <= hull[1] and z.box[2] >= hull[2] and z.box[3] >= hull[3] for z in zones), i
     assert not any(z.track_id == 3 for z in index.shaped(70 * F))
-    plain = ZoneIndex([a, b, far], s, v)
-    plain.items = plain.items[:3]  # sans couloir
+    monkeypatch.setattr(postprocess, "bridges", lambda *args: [])
+    plain = ZoneIndex([a, b, far], s, v)  # sans couloir
+    assert len(plain.items) == 3
     for i in range(0, 160):
         for z in plain.shaped(i * F):
             assert any(y.box[0] <= z.box[0] and y.box[1] <= z.box[1] and y.box[2] >= z.box[2] and y.box[3] >= z.box[3]

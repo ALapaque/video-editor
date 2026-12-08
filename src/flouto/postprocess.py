@@ -480,7 +480,9 @@ class TrackZones:
 # première et la première position de la seconde, floutée pendant tout le trou. Flouter en trop
 # est acceptable ; le trou est signalé comme un trou comblé.
 
-BRIDGE_MAX_S = 3.0  # trou maximal entre les deux pistes
+# Trou maximal entre les deux pistes. Mesure sur la scène de rue d'essai (8 s, 116 flous) :
+# 3 s ajoutaient 37 couloirs et un quart de surface floutée ; 2 s, 29 couloirs et 9 %.
+BRIDGE_MAX_S = 2.0
 # Écart toléré entre la reprise et la trajectoire de la piste perdue (position figée ou prolongée
 # par sa vitesse), en tailles d'objet (plus grand côté), plus tant par seconde de trou.
 BRIDGE_REACH = 1.0
@@ -940,7 +942,9 @@ def build_review(
 # actuelle présenterait une piste écartée comme « le flou de ce passage ». À brancher par le
 # serveur et l'interface (forme décrite dans `dropped_review` et `doubtful_count`).
 
-PLAUSIBLE_MIN = 0.55  # vraisemblance à partir de laquelle une piste écartée est présentée
+# Vraisemblance à partir de laquelle une piste écartée est présentée et comptée. Scène de rue
+# d'essai (133 pistes écartées) : 57 au-dessus de 0,5 ; 34 au-dessus de 0,6 ; 13 de 0,7.
+PLAUSIBLE_MIN = 0.6
 MAX_DROPPED_ALERTS = 20  # par clip, les plus plausibles d'abord : ne pas noyer la vérification
 DROPPED_REASON = "objet vu mais non flouté (détection peu sûre)"
 
