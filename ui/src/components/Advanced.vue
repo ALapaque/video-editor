@@ -340,6 +340,12 @@ function onKey(event: KeyboardEvent): void {
     panels.shortcuts = true;
     return;
   }
+  // S pose un signalement pendant la relecture, même pendant un traitement (aperçu net en préparation…) :
+  // le moteur l'accepte, il ne touche pas aux flous
+  if ((event.key === "s" || event.key === "S") && review.mode === "sweep" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    void addMark();
+    return;
+  }
   if (busy.value) return;
   if (event.ctrlKey || event.metaKey || event.altKey) return; // Ctrl+Z, Ctrl+C… ne sont pas des raccourcis de montage
   // Entrée répond « Oui, c'est bon » à l'alerte ou au signalement affiché, S pose un signalement pendant la relecture

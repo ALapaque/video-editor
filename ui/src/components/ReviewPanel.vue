@@ -319,7 +319,8 @@ function addBlur(): void {
         <span class="bar still"><span :style="{ transform: `scaleX(${duration ? Math.min(1, time / duration) : 0})` }"></span></span>
         <span class="progress-text mono">{{ formatTime(time, 0) }} / {{ formatTime(duration, 0) }}</span>
       </div>
-      <button class="primary signal" :disabled="busy" @click="addMark"><Icon name="flag" :size="18" />Signaler ici<kbd>S</kbd></button>
+      <!-- accepté pendant un traitement (aperçu net en préparation…) : il ne touche pas aux flous -->
+      <button class="primary signal" data-mark @click="addMark"><Icon name="flag" :size="18" />Signaler ici<kbd>S</kbd></button>
       <p class="flash" :class="{ shown: !!review.flash }" role="status">{{ review.flash || " " }}</p>
       <div class="speed" role="group" aria-label="Vitesse de la relecture">
         <span class="dim">Vitesse</span>

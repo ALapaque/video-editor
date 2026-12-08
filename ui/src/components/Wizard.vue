@@ -1998,7 +1998,7 @@ onBeforeUnmount(() => {
               </ul>
             </template>
             <div class="wiz-actions column">
-              <button v-if="!sweepEnded" class="primary big signal" data-primary :disabled="busy" @click="addMark"><Icon name="flag" :size="20" />Il manque un flou ici<kbd>S</kbd></button>
+              <button v-if="!sweepEnded" class="primary big signal" data-primary data-mark @click="addMark"><Icon name="flag" :size="20" />Il manque un flou ici<kbd>S</kbd></button>
               <button v-else class="primary big" data-primary @click="afterSweep">Continuer<Icon name="arrowRight" :size="18" /></button>
               <p class="flash" :class="{ shown: !!review.flash }" role="status">{{ review.flash || " " }}</p>
               <p class="wiz-marks">{{ markEntries.length ? `${plural(markEntries.length, "endroit signalé", "endroits signalés")} : vous ${markEntries.length > 1 ? "les" : "le"} réglerez après` : "Aucun signalement pour l'instant" }}</p>
