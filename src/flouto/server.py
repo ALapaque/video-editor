@@ -14,6 +14,7 @@ import json
 import logging
 import mimetypes
 import os
+import secrets
 import subprocess
 import sys
 import threading
@@ -89,6 +90,10 @@ log = logging.getLogger("flouto")
 # Seules adresses sous lesquelles le moteur accepte d'être appelé (en-tête `Host`) : une page web
 # qui ferait pointer son propre nom de domaine vers 127.0.0.1 (« DNS rebinding ») est refusée.
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+
+# Identifiant de ce démarrage du moteur (`/api/progress`) : l'interface reconnaît ainsi un moteur
+# relancé, qui recompte ses états depuis zéro et n'a plus le traitement d'avant.
+ENGINE_ID = secrets.token_hex(6)
 
 
 class ApiError(Exception):
@@ -270,6 +275,20 @@ class Engine:
             "ok": True,
             "version": __version__,
             "job": None if job is None else {"kind": job.kind, "state": job.state, "label": job.label},
+        }
+
+    def progress(self) -> dict:
+        """Réponse légère pour l'interface pendant un traitement (et, au repos, pour vérifier que
+        le moteur répond) : l'avancement complet de la tâche, le numéro de l'état du projet
+        (`state_version`, égal au `version` de `/api/state` : l'état complet n'est à relire que
+        s'il change) et l'identifiant de ce démarrage du moteur (`engine`, qui change quand le
+        moteur est relancé). Comme `health`, aucun verrou et aucune lecture du projet."""
+        job = self.job
+        return {
+            "ok": True,
+            "job": None if job is None else job.to_json(),
+            "state_version": self.version,
+            "engine": ENGINE_ID,
         }
 
     def require(self) -> pj.Project:
@@ -1446,6 +1465,8 @@ class Handler(BaseHTTPRequestHandler):
             self._local_only()
             if route == "/api/health" and method == "GET":
                 self._json(engine.health())
+            elif route == "/api/progress" and method == "GET":
+                self._json(engine.progress())
             elif route == "/api/state" and method == "GET":
                 self._json(engine.state())
             elif route == "/api/browse" and method == "GET":

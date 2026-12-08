@@ -249,21 +249,64 @@ export interface Browse {
   sep: string;
 }
 
-export async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const response = await fetch(url, {
-    method,
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await response.json().catch(() => ({ error: `réponse illisible (${response.status})` }));
-  if (!response.ok) throw new EngineError(data.error ?? `erreur ${response.status}`, data.code ?? "", data);
-  return data as T;
+/** Erreur d'un appel au moteur. `code` : code stable renvoyé par le moteur (`exists`, `busy`,
+ *  `not_found`…) pour reconnaître le cas sans lire le texte, ou `unreachable` quand la liaison
+ *  elle-même est perdue (aucune réponse) ; `status` : statut HTTP, 0 sans réponse ; `data` : le
+ *  reste de la réponse du moteur. */
+export class ApiError extends Error {
+  code: string;
+  status: number;
+  data: Record<string, unknown>;
+  constructor(message: string, code: string, status: number, data: Record<string, unknown> = {}) {
+    super(message);
+    this.code = code;
+    this.status = status;
+    this.data = data;
+  }
 }
 
-/** Erreur renvoyée par le moteur : message en français, et son code stable (`exists`, `busy`…)
- *  pour reconnaître le cas sans lire le texte. `data` : le reste de la réponse. */
-export class EngineError extends Error {
-  constructor(message: string, readonly code: string, readonly data: Record<string, unknown> = {}) {
-    super(message);
+/** Réponse de `GET /api/progress` : le moteur répond-il, et où en est son traitement ?
+ *  Légère : ni verrou ni lecture du projet côté moteur. */
+export interface Progress {
+  ok: boolean;
+  /** Traitement en cours ou dernier traitement (mêmes champs que `State.job`), sinon null. */
+  job: Job | null;
+  /** Numéro de l'état du projet (`State.version`) : l'état complet n'est à redemander que s'il change. */
+  state_version: number;
+  /** Identifiant de ce démarrage du moteur : il change quand le moteur a été relancé. */
+  engine: string;
+}
+
+/** Suivi de la liaison avec le moteur et filtre des états périmés, branchés par `store.ts`.
+ *  `seq` : numéro d'ordre de la demande, attribué à son envoi. */
+export const link = {
+  reached: (): void => {},
+  lost: (): void => {},
+  filter: (data: unknown, _seq: number): unknown => data,
+};
+let sequence = 0;
+
+export async function call<T>(method: string, url: string, body?: unknown, timeoutMs = 0): Promise<T> {
+  const seq = ++sequence;
+  const abort = timeoutMs ? new AbortController() : null;
+  const timer = abort ? window.setTimeout(() => abort.abort(), timeoutMs) : 0;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: abort?.signal,
+    });
+  } catch {
+    // aucune réponse : moteur arrêté, ou trop long à répondre
+    link.lost();
+    throw new ApiError("La liaison avec le moteur de Flouto est perdue.", "unreachable", 0);
+  } finally {
+    if (timer) window.clearTimeout(timer);
   }
+  link.reached();
+  const data = await response.json().catch(() => ({ error: `Réponse illisible du moteur (erreur ${response.status}).` }));
+  if (!response.ok) throw new ApiError(data.error ?? `Erreur ${response.status} du moteur.`, data.code ?? "", response.status, data);
+  return link.filter(data, seq) as T;
 }
