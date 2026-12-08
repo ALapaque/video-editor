@@ -8,8 +8,10 @@ rendu ne font aucun appel réseau. Licences : voir MODELS.md.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import sys
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -204,17 +206,85 @@ def batchable(spec: ModelSpec, path: Path) -> tuple[ModelSpec, Path]:
         return spec, path
 
 
-def _download(url: str, target: Path, sha256: str, label: str, size_mb: float) -> None:
-    """Télécharge un fichier et vérifie son empreinte ; rien n'est gardé si elle ne correspond pas."""
+# Délai d'attente (secondes) d'une connexion ou d'une lecture : une connexion qui se fige ne
+# bloque plus la tâche sans fin.
+TIMEOUT = 30
+# Tentatives par fichier ; chacune reprend là où la précédente s'est arrêtée.
+ATTEMPTS = 3
+CHUNK = 100_000
+
+
+class DownloadError(OSError):
+    """Téléchargement impossible (pas de réseau, site injoignable, connexion figée).
+
+    Le morceau déjà reçu est gardé : le prochain essai reprend là où celui-ci s'est arrêté.
+    """
+
+
+def _offline_message(label: str, exc: BaseException) -> str:
+    reason = getattr(exc, "reason", exc)
+    if isinstance(exc, urllib.error.HTTPError):
+        why = f"le site a répondu par une erreur ({exc.code})"
+    elif isinstance(reason, TimeoutError) or "timed out" in str(reason):
+        why = "la connexion ne répond plus"
+    else:
+        why = "pas de connexion à Internet, ou le site est injoignable"
+    return (
+        f"impossible de télécharger le modèle {label} : {why}. Il n'est téléchargé qu'une fois, "
+        "puis reste sur cet ordinateur. Vérifiez la connexion et réessayez : le téléchargement "
+        "reprendra là où il s'est arrêté."
+    )
+
+
+def _fetch(url: str, tmp: Path, label: str, size_mb: float) -> None:
+    """Un essai : complète `tmp` (reprise par une requête `Range` s'il existe déjà)."""
+    have = tmp.stat().st_size if tmp.exists() else 0
+    headers = {"User-Agent": "flouto"}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        response = urllib.request.urlopen(request, timeout=TIMEOUT)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 416 and have:  # rien au-delà de ce qu'on a : le fichier est complet
+            return
+        raise
+    with response:
+        resumed = bool(have) and response.status == 206
+        if not resumed:
+            have = 0  # le serveur renvoie tout le fichier : on repart de zéro
+        length = int(response.headers.get("Content-Length") or 0)
+        total = have + length if length else int(size_mb * 1e6)
+        progress = Progress(f"Téléchargement du modèle {label}", max(1, total // CHUNK), 0, unit="x 100 ko")
+        progress.done = have // CHUNK
+        with open(tmp, "ab" if resumed else "wb") as out:
+            while chunk := response.read(CHUNK):
+                out.write(chunk)
+                progress.step()
+        progress.clear()
+        if length and tmp.stat().st_size < have + length:
+            raise ConnectionError("téléchargement interrompu avant la fin")
+
+
+def _download(
+    url: str, target: Path, sha256: str, label: str, size_mb: float, tmp: Path | None = None
+) -> None:
+    """Télécharge un fichier et vérifie son empreinte ; rien n'est gardé si elle ne correspond pas.
+
+    Délai d'attente sur chaque lecture, reprise d'un téléchargement interrompu (y compris d'une
+    tâche à l'autre : le morceau reçu reste dans le fichier `.part`), message clair hors ligne.
+    L'empreinte SHA-256 est toujours vérifiée sur le fichier complet.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".part")
-    request = urllib.request.Request(url, headers={"User-Agent": "flouto"})
-    with urllib.request.urlopen(request) as response, open(tmp, "wb") as out:
-        total = int(response.headers.get("Content-Length") or size_mb * 1e6)
-        progress = Progress(f"Téléchargement du modèle {label}", max(1, total // 100_000), 0, unit="x 100 ko")
-        while chunk := response.read(100_000):
-            out.write(chunk)
-            progress.step()
+    tmp = tmp or target.with_name(target.name + ".part")
+    for attempt in range(ATTEMPTS):
+        try:
+            _fetch(url, tmp, label, size_mb)
+            break
+        except (OSError, http.client.HTTPException) as exc:  # hors ligne, délai, coupure…
+            refused = isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500
+            if refused or attempt == ATTEMPTS - 1:  # adresse refusée : inutile d'insister
+                raise DownloadError(_offline_message(label, exc)) from exc
     digest = _sha256(tmp)
     if digest != sha256:
         tmp.unlink()
@@ -242,24 +312,47 @@ def ensure_model(spec: ModelSpec) -> Path:
     path = models_dir() / f"{spec.name}.onnx"
     if path.exists():
         return path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".part")
-    request = urllib.request.Request(spec.url, headers={"User-Agent": "flouto"})
-    with urllib.request.urlopen(request) as response, open(tmp, "wb") as out:
-        total = int(response.headers.get("Content-Length") or spec.size_mb * 1e6)
-        steps = max(1, total // 100_000)
-        progress = Progress(f"Téléchargement du modèle {spec.name}", steps, 0, unit="x 100 ko")
-        while chunk := response.read(100_000):
-            out.write(chunk)
-            progress.step()
-    sys.stderr.write("\r" + " " * 100 + "\r")
+    _download(spec.url, path, spec.sha256, spec.name, spec.size_mb, tmp=path.with_suffix(".part"))
     print(f"Modèle {spec.name} téléchargé ({spec.size_mb:.0f} Mo).", file=sys.stderr)
-    digest = _sha256(tmp)
-    if digest != spec.sha256:
-        tmp.unlink()
-        raise RuntimeError(
-            f"empreinte inattendue pour {spec.name} : {digest} (attendu {spec.sha256}). "
-            "Le fichier téléchargé a été supprimé."
-        )
-    os.replace(tmp, path)
     return path
+
+
+def _file_sets() -> dict[str, list[tuple[str, str, str, float]]]:
+    """Modèles en plusieurs fichiers, téléchargés à la demande par leur module."""
+    from .contour import SAM_FILES
+
+    return {"sam2.1-tiny": SAM_FILES}
+
+
+def missing() -> list[tuple[str, float]]:
+    """Modèles de Flouto pas encore sur cet ordinateur : (nom, taille en Mo à télécharger)."""
+    folder = models_dir()
+    result = [(m.name, m.size_mb) for m in MODELS.values() if not (folder / f"{m.name}.onnx").exists()]
+    for name, files in _file_sets().items():
+        absent = [f for f in files if not (folder / name / f[0]).exists()]
+        if absent:
+            result.append((name, sum(f[3] for f in absent)))
+    return result
+
+
+def download_all() -> list[tuple[str, str | None]]:
+    """Prépare l'utilisation hors ligne : télécharge (et vérifie) tous les modèles de Flouto
+    qui manquent, et prépare la version « par lot » des modèles de plaques.
+
+    Continue après un échec ; renvoie, pour chaque modèle, (nom, `None` s'il est prêt, sinon
+    le message d'erreur). Seuls les téléchargements font un appel réseau.
+    """
+    results: list[tuple[str, str | None]] = []
+    for spec in MODELS.values():
+        try:
+            batchable(spec, ensure_model(spec))
+            results.append((spec.name, None))
+        except (OSError, RuntimeError) as exc:
+            results.append((spec.name, str(exc)))
+    for name, files in _file_sets().items():
+        try:
+            ensure_files(name, files)
+            results.append((name, None))
+        except (OSError, RuntimeError) as exc:
+            results.append((name, str(exc)))
+    return results

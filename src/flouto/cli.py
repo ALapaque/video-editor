@@ -8,6 +8,8 @@
     flouto report  PROJET           affiche les passages à vérifier
     flouto probe   VIDEO            affiche les caractéristiques d'une vidéo
     flouto info                     affiche l'accélération disponible sur cette machine
+    flouto models                   télécharge tous les modèles (utilisation hors ligne)
+    flouto journal                  affiche le chemin du journal et ses dernières lignes
 """
 
 from __future__ import annotations
@@ -351,6 +353,40 @@ def cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_models(args: argparse.Namespace) -> int:
+    """Prépare l'utilisation hors ligne : télécharge d'un coup tous les modèles qui manquent."""
+    from .models import download_all, missing, models_dir
+
+    absent = missing()
+    print(f"Dossier des modèles : {models_dir()}")
+    if not absent:
+        print("Tous les modèles sont déjà sur cet ordinateur : Flouto fonctionne sans Internet.")
+        return 0
+    total = sum(size for _, size in absent)
+    print(f"À télécharger : {len(absent)} modèle(s), environ {total:.0f} Mo.")
+    failed = [error for _, error in download_all() if error]
+    for error in failed:
+        print(f"Erreur : {error}", file=sys.stderr)
+    if failed:
+        print(f"{len(failed)} modèle(s) non téléchargé(s). Relancez la commande : "
+              "elle reprendra là où elle s'est arrêtée.")
+        return 1
+    print("Tous les modèles sont prêts : Flouto fonctionne désormais sans Internet.")
+    return 0
+
+
+def cmd_journal(args: argparse.Namespace) -> int:
+    from . import journal
+
+    print(f"Journal : {journal.log_path()}")
+    lines = journal.tail(args.lines)
+    if not lines:
+        print("(le journal est vide pour l'instant)")
+    for line in lines:
+        print(line)
+    return 0
+
+
 def _add_edit_options(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("montage")
     g.add_argument("--trim-start", type=parse_time, metavar="DUREE", help="durée à retirer au début (ex. 12.5 ou 0:12.5)")
@@ -479,20 +515,39 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("info", help="afficher l'accélération et les modèles disponibles")
     p.set_defaults(func=cmd_info)
+
+    p = sub.add_parser("models", help="préparer l'utilisation hors ligne : télécharger d'un coup tous les modèles")
+    p.set_defaults(func=cmd_models)
+
+    p = sub.add_parser("journal", help="afficher le chemin du journal du moteur et ses dernières lignes")
+    p.add_argument("-n", "--lignes", dest="lines", type=int, default=50, help="nombre de lignes (défaut : 50)")
+    p.set_defaults(func=cmd_journal)
     return parser
 
 
+# Commandes longues : elles ouvrent le journal du moteur (voir journal.py).
+LOGGED_COMMANDS = {"ui", "analyze", "render", "run", "batch", "measure", "train", "dataset", "dash", "models"}
+
+
 def main(argv: list[str] | None = None) -> int:
+    from . import journal
+
+    journal.ensure_streams()  # application sans console : aucune sortie ne doit manquer
     for stream in (sys.stdout, sys.stderr):  # consoles Windows : accents et flèches
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
+    if args.command in LOGGED_COMMANDS:
+        journal.setup(args.command)
+    log = journal.logger()
     try:
         return args.func(args)
     except KeyboardInterrupt:
+        log.info("Interrompu.")
         print("\nInterrompu.", file=sys.stderr)
         return 130
     except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        log.error("Erreur : %s", exc, exc_info=True)
         print(f"Erreur : {exc}", file=sys.stderr)
         return 1
 
