@@ -12,7 +12,7 @@ import type { ZoneTuple } from "../api";
 import Icon from "./Icon.vue";
 import { addIgnoreZone, confidence, confidenceInfo, removeBlur, snapshot } from "../extras";
 import { displayName, panels } from "../blurs";
-import { loop, objectHere, outline, rate, removeZone, resume, review, speeds } from "../review";
+import { appliedIds, loop, objectHere, outline, rate, removalText, REMOVE_CONFIRM_FROM, removeZone, resume, review, speeds } from "../review";
 import { cancelFine, fineNow, finePercent, mediaUrl, playback, preparingFine, QUALITY_NOTE, setQuality, shownQuality, type Quality } from "../playback";
 import {
   start,
@@ -642,7 +642,8 @@ function clickRemovable(clipId: string, id: number): boolean {
 function hoverAt(clientX: number, clientY: number): void {
   const s = current.value;
   if (!s || !canvas.value) return;
-  const hit = hitsNear(toSource({ clientX, clientY })).find((z) => clickRemovable(s.clip.id, z[7]));
+  // flous masqués : rien ne ressort, un clic ne retire rien
+  const hit = state.preview === "off" ? undefined : hitsNear(toSource({ clientX, clientY })).find((z) => clickRemovable(s.clip.id, z[7]));
   const id = hit ? hit[7] : null;
   if (id !== hoverId) {
     hoverId = id;
@@ -650,11 +651,51 @@ function hoverAt(clientX: number, clientY: number): void {
   }
 }
 
+/** Retire d'un clic le flou touché et ceux réunis avec lui. La tache quitte l'image tout de suite
+ *  si elle ne contient que des flous automatiques. */
+function removeHit(clipId: string, hit: ZoneTuple): void {
+  const key = `${clipId}:${hit[7]}`;
+  const group = hit[9] ?? [];
+  const allAuto = group.length > 1 && group.every((g) => clickRemovable(clipId, g));
+  if (clickRemovable(clipId, hit[7]) && (group.length <= 1 || allAuto)) hiding.add(key);
+  hoverId = null;
+  setCursor();
+  if (!state.playing) draw();
+  void removeBlur(clipId, hit[7], group).finally(() => {
+    hiding.delete(key);
+    if (!state.playing) draw();
+  });
+}
+
+/** Retrait de nombreux flous d'un seul clic, en attente de confirmation (lecture en pause). */
+const asking = ref<{ clip: string; hit: ZoneTuple; playing: boolean; count: number; note: string } | null>(null);
+function confirmRemove(): void {
+  const a = asking.value;
+  asking.value = null;
+  if (!a) return;
+  removeHit(a.clip, a.hit);
+  if (a.playing) void player.play();
+}
+function keepGroup(): void {
+  const a = asking.value;
+  asking.value = null;
+  if (a?.playing) void player.play();
+}
+// relecture quittée : la question n'a plus d'objet
+watch(() => state.clickRemoves, (on) => {
+  if (!on) asking.value = null;
+});
+
 /** Clic simple sans outil : sélectionne le flou sous le pointeur, ou le retire (« Un flou est en trop »). */
 function clickAt(p: { x: number; y: number }): void {
   const s = current.value;
   if (!s) return;
   const hits = hitsAt(p);
+  if ((review.sub === "extra" || state.clickRemoves) && state.preview === "off") {
+    // flous masqués : on ne voit pas ce qu'on toucherait, un clic (souvent pour mettre en pause) ne retire rien
+    notify("Les flous sont masqués : un clic ne retire rien. Remontrez-les pour retirer un flou en trop.");
+    return;
+  }
   if (review.sub === "extra") {
     if (hits.length) void removeZone(s.clip.id, hits[0][7]);
     else notify("Cliquez directement sur un flou entouré dans l'image.");
@@ -665,21 +706,20 @@ function clickAt(p: { x: number; y: number }): void {
     const near = hitsNear(p);
     const hit = near.find((z) => clickRemovable(s.clip.id, z[7])) ?? near[0];
     if (!hit) return;
-    const key = `${s.clip.id}:${hit[7]}`;
-    // il quitte l'image tout de suite (sauf s'il est réuni à d'autres flous, qui restent)
-    // Mode avancé : les flous réunis dans la même tache partent ensemble (l'assistant fait de
-    // même de son côté). La tache quitte l'image tout de suite si elle ne contient que des
-    // flous automatiques.
-    const group = state.mode === "simple" ? [] : (hit[9] ?? []);
-    const allAuto = group.length > 1 && group.every((g) => clickRemovable(s.clip.id, g));
-    if (clickRemovable(s.clip.id, hit[7]) && ((hit[9]?.length ?? 0) <= 1 || allAuto)) hiding.add(key);
-    hoverId = null;
-    setCursor();
-    if (!state.playing) draw();
-    void removeBlur(s.clip.id, hit[7], group).finally(() => {
-      hiding.delete(key);
-      if (!state.playing) draw();
-    });
+    // Les flous réunis dans la même tache partent ensemble, en une seule demande (donc une seule
+    // entrée dans l'historique, dans les deux modes : « Annuler » les remet tous). Au-delà d'un
+    // seuil, on demande d'abord confirmation, lecture en pause.
+    const group = hit[9] ?? [];
+    const ids = [hit[7], ...group.filter((g) => g !== hit[7] && clickRemovable(s.clip.id, g) && !trackById(s.clip.id, g)?.disabled)];
+    if (clickRemovable(s.clip.id, hit[7]) && appliedIds(s.clip.id, ids).length >= REMOVE_CONFIRM_FROM) {
+      const playing = state.playing;
+      pause();
+      hoverId = null;
+      setCursor();
+      asking.value = { clip: s.clip.id, hit, playing, ...removalText(s.clip.id, ids, "") };
+      return;
+    }
+    removeHit(s.clip.id, hit);
     return;
   }
   if (state.mode === "simple") return; // pas de sélection de flou dans l'assistant
@@ -850,6 +890,11 @@ function onKey(event: KeyboardEvent): void {
   if (state.jobOpen || state.pendingBlur || review.sheet || panels.shortcuts || playback.open) return; // un dialogue est ouvert : le clavier lui appartient
   const s = current.value;
   if (!s) return;
+  if (asking.value) {
+    // confirmation d'un retrait groupé à l'écran : Échap garde les flous, le reste attend la réponse
+    if (event.code === "Escape") keepGroup();
+    return;
+  }
   const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
   if (event.code === "Space") toggle();
   else if (event.code === "ArrowLeft") step(event.shiftKey ? -Math.round(s.fps) : -1);
@@ -1044,6 +1089,20 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
             aria-haspopup="dialog" :aria-expanded="playback.open" aria-label="Réglages de lecture"
             title="Réglages de lecture : qualité de l'image, affichage, son" @click="togglePanel"
           ><Icon name="gear" /></button>
+          <!-- assistant : flous masqués dans l'aperçu, rappelé en permanence (la légende n'existe qu'en mode avancé) -->
+          <div v-if="simple && clip.proxy && state.preview === 'off'" class="hidden-chip" role="status" data-hidden-chip>
+            <Icon name="eyeOff" :size="14" />Flous masqués
+            <button class="small" @click="state.preview = 'blur'">Les montrer</button>
+          </div>
+          <!-- retrait de nombreux flous d'un seul clic : confirmation, lecture en pause -->
+          <div v-if="asking" class="remove-ask" role="alertdialog" aria-modal="false" aria-labelledby="remove-ask-title" data-remove-ask @pointerdown.stop>
+            <strong id="remove-ask-title">Retirer {{ asking.count }} flous d'un coup ?</strong>
+            <span>Ces flous se touchent à l'image : un clic les retire tous ensemble. {{ asking.note }}</span>
+            <span class="row end">
+              <button data-remove-keep @click="keepGroup">Les garder</button>
+              <button class="danger" data-remove-confirm @click="confirmRemove">Retirer les {{ asking.count }} flous</button>
+            </span>
+          </div>
           <!-- aperçu net en préparation : visible même panneau fermé, puisque les modifications attendent -->
           <div v-if="simple && preparingFine && !playback.open" class="fine-chip" role="status" data-fine-chip>
             <span class="spinner small"></span>Aperçu net&nbsp;: {{ finePercent }}&nbsp;%
@@ -1233,6 +1292,18 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
 }
 .fine-chip button.small { height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12.5px; }
 .stage.zoomed .fine-chip { bottom: 46px; }
+.hidden-chip {
+  position: absolute; z-index: 2; left: 10px; top: 10px; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 5px 0 11px;
+  background: rgba(13, 14, 16, .88); border: 1px solid var(--accent-line); border-radius: 999px; font-size: 13.5px; white-space: nowrap;
+}
+.hidden-chip .icon { color: var(--accent); }
+.hidden-chip button.small { height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12.5px; }
+.remove-ask {
+  position: absolute; z-index: 3; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(380px, calc(100% - 24px));
+  display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; line-height: 1.4;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: 0 18px 50px rgba(0, 0, 0, .6);
+}
+.remove-ask > span:not(.row) { color: var(--dim); font-size: 13.5px; }
 .play-panel {
   position: fixed; z-index: 25; display: flex; flex-direction: column; gap: 14px; padding: 12px 14px 14px; overflow-y: auto;
   background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: 0 18px 50px rgba(0, 0, 0, .6);

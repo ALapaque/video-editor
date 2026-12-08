@@ -1,0 +1,104 @@
+"""Moteur d'essai pour les tests de l'interface : projet fabriqué, déjà « analysé », sans modèle.
+
+Usage : uv run python ui/e2e/serveur_essai.py [--ui DOSSIER_COMPILÉ]
+
+Tout est rangé dans un dossier temporaire neuf (vidéo, projet, FLOUTO_HOME, FLOUTO_MODELS) :
+aucun réseau, aucun modèle, rien n'est écrit chez l'utilisateur. Le moteur affiche sa ligne
+habituelle « FLOUTO_UI http://127.0.0.1:PORT/ », puis « FLOUTO_ESSAI {json} » qui décrit le
+projet (identifiants des flous, temps de l'image où les flous se touchent) pour les tests.
+
+Le projet contient de quoi exercer les règles « zéro fuite » de l'interface :
+- un groupe de 7 visages qui se touchent à l'image (une seule tache à l'écran), dont un présent
+  sur toute la vidéo (les autres : 8 premières secondes) ;
+- deux plaques qui se touchent (petit groupe) ;
+- trois visages vus mais non floutés (score sous le minimum) ;
+- une zone suivie (« compteur »).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ui", help="dossier de l'interface compilée à servir (défaut : celle du paquet)")
+    args = parser.parse_args()
+
+    work = Path(tempfile.mkdtemp(prefix="flouto-e2e-"))
+    # Avant tout import du moteur : dossiers de l'application et des modèles isolés.
+    os.environ["FLOUTO_HOME"] = str(work / "home")
+    os.environ["FLOUTO_MODELS"] = str(work / "modeles")
+    sys.path.insert(0, str(ROOT / "tests"))
+    sys.path.insert(0, str(ROOT / "src"))
+
+    from conftest import make_project, make_video
+    from flouto import project as pj
+    from flouto import server
+    from flouto.analyze import refresh_review
+
+    if args.ui:
+        server.UI_DIR = Path(args.ui).resolve()
+
+    frames = 300  # 10 s à 30 images par seconde
+    video = make_video(work / "trajet.mp4", frames=frames, size=(640, 360))
+    project = make_project(work, video)
+    project.path = work / "trajet.flouto.json"
+    clip = project.clips[0]
+    info = clip.video
+    step = (info.end_pts - info.start_pts) / info.frames
+
+    def pts(i: int) -> int:
+        return round(info.start_pts + i * step)
+
+    def track(tid: int, kind: str, box: tuple[int, int, int, int], first: int, last: int, score: float, **extra) -> pj.Track:
+        x1, y1, x2, y2 = box
+        obs = [[pts(i), x1, y1, x2, y2, score] for i in range(first, last + 1)]
+        return pj.Track(id=tid, kind=kind, obs=obs, **extra)
+
+    tracks: list[pj.Track] = []
+    # Groupe de 7 visages côte à côte, qui se chevauchent : une seule tache à l'écran.
+    # Le premier est présent sur toute la vidéo, les autres pendant les 8 premières secondes.
+    group = list(range(1, 8))
+    for k, tid in enumerate(group):
+        x = 120 + 22 * k
+        first, last = (0, frames - 1) if k == 0 else (0, 240)
+        tracks.append(track(tid, "face", (x, 120, x + 30, 160), first, last, 0.72 + 0.015 * k))
+    # Deux plaques qui se touchent, toute la vidéo.
+    pair = [8, 9]
+    tracks.append(track(8, "plate", (430, 260, 480, 280), 0, frames - 1, 0.9))
+    tracks.append(track(9, "plate", (450, 262, 500, 282), 0, frames - 1, 0.88))
+    # Détections non floutées : score sous le minimum des visages.
+    weak = [10, 11, 12]
+    for k, tid in enumerate(weak):
+        tracks.append(track(tid, "face", (40 + 60 * k, 20, 70 + 60 * k, 55), 0, frames - 1, 0.25))
+    # Zone suivie (« compteur »), désignée par l'utilisateur.
+    dash = 13
+    tracks.append(track(dash, "dash", (520, 20, 620, 80), 0, frames - 1, 1.0, source="tracker", label="compteur",
+                        span=[pts(0), pts(frames - 1)]))
+
+    project.analysis[clip.id] = pj.ClipAnalysis(
+        signature=project.analysis_settings.signature(),
+        analyzed=[[info.start_pts, info.end_pts]],
+        tracks=tracks,
+        confirmed=2,
+    )
+    refresh_review(project)
+    pj.save(project)
+
+    print("FLOUTO_ESSAI " + json.dumps({
+        "dir": str(work), "project": str(project.path), "clip": clip.id, "width": info.width, "height": info.height,
+        "group": group, "pair": pair, "weak": weak, "dash": dash, "duration": frames / 30,
+    }), flush=True)
+    server.serve(project.path, port=0, open_browser=False)
+
+
+if __name__ == "__main__":
+    main()

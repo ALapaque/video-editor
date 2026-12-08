@@ -2,9 +2,9 @@
 // flou ajouté qui suit, relecture mémorisée, capture, vignettes, récents, ménage, profil.
 // Couche commune aux deux modes : les composants l'importent, sans la dupliquer.
 
-import { call, type ExportPreset, type Preset, type Recent, type RenderOptions, type Storage, type State, type Track, type Tune } from "./api";
+import { call, EngineError, type ExportPreset, type Preset, type Recent, type RenderOptions, type Storage, type State, type Track, type Tune } from "./api";
 import { computed } from "vue";
-import { busy, mapRange, notify, project, refresh, send, start, state, trackById } from "./store";
+import { apply, busy, mapRange, notify, project, refresh, send, start, state, trackById } from "./store";
 
 // --- Annuler / rétablir -------------------------------------------------------
 
@@ -189,12 +189,31 @@ export const exportPresets: { id: ExportPreset; label: string; text: string }[] 
   { id: "leger", label: "Fichier léger", text: "1280 pixels au plus : pour envoyer par messagerie." },
 ];
 
-export async function render(options: RenderOptions): Promise<void> {
-  await start("/api/render", options);
+/** Le moteur a refusé l'export : le fichier de sortie existe déjà (`path`). `suggested` : nom libre
+ *  proposé à la place. L'appelant demande « Ce fichier existe déjà : le remplacer ? ». */
+export interface OutputExists {
+  path: string;
+  suggested: string;
+}
+
+/** Lance l'export. Ne remplace jamais un fichier existant sans `overwrite: true` : ce refus (reconnu
+ *  par son code, `exists`) est renvoyé sans message, les autres erreurs sont affichées. */
+export async function render(options: RenderOptions): Promise<OutputExists | null> {
+  try {
+    apply(await call<State>("POST", "/api/render", options));
+  } catch (error) {
+    if (error instanceof EngineError && error.code === "exists") {
+      return { path: String(error.data.path ?? options.output), suggested: String(error.data.suggested ?? "") };
+    }
+    notify((error as Error).message, "error");
+    return null;
+  }
+  void refresh();
+  return null;
 }
 
 /** Exporte un court extrait autour de l'instant `around` (secondes du montage) pour contrôler
- *  le résultat réel avant le rendu complet. */
+ *  le résultat réel avant le rendu complet. Un extrait remplace librement l'extrait précédent. */
 export async function renderExtract(output: string, around: number, duration = 10, options: Partial<RenderOptions> = {}): Promise<void> {
   await render({ ...options, output, window: { start: Math.max(0, around - duration / 2), duration } });
 }

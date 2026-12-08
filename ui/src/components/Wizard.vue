@@ -9,20 +9,20 @@
 // Tout ce qui est facultatif (réglages habituels, type de vidéo, planche des flous, extrait
 // d'essai…) se passe d'un clic sur le bouton principal : le chemin court mène toujours à la vidéo.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { call, type ExportPreset, type Job, type Preset, type RenderOptions, type Tune, type ZoneTuple } from "../api";
+import { call, type ExportPreset, type Job, type Preset, type RenderOptions, type Tune } from "../api";
 import { batch, batchItemText, batchPercent, batchRunning, openBatch } from "../batch";
 import {
   appliedBlurs, applyTune, exportPresets, followBlur, formatDuration, measureEstimate, neverBlurHere, presetInfo,
-  removeSimilar, render, renderExtract, restoreRemoved, saveProfile, saveSweep, setBlurSpan, setPreset, setTracksDisabled, thumbUrl, tuneGain, tuneSuggestion, undo,
+  removeSimilar, render, renderExtract, restoreRemoved, type OutputExists, saveProfile, saveSweep, setBlurSpan, setPreset, thumbUrl, tuneGain, tuneSuggestion, undo,
 } from "../extras";
 import { playback } from "../playback";
 import {
   addMark, currentEntry, currentIndex, droppedInPassage, entries, explain, extra, forceZone, leave, loop, markEntries, next, objectHere,
-  previous, relocate, remaining, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
+  previous, relocate, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
 } from "../review";
 import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
-  setMode, start, state, time, trackById, zonesSteady,
+  setMode, start, state, time, trackById,
 } from "../store";
 import { clock, dayText, drop, droppedFile, hands, rememberHand, wiz, type Screen } from "../wizard";
 import BatchDialog from "./BatchDialog.vue";
@@ -50,6 +50,12 @@ const step = computed(() => {
   const n = stepOf[wiz.screen];
   return noAnalysis.value && n >= 5 ? n - 1 : n;
 });
+/** L'étape de vérification est derrière nous sans être complète (« Passer cette étape ») : elle est
+ *  marquée « passée », jamais ✓. */
+function skipped(n: number): boolean {
+  const verify = noAnalysis.value ? 4 : 5;
+  return n === verify && step.value > verify && !!p.value && (!remaining.value.swept || remaining.value.marks + remaining.value.risks > 0);
+}
 
 const picker = ref(false);
 const storageOpen = ref(false);
@@ -988,15 +994,15 @@ function rewind(): void {
 
 // Bandeau « Flou retiré » (state.lastRemoved, rempli par le lecteur à chaque clic sur un flou) :
 // il s'efface seul après quelques secondes, ou au retrait suivant. Même règles que le bandeau du
-// mode avancé (RemovedBar), présenté en colonne à côté de la vidéo, et il compte une tache de
-// plusieurs flous réunis pour ce qu'on en voit : un flou.
+// mode avancé (RemovedBar), présenté en colonne à côté de la vidéo. Il compte tous les flous
+// retirés, y compris ceux d'une tache de plusieurs flous réunis (le vrai nombre).
 const REMOVED_MS = 8000;
 let removedHeld = false; // pointeur ou clavier sur le bandeau : il reste affiché
 const removed = computed(() => (wiz.screen === "verify" && (vphase.value === "sweep" || watching()) ? state.lastRemoved : null));
-/** Flous réunis dans la tache cliquée (voir `wholeBlur`) : à l'écran, c'est un seul flou. */
-const blobSize = ref(1);
-/** Nombre de flous retirés, tels qu'on les voit : la tache cliquée, plus ceux retirés « au même endroit ». */
-const removedCount = computed(() => (removed.value ? Math.max(1, wereBlurs(removed.value.clip, removed.value.ids) - blobSize.value + 1) : 0));
+/** Nombre de flous retirés : toute la tache cliquée, plus ceux retirés « au même endroit ». */
+const removedCount = computed(() => (removed.value ? Math.max(1, wereBlurs(removed.value.clip, removed.value.ids)) : 0));
+/** Le même retrait en clair : « 7 flous retirés », « dont un présent sur toute la vidéo ». */
+const removedInfo = computed(() => (removed.value ? removalText(removed.value.clip, removed.value.ids, removed.value.name) : { title: "", detail: "" }));
 /** Flous encore en place au même endroit. */
 const similarCount = computed(() => (removed.value ? wereBlurs(removed.value.clip, removed.value.similar) : 0));
 /** Parmi ces flous, combien étaient vraiment appliqués : le moteur range aussi « au même endroit »
@@ -1020,38 +1026,9 @@ function holdRemoved(on: boolean): void {
 watch(() => state.lastRemoved, (last) => {
   if (!last) removedHeld = false;
   armRemoved();
-  if (last?.ids.length === 1) {
-    blobSize.value = 1;
-    void wholeBlur(last);
-  }
 });
-// Un flou affiché peut réunir plusieurs flous qui se touchent : à l'écran, une seule tache, que le
-// lecteur entoure en entier au survol. Il n'en retire pourtant qu'un par clic ; l'assistant retire
-// les autres dans la foulée, pour que « cliquez dessus, il disparaît » soit vrai. Les flous de
-// l'image sont relevés à l'appui du bouton de la souris.
-let pressed: { clip: string; zones: ZoneTuple[] } | null = null;
-function notePress(): void {
-  const s = current.value;
-  pressed = state.clickRemoves && s ? { clip: s.clip.id, zones: zonesSteady(s.clip.id, state.frame) ?? [] } : null;
-}
-async function wholeBlur(last: NonNullable<typeof state.lastRemoved>): Promise<void> {
-  const zone = pressed?.clip === last.clip ? pressed.zones.find((z) => (z[9] ?? [z[7]]).includes(last.ids[0])) : undefined;
-  pressed = null;
-  const others = (zone?.[9] ?? []).filter((id) => {
-    const t = trackById(last.clip, id);
-    return id !== last.ids[0] && !!t && (t.source === "auto" || !!t.reacquired) && !t.disabled;
-  });
-  if (!others.length) return;
-  await setTracksDisabled(last.clip, others, true);
-  if (state.lastRemoved !== last) {
-    // « Annuler » cliqué entre-temps : toute la tache revient ; un autre retrait a suivi : rien de plus à dire
-    if (!trackById(last.clip, last.ids[0])?.disabled) await setTracksDisabled(last.clip, others, false);
-    return;
-  }
-  if (others.some((id) => !trackById(last.clip, id)?.disabled)) return; // refusé : le message est affiché
-  blobSize.value = others.length + 1;
-  state.lastRemoved = { ...last, ids: [...last.ids, ...others], similar: last.similar.filter((id) => !others.includes(id)) };
-}
+// Un flou affiché peut réunir plusieurs flous qui se touchent : à l'écran, une seule tache. Le
+// lecteur les retire tous d'un clic, en une seule demande (une seule action à annuler).
 /** « Ne plus jamais flouter cet endroit » : c'est dit, avec ce que cela implique et comment revenir en arrière. */
 async function never(): Promise<void> {
   await neverBlurHere();
@@ -1164,7 +1141,11 @@ function toggle(): void {
 // --- 6. Enregistrer ----------------------------------------------------------------------
 const EXTRACT_S = 10; // durée de l'extrait d'essai
 const presetQuality: Record<ExportPreset, number> = { source: 80, youtube: 90, social: 75, leger: 60 }; // qualité de chaque format, comme dans le moteur
-const form = reactive({ output: "", quality: 80 });
+// `proposed` : nom donné par le moteur ; tant que l'utilisateur ne l'a pas changé, il suit le nom libre
+const form = reactive({ output: "", quality: 80, proposed: "" });
+/** Le fichier à créer existe déjà : le moteur a refusé de le remplacer sans confirmation. */
+const clash = ref<OutputExists | null>(null);
+watch(() => form.output, () => (clash.value = null));
 const options = ref(false);
 const confirmed = ref(false);
 const revealError = ref("");
@@ -1172,10 +1153,14 @@ const stopped = ref(false);
 const extracting = ref(false); // le traitement en cours (ou le dernier) est l'extrait d'essai
 function initExport(): void {
   const base = (p.value?.name ?? "video").replace(/\.(flouto|motoblur)\.json$/, "").replace(/\.json$/, "");
+  // nom proposé d'emblée : un nom libre, donné par le moteur (`trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…)
+  const free = p.value?.default_output || `${base}_floute.mp4`;
   if (!form.output || wiz.exportFor !== p.value?.path) {
-    form.output = `${base}_floute.mp4`;
+    form.output = free;
     form.quality = presetQuality[wiz.format];
-  }
+  } else if (form.output === form.proposed) form.output = free; // pas changé à la main : il reste libre
+  form.proposed = free;
+  clash.value = null;
   wiz.exportFor = p.value?.path ?? "";
   confirmed.value = false;
   stopped.value = false;
@@ -1215,15 +1200,25 @@ const leftText = computed(() => {
   if (risks) parts.push(`Le logiciel a peut-être laissé quelque chose visible à ${plural(risks, "endroit", "endroits")}.`);
   return parts.join(" ");
 });
-const canExport = computed(() => exportReady.value && (leftCount.value === 0 || confirmed.value));
+/** Vérification incomplète : relecture non faite, endroits signalés ou alertes en attente. Comme
+ *  en mode avancé, il faut alors cocher « Je crée la vidéo quand même ». */
+const unchecked = computed(() => !remaining.value.swept || leftCount.value > 0);
+const canExport = computed(() => exportReady.value && (!unchecked.value || confirmed.value));
 /** L'extrait n'a de sens que si la vidéo est nettement plus longue que lui. */
 const canExtract = computed(() => exportReady.value && duration.value >= EXTRACT_S * 2);
-function exportVideo(): void {
+function exportVideo(overwrite = false): void {
   if (!canExport.value) return;
   wiz.launchedExport = true;
+  wiz.unchecked = remainingList(); // rappelé sur l'écran final
   stopped.value = false;
   extracting.value = false;
-  void render({ output: form.output.trim(), ...renderOptions() });
+  void render({ output: form.output.trim(), ...renderOptions(), ...(overwrite ? { overwrite: true } : {}) }).then((exists) => (clash.value = exists));
+}
+/** Autre issue au fichier qui existe déjà : créer la vidéo sous le nom libre proposé par le moteur. */
+function useFree(): void {
+  if (!clash.value?.suggested) return;
+  form.output = clash.value.suggested;
+  exportVideo();
 }
 /** Dix secondes prises au milieu de la vidéo : le résultat réel, sans attendre toute la création. */
 function exportExtract(): void {
@@ -1470,9 +1465,13 @@ onBeforeUnmount(() => {
     <header class="wiz-top">
       <span class="brand"><Logo /><strong>Flouto</strong></span>
       <ol class="wsteps" aria-label="Étapes">
-        <li v-for="(label, i) in steps" :key="label" class="wstep" :class="{ current: step === i + 1, done: step > i + 1 }" :aria-current="step === i + 1 ? 'step' : undefined">
-          <span class="step-num"><Icon v-if="step > i + 1" name="check" :size="12" /><template v-else>{{ i + 1 }}</template></span>
-          <span class="wstep-label">{{ label }}</span>
+        <li
+          v-for="(label, i) in steps" :key="label" class="wstep" :class="{ current: step === i + 1, done: step > i + 1 && !skipped(i + 1), skipped: skipped(i + 1) }"
+          :aria-current="step === i + 1 ? 'step' : undefined" :data-step-skipped="skipped(i + 1) || undefined"
+          :title="skipped(i + 1) ? `${label} : étape passée, la vérification n'est pas complète` : undefined"
+        >
+          <span class="step-num"><Icon v-if="skipped(i + 1)" name="alert" :size="12" /><Icon v-else-if="step > i + 1" name="check" :size="12" /><template v-else>{{ i + 1 }}</template></span>
+          <span class="wstep-label">{{ label }}<small v-if="skipped(i + 1)"> · passée</small></span>
         </li>
       </ol>
       <button
@@ -1497,7 +1496,7 @@ onBeforeUnmount(() => {
       <button v-if="canBack && !withVideo" class="wiz-back quiet" data-back title="Revenir à l'écran précédent (Échap)" @click="back"><Icon name="arrowLeft" />Retour</button>
 
       <!-- Vidéo et commandes : seulement sur les écrans qui en ont besoin -->
-      <div v-if="withVideo" class="wiz-stage" :style="stageStyle" @pointerdown.capture="notePress">
+      <div v-if="withVideo" class="wiz-stage" :style="stageStyle">
         <Player simple :style="playerStyle" />
         <div ref="underEl" class="wiz-under">
           <template v-if="wiz.screen === 'trim' && trimClip">
@@ -1933,7 +1932,7 @@ onBeforeUnmount(() => {
               >
                 <p>
                   <Icon name="check" />
-                  <span class="grow"><strong>{{ removedCount > 1 ? `${removedCount} flous retirés` : "Flou retiré" }}</strong><small v-if="removedCount === 1">{{ removed.name }}</small></span>
+                  <span class="grow"><strong>{{ removedInfo.title }}</strong><small>{{ removedInfo.detail }}</small></span>
                   <button class="small" data-restore :disabled="busy" @click="restoreRemoved()">Annuler</button>
                 </p>
               </div>
@@ -2012,7 +2011,7 @@ onBeforeUnmount(() => {
             >
               <p>
                 <Icon name="check" />
-                <span class="grow"><strong>{{ removedCount > 1 ? `${removedCount} flous retirés` : "Flou retiré" }}</strong><small v-if="removedCount === 1">{{ removed.name }}</small></span>
+                <span class="grow"><strong>{{ removedInfo.title }}</strong><small>{{ removedInfo.detail }}</small></span>
                 <button class="small" data-restore :disabled="busy" @click="restoreRemoved()">Annuler</button>
               </p>
               <button
@@ -2146,17 +2145,17 @@ onBeforeUnmount(() => {
             </p>
             <p v-if="needsAnalysis" class="wiz-note shown warn"><Icon name="alert" />La vidéo a changé depuis l'analyse : il faut l'analyser à nouveau avant de l'enregistrer.</p>
             <p v-else-if="p.problem" class="wiz-error">{{ p.problem }}</p>
-            <div v-else-if="leftCount" class="unchecked wiz-unchecked" data-left>
-              <p>
+            <div v-else-if="unchecked" class="unchecked wiz-unchecked" data-left>
+              <p v-if="leftCount">
                 <Icon name="alert" /><span><strong>{{ leftText }}</strong>{{ remaining.risks ? "" : " Quelque chose peut rester lisible dans la vidéo." }}</span>
                 <button class="small" data-see-left @click="seeLeft">{{ leftCount > 1 ? "Les regarder" : "Le regarder" }}</button>
               </p>
+              <p v-if="!remaining.swept" data-unwatched>
+                <Icon name="alert" /><span><strong>Vous n'avez pas regardé la vidéo en entier.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
+                <button class="small" @click="watchAll">La regarder</button>
+              </p>
               <label class="check"><input v-model="confirmed" type="checkbox" data-confirm /> Je crée la vidéo quand même</label>
             </div>
-            <p v-if="!needsAnalysis && !p.problem && !remaining.swept" class="wiz-note shown wiz-unwatched" data-unwatched>
-              <Icon name="info" /><span>Vous n'avez pas regardé la vidéo en entier. {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
-              <button class="small" @click="watchAll">La regarder</button>
-            </p>
             <p v-if="stopped" class="wiz-note shown"><Icon name="info" />La création a été arrêtée. Aucune vidéo n'a été enregistrée.</p>
             <div v-if="wiz.extract" class="wiz-extract" data-extract role="status">
               <p><Icon name="check" /><span><strong>L'extrait est prêt.</strong> Regardez-le, puis créez la vidéo entière.</span></p>
@@ -2181,9 +2180,17 @@ onBeforeUnmount(() => {
               <input v-model.number="form.quality" type="range" min="40" max="100" step="5" />
               <span class="split dim"><small>Fichier plus léger</small><small>Meilleure image</small></span>
             </label>
+            <!-- le moteur refuse de remplacer un fichier sans confirmation (code « exists ») -->
+            <div v-if="clash" class="unchecked wiz-unchecked" role="alert" data-exists>
+              <p><Icon name="alert" /><span><strong>Ce fichier existe déjà : le remplacer ?</strong> <span class="mono">{{ clash.path }}</span></span></p>
+              <p class="wiz-exists-actions">
+                <button v-if="clash.suggested" class="small" data-exists-free :disabled="busy" @click="useFree">Enregistrer sous « {{ clash.suggested }} »</button>
+                <button class="small danger" data-exists-replace :disabled="busy" @click="exportVideo(true)">Le remplacer</button>
+              </p>
+            </div>
             <div class="wiz-actions">
               <button v-if="needsAnalysis" class="primary big" data-primary @click="show('analyse')">Analyser la vidéo<Icon name="arrowRight" :size="18" /></button>
-              <button v-else class="primary big" data-primary :disabled="!canExport" @click="exportVideo"><Icon name="export" :size="18" />Créer la vidéo floutée</button>
+              <button v-else class="primary big" data-primary :disabled="!canExport" @click="exportVideo()"><Icon name="export" :size="18" />Créer la vidéo floutée</button>
               <button v-if="canExtract" class="big" data-try :disabled="busy" @click="exportExtract">Essayer d'abord sur 10 secondes</button>
             </div>
             <p v-if="canExtract" class="wiz-hint">L'essai crée un court extrait, pris au milieu de la vidéo : vous voyez le vrai résultat sans attendre la vidéo entière.</p>
@@ -2196,6 +2203,9 @@ onBeforeUnmount(() => {
           <h1>Votre vidéo est prête</h1>
           <p class="wiz-lead">Elle a été enregistrée ici :</p>
           <p class="wiz-path mono" tabindex="0">{{ wiz.output }}</p>
+          <p v-if="wiz.unchecked.length" class="wiz-note shown warn" data-unchecked-done role="note">
+            <Icon name="alert" /><span>Elle a été créée sans vérification complète ({{ wiz.unchecked.join(", ") }}). Regardez-la avant de la partager.</span>
+          </p>
           <p v-if="revealError" class="wiz-note shown warn" role="alert"><Icon name="alert" /><span>Le dossier n'a pas pu s'ouvrir tout seul. Votre vidéo est bien à l'emplacement indiqué ci-dessus.<small class="dim">{{ revealError }}</small></span></p>
           <div class="wiz-actions">
             <button class="primary big" data-primary @click="reveal()"><Icon name="folderOpen" :size="18" />Ouvrir le dossier</button>
@@ -2336,6 +2346,8 @@ onBeforeUnmount(() => {
 .wiz-unwatched span { flex: 1; min-width: 0; }
 .wiz-unwatched button.small, .wiz-unchecked button.small { flex: none; height: 32px; padding: 0 12px; font-size: 14px; }
 .wiz-unchecked p span { flex: 1; min-width: 0; }
+.wiz-unchecked p.wiz-exists-actions { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.wiz-unchecked .mono { overflow-wrap: anywhere; }
 .wiz-extract { align-self: stretch; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 14px; background: rgba(74, 222, 128, .08); border: 1px solid rgba(74, 222, 128, .4); border-radius: var(--r-md); font-size: 15px; }
 .wiz-extract p { display: flex; gap: 9px; }
 .wiz-extract p .icon { margin-top: 4px; color: var(--face); }

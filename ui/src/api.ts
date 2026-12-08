@@ -115,6 +115,9 @@ export interface Project {
   history: { undo: string | null; redo: string | null };
   /** Dernière estimation de durée d'analyse encore valable (null : pas mesurée ou périmée). */
   estimate: Estimate | null;
+  /** Nom libre proposé pour la vidéo floutée, relatif au dossier du projet (`trajet_floute.mp4`,
+   *  sinon `trajet_floute_2.mp4`…). */
+  default_output?: string;
 }
 
 /** "perso" : réglages de détection modifiés à la main, qui ne correspondent à aucun préréglage. */
@@ -160,6 +163,8 @@ export interface RenderOptions {
   debug?: boolean;
   /** Extrait de contrôle : début et durée, en secondes du montage. Le fichier prend le suffixe « _extrait ». */
   window?: { start: number; duration: number };
+  /** Remplacer le fichier de sortie s'il existe déjà (sinon le moteur refuse : code `exists`). */
+  overwrite?: boolean;
 }
 
 export interface Job {
@@ -251,6 +256,14 @@ export async function call<T>(method: string, url: string, body?: unknown): Prom
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({ error: `réponse illisible (${response.status})` }));
-  if (!response.ok) throw new Error(data.error ?? `erreur ${response.status}`);
+  if (!response.ok) throw new EngineError(data.error ?? `erreur ${response.status}`, data.code ?? "", data);
   return data as T;
+}
+
+/** Erreur renvoyée par le moteur : message en français, et son code stable (`exists`, `busy`…)
+ *  pour reconnaître le cas sans lire le texte. `data` : le reste de la réponse. */
+export class EngineError extends Error {
+  constructor(message: string, readonly code: string, readonly data: Record<string, unknown> = {}) {
+    super(message);
+  }
 }
