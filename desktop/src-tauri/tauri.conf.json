@@ -41,9 +41,14 @@
     "licenseFile": "../../LICENSE",
     "macOS": {
       "signingIdentity": "-",
-      "minimumSystemVersion": "12.0"
+      "minimumSystemVersion": "14.0"
     },
-    "shortDescription": "Floutage automatique et montage simple pour vidéos moto",
+    "windows": {
+      "nsis": {
+        "languages": ["French", "English"]
+      }
+    },
+    "shortDescription": "Floutage automatique et montage simple de vidéos",
     "category": "Video",
     "createUpdaterArtifacts": true
   },

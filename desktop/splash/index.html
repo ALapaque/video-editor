@@ -11,6 +11,13 @@
       h1 { margin: 6px 0 0; font-size: 26px; font-weight: 680; letter-spacing: -.025em; line-height: 1.1; }
       p { margin: 0; color: #a3aab4; max-width: 520px; text-align: center; white-space: pre-wrap; }
       .spinner { width: 22px; height: 22px; margin-top: 6px; border: 3px solid #3a4048; border-top-color: #f5a623; border-radius: 50%; animation: spin .8s linear infinite; }
+      .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 4px; }
+      button { font: inherit; font-weight: 600; padding: 7px 16px; border-radius: 8px; cursor: pointer; }
+      #retry { background: #f5a623; color: #1b1203; border: 0; }
+      #log-open { background: transparent; color: #eceef1; border: 1px solid #3a4048; }
+      button:focus-visible { outline: 2px solid #eceef1; outline-offset: 2px; }
+      #log { font-size: 12px; color: #7d8590; user-select: text; -webkit-user-select: text; word-break: break-all; }
+      [hidden] { display: none !important; }
       @keyframes spin { to { transform: rotate(360deg); } }
       @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
       @media (prefers-reduced-motion: reduce) { main { animation: none; } .spinner { animation-duration: 1.6s; } }
@@ -35,13 +42,35 @@
       <h1>Flouto</h1>
       <p id="status">Démarrage du moteur…</p>
       <div id="spinner" class="spinner" role="presentation"></div>
+      <p id="log" hidden></p>
+      <div class="actions">
+        <button id="retry" type="button" hidden></button>
+        <button id="log-open" type="button" hidden>Ouvrir le dossier du journal</button>
+      </div>
     </main>
     <script>
-      // Le programme hôte remplace ce texte si le moteur ne démarre pas : l'attente est alors finie.
-      window.motoBlurStatus = (text) => {
-        document.getElementById("status").textContent = text;
-        document.getElementById("spinner").style.display = "none";
+      // Cette page n'a aucun droit sur l'application. L'application l'informe de l'état du
+      // moteur par `floutoEtat` ; les boutons naviguent vers `?reessayer` ou `?journal`,
+      // navigations que l'application intercepte et annule.
+      const $ = (id) => document.getElementById(id);
+      window.floutoEtat = (texte, bouton, journal) => {
+        $("status").textContent = texte;
+        $("spinner").hidden = Boolean(bouton);
+        $("retry").hidden = !bouton;
+        $("retry").textContent = bouton || "";
+        $("log").hidden = !journal;
+        $("log").textContent = journal ? "Journal : " + journal : "";
+        $("log-open").hidden = !journal;
+        if (bouton) $("retry").focus();
       };
+      const demander = (action) => {
+        location.href = location.pathname + "?" + action + "=" + Date.now();
+      };
+      $("retry").addEventListener("click", () => {
+        window.floutoEtat("Démarrage du moteur…", null, null);
+        demander("reessayer");
+      });
+      $("log-open").addEventListener("click", () => demander("journal"));
     </script>
   </body>
 </html>
