@@ -5,20 +5,25 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { startEngine, openUi, disabledIds, until, clickSource } = require("./outils.cjs");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const MODES = ["simple", "advanced"];
 // Le groupe de 7 visages qui se touchent (une seule tache à l'écran), en pixels de l'image source.
 const GROUP_BOX = [120, 120, 282, 160];
 
-/** Un moteur neuf et l'interface ouverte dans le mode voulu ; tout est fermé à la fin. */
-async function session(mode, work) {
+/** Un moteur neuf et l'interface ouverte dans le mode voulu ; tout est fermé à la fin.
+ *  `prepare(engine)` : préparation du dossier du projet avant l'ouverture de l'interface. */
+async function session(mode, work, prepare) {
   const engine = await startEngine();
-  const ui = await openUi(engine, { mode });
+  let ui;
   try {
+    if (prepare) await prepare(engine);
+    ui = await openUi(engine, { mode });
     await work({ engine, page: ui.page, mode });
     assert.deepEqual(ui.errors, [], "aucune erreur de script dans la page");
   } finally {
-    await ui.close();
+    await ui?.close();
     await engine.stop();
   }
 }
@@ -153,6 +158,61 @@ for (const mode of MODES) {
       assert.equal(await debugBox().isChecked(), false, "la case est décochée à la réouverture");
       assert.equal((await create.innerText()).trim(), "Exporter");
     }));
+
+  test(`I8 (${mode}) : le nom proposé est libre ; un fichier existant n'est remplacé qu'après l'avoir demandé`, () => {
+    let existing;
+    return session(mode, async ({ engine, page }) => {
+      // Le cas est reconnu par son code (« exists ») : le texte du moteur est remplacé ici par un autre.
+      await page.route("**/api/render", async (route) => {
+        const response = await route.fetch();
+        if (response.status() !== 409) return route.fulfill({ response });
+        const body = await response.json();
+        return route.fulfill({ response, json: { ...body, error: "texte quelconque" } });
+      });
+      const renders = [];
+      page.on("request", (r) => r.url().endsWith("/api/render") && renders.push(r.postDataJSON()));
+      const { create, confirm } = await openExportUnchecked(page, mode);
+      const name = mode === "simple" ? page.locator(".wiz-field input[type=text]") : page.locator(".export-dialog input[type=text]");
+      assert.equal(await name.inputValue(), "trajet_floute_2.mp4", "nom libre proposé d'emblée");
+      await confirm.check();
+      // nom d'un fichier existant : le moteur refuse, l'interface demande
+      await name.fill("trajet_floute.mp4");
+      await create.click();
+      const ask = page.locator("[data-exists]");
+      await ask.waitFor();
+      assert.match(await ask.innerText(), /Ce fichier existe déjà : le remplacer \?/);
+      assert.equal(fs.readFileSync(existing, "utf8"), "souvenir", "le fichier existant n'est pas touché");
+      // autre issue : le nom libre
+      await page.locator("[data-exists-free]").click();
+      await until(async () => (await engine.state()).job?.kind === "render" && (await engine.state()).job.state === "done", "la vidéo est créée", 60000);
+      assert.equal(fs.readFileSync(existing, "utf8"), "souvenir");
+      assert.ok(fs.statSync(path.join(engine.info.dir, "trajet_floute_2.mp4")).size > 1000);
+      assert.deepEqual(renders.map((r) => [r.output, r.overwrite]), [["trajet_floute.mp4", undefined], ["trajet_floute_2.mp4", undefined]]);
+    }, (engine) => {
+      existing = path.join(engine.info.dir, "trajet_floute.mp4");
+      fs.writeFileSync(existing, "souvenir");
+    });
+  });
+
+  test(`I8 (${mode}) : « Le remplacer » renvoie la même demande avec overwrite`, () => {
+    let existing;
+    return session(mode, async ({ engine, page }) => {
+      const renders = [];
+      page.on("request", (r) => r.url().endsWith("/api/render") && renders.push(r.postDataJSON()));
+      const { create, confirm } = await openExportUnchecked(page, mode);
+      const name = mode === "simple" ? page.locator(".wiz-field input[type=text]") : page.locator(".export-dialog input[type=text]");
+      await confirm.check();
+      await name.fill("trajet_floute.mp4");
+      await create.click();
+      await page.locator("[data-exists-replace]").click();
+      await until(async () => (await engine.state()).job?.kind === "render" && (await engine.state()).job.state === "done", "la vidéo est créée", 60000);
+      assert.ok(fs.statSync(existing).size > 1000, "le fichier a été remplacé après confirmation");
+      assert.deepEqual(renders.map((r) => [r.output, r.overwrite]), [["trajet_floute.mp4", undefined], ["trajet_floute.mp4", true]]);
+    }, (engine) => {
+      existing = path.join(engine.info.dir, "trajet_floute.mp4");
+      fs.writeFileSync(existing, "souvenir");
+    });
+  });
 
   test(`I4 (${mode}) : un clic sur un groupe de flous puis « Annuler la dernière action » rend l'état de départ`, () =>
     session(mode, async ({ engine, page }) => {

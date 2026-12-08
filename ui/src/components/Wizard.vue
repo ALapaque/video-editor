@@ -13,7 +13,7 @@ import { call, type ExportPreset, type Job, type Preset, type RenderOptions, typ
 import { batch, batchItemText, batchPercent, batchRunning, openBatch } from "../batch";
 import {
   appliedBlurs, applyTune, exportPresets, followBlur, formatDuration, measureEstimate, neverBlurHere, presetInfo,
-  removeSimilar, render, renderExtract, restoreRemoved, saveProfile, saveSweep, setBlurSpan, setPreset, thumbUrl, tuneGain, tuneSuggestion, undo,
+  removeSimilar, render, renderExtract, restoreRemoved, type OutputExists, saveProfile, saveSweep, setBlurSpan, setPreset, thumbUrl, tuneGain, tuneSuggestion, undo,
 } from "../extras";
 import { playback } from "../playback";
 import {
@@ -1141,7 +1141,11 @@ function toggle(): void {
 // --- 6. Enregistrer ----------------------------------------------------------------------
 const EXTRACT_S = 10; // durée de l'extrait d'essai
 const presetQuality: Record<ExportPreset, number> = { source: 80, youtube: 90, social: 75, leger: 60 }; // qualité de chaque format, comme dans le moteur
-const form = reactive({ output: "", quality: 80 });
+// `proposed` : nom donné par le moteur ; tant que l'utilisateur ne l'a pas changé, il suit le nom libre
+const form = reactive({ output: "", quality: 80, proposed: "" });
+/** Le fichier à créer existe déjà : le moteur a refusé de le remplacer sans confirmation. */
+const clash = ref<OutputExists | null>(null);
+watch(() => form.output, () => (clash.value = null));
 const options = ref(false);
 const confirmed = ref(false);
 const revealError = ref("");
@@ -1149,10 +1153,14 @@ const stopped = ref(false);
 const extracting = ref(false); // le traitement en cours (ou le dernier) est l'extrait d'essai
 function initExport(): void {
   const base = (p.value?.name ?? "video").replace(/\.(flouto|motoblur)\.json$/, "").replace(/\.json$/, "");
+  // nom proposé d'emblée : un nom libre, donné par le moteur (`trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…)
+  const free = p.value?.default_output || `${base}_floute.mp4`;
   if (!form.output || wiz.exportFor !== p.value?.path) {
-    form.output = `${base}_floute.mp4`;
+    form.output = free;
     form.quality = presetQuality[wiz.format];
-  }
+  } else if (form.output === form.proposed) form.output = free; // pas changé à la main : il reste libre
+  form.proposed = free;
+  clash.value = null;
   wiz.exportFor = p.value?.path ?? "";
   confirmed.value = false;
   stopped.value = false;
@@ -1198,13 +1206,19 @@ const unchecked = computed(() => !remaining.value.swept || leftCount.value > 0);
 const canExport = computed(() => exportReady.value && (!unchecked.value || confirmed.value));
 /** L'extrait n'a de sens que si la vidéo est nettement plus longue que lui. */
 const canExtract = computed(() => exportReady.value && duration.value >= EXTRACT_S * 2);
-function exportVideo(): void {
+function exportVideo(overwrite = false): void {
   if (!canExport.value) return;
   wiz.launchedExport = true;
   wiz.unchecked = remainingList(); // rappelé sur l'écran final
   stopped.value = false;
   extracting.value = false;
-  void render({ output: form.output.trim(), ...renderOptions() });
+  void render({ output: form.output.trim(), ...renderOptions(), ...(overwrite ? { overwrite: true } : {}) }).then((exists) => (clash.value = exists));
+}
+/** Autre issue au fichier qui existe déjà : créer la vidéo sous le nom libre proposé par le moteur. */
+function useFree(): void {
+  if (!clash.value?.suggested) return;
+  form.output = clash.value.suggested;
+  exportVideo();
 }
 /** Dix secondes prises au milieu de la vidéo : le résultat réel, sans attendre toute la création. */
 function exportExtract(): void {
@@ -2166,9 +2180,17 @@ onBeforeUnmount(() => {
               <input v-model.number="form.quality" type="range" min="40" max="100" step="5" />
               <span class="split dim"><small>Fichier plus léger</small><small>Meilleure image</small></span>
             </label>
+            <!-- le moteur refuse de remplacer un fichier sans confirmation (code « exists ») -->
+            <div v-if="clash" class="unchecked wiz-unchecked" role="alert" data-exists>
+              <p><Icon name="alert" /><span><strong>Ce fichier existe déjà : le remplacer ?</strong> <span class="mono">{{ clash.path }}</span></span></p>
+              <p class="wiz-exists-actions">
+                <button v-if="clash.suggested" class="small" data-exists-free :disabled="busy" @click="useFree">Enregistrer sous « {{ clash.suggested }} »</button>
+                <button class="small danger" data-exists-replace :disabled="busy" @click="exportVideo(true)">Le remplacer</button>
+              </p>
+            </div>
             <div class="wiz-actions">
               <button v-if="needsAnalysis" class="primary big" data-primary @click="show('analyse')">Analyser la vidéo<Icon name="arrowRight" :size="18" /></button>
-              <button v-else class="primary big" data-primary :disabled="!canExport" @click="exportVideo"><Icon name="export" :size="18" />Créer la vidéo floutée</button>
+              <button v-else class="primary big" data-primary :disabled="!canExport" @click="exportVideo()"><Icon name="export" :size="18" />Créer la vidéo floutée</button>
               <button v-if="canExtract" class="big" data-try :disabled="busy" @click="exportExtract">Essayer d'abord sur 10 secondes</button>
             </div>
             <p v-if="canExtract" class="wiz-hint">L'essai crée un court extrait, pris au milieu de la vidéo : vous voyez le vrai résultat sans attendre la vidéo entière.</p>
@@ -2324,6 +2346,8 @@ onBeforeUnmount(() => {
 .wiz-unwatched span { flex: 1; min-width: 0; }
 .wiz-unwatched button.small, .wiz-unchecked button.small { flex: none; height: 32px; padding: 0 12px; font-size: 14px; }
 .wiz-unchecked p span { flex: 1; min-width: 0; }
+.wiz-unchecked p.wiz-exists-actions { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.wiz-unchecked .mono { overflow-wrap: anywhere; }
 .wiz-extract { align-self: stretch; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 14px; background: rgba(74, 222, 128, .08); border: 1px solid rgba(74, 222, 128, .4); border-radius: var(--r-md); font-size: 15px; }
 .wiz-extract p { display: flex; gap: 9px; }
 .wiz-extract p .icon { margin-top: 4px; color: var(--face); }
