@@ -10,6 +10,7 @@ import av
 import numpy as np
 import pytest
 
+from flouto import journal
 from flouto import project as pj
 from flouto.models import models_dir
 
@@ -55,6 +56,14 @@ def pytest_runtest_makereport(item, call):
 def isolated_app_dir(tmp_path_factory, monkeypatch):
     """Projets récents et profil rangés dans un dossier temporaire, jamais dans le vrai."""
     monkeypatch.setenv("FLOUTO_HOME", str(tmp_path_factory.mktemp("flouto-home")))
+
+
+@pytest.fixture(autouse=True)
+def closed_journal():
+    """Un test qui lance une commande longue ouvre le journal (dans son dossier isolé) :
+    il est refermé après le test, crochets d'exception compris."""
+    yield
+    journal.close()
 
 
 def object_box(i: int) -> tuple[int, int, int, int]:

@@ -8,6 +8,7 @@
     flouto report  PROJET           affiche les passages à vérifier
     flouto probe   VIDEO            affiche les caractéristiques d'une vidéo
     flouto info                     affiche l'accélération disponible sur cette machine
+    flouto models                   télécharge tous les modèles (utilisation hors ligne)
     flouto journal                  affiche le chemin du journal et ses dernières lignes
 """
 
@@ -352,6 +353,28 @@ def cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_models(args: argparse.Namespace) -> int:
+    """Prépare l'utilisation hors ligne : télécharge d'un coup tous les modèles qui manquent."""
+    from .models import download_all, missing, models_dir
+
+    absent = missing()
+    print(f"Dossier des modèles : {models_dir()}")
+    if not absent:
+        print("Tous les modèles sont déjà sur cet ordinateur : Flouto fonctionne sans Internet.")
+        return 0
+    total = sum(size for _, size in absent)
+    print(f"À télécharger : {len(absent)} modèle(s), environ {total:.0f} Mo.")
+    failed = [error for _, error in download_all() if error]
+    for error in failed:
+        print(f"Erreur : {error}", file=sys.stderr)
+    if failed:
+        print(f"{len(failed)} modèle(s) non téléchargé(s). Relancez la commande : "
+              "elle reprendra là où elle s'est arrêtée.")
+        return 1
+    print("Tous les modèles sont prêts : Flouto fonctionne désormais sans Internet.")
+    return 0
+
+
 def cmd_journal(args: argparse.Namespace) -> int:
     from . import journal
 
@@ -492,6 +515,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("info", help="afficher l'accélération et les modèles disponibles")
     p.set_defaults(func=cmd_info)
+
+    p = sub.add_parser("models", help="préparer l'utilisation hors ligne : télécharger d'un coup tous les modèles")
+    p.set_defaults(func=cmd_models)
 
     p = sub.add_parser("journal", help="afficher le chemin du journal du moteur et ses dernières lignes")
     p.add_argument("-n", "--lignes", dest="lines", type=int, default=50, help="nombre de lignes (défaut : 50)")
