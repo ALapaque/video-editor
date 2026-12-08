@@ -23,13 +23,15 @@ from .detect import Detector, gpu_has_worked
 from .models import batchable, ensure_model, get_spec
 from .postprocess import build_review
 from .progress import Progress
-from .timeline import kept_intervals, resolve_segments
+from .timeline import kept_intervals, pts_to_sec, resolve_segments
 from .tracking import Tracker
-from .video import iter_frames
+from .video import frames_outside, iter_frames
 
 # Marge analysée autour de chaque passage gardé : les flous sont prolongés avant et
 # après chaque objet, il faut donc connaître les objets juste au-delà des coupes.
 ANALYSIS_PAD_S = 1.0
+# Au début et à la fin du clip, on lit jusqu'à cette distance au-delà des bornes annoncées.
+EDGE_S = 3600.0
 
 DetectFn = Callable[[np.ndarray], dict[str, np.ndarray]]
 
@@ -46,6 +48,34 @@ def needed_intervals(project: pj.Project, clip: pj.Clip) -> list[intervals.Inter
     if state is None or state.signature != project.analysis_settings.signature():
         return wanted
     return intervals.subtract(wanted, [tuple(i) for i in state.analyzed])
+
+
+
+def unanalyzed_edge_frames(project: pj.Project, clip: pj.Clip) -> list[int]:
+    """PTS des images placées hors des bornes annoncées par le fichier (avant son début ou après
+    sa fin) qu'un export pourrait écrire sans qu'elles aient été analysées.
+
+    Filet à l'export : un export sans coupe recopie toutes les images du fichier, y compris
+    celles qu'une durée mal annoncée placerait au-delà de la fin. Seuls le début et la fin du
+    fichier sont lus, et seulement si un passage gardé touche ces bornes.
+    """
+    if not project.analysis_settings.kinds:
+        return []
+    video = clip.video
+    kept = kept_intervals(resolve_segments(project), clip.id)
+    head = any(a <= video.start_pts for a, _ in kept)
+    tail = any(b >= video.end_pts for _, b in kept)
+    if not (head or tail):
+        return []
+    state = project.analysis.get(clip.id)
+    analyzed = [tuple(i) for i in state.analyzed] if state else []
+    with av.open(str(project.clip_path(clip))) as container:
+        outside = frames_outside(container, video.start_pts, video.end_pts)
+    return [
+        p for p in outside
+        if ((p < video.start_pts and head) or (p >= video.end_pts and tail))
+        and not any(a <= p < b for a, b in analyzed)
+    ]
 
 
 _loaded: dict[tuple, Detector] = {}
@@ -148,11 +178,14 @@ def analyze_range(
     end_pts: int,
     detect: DetectFn,
     progress: Progress | None = None,
-) -> tuple[list[pj.Track], int, dict[str, float]]:
+) -> tuple[list[pj.Track], list[intervals.Interval], dict[str, float], bool]:
     """Analyse [start_pts, end_pts) d'un clip.
 
-    Renvoie les pistes, le PTS de fin réellement atteint (inférieur à `end_pts`
-    en cas d'interruption au clavier) et les temps cumulés par étape.
+    Renvoie les pistes, les intervalles de PTS réellement analysés, les temps cumulés par
+    étape, et vrai si la lecture a été interrompue (au clavier ou depuis l'interface). Seul ce qui a réellement été décodé et montré au détecteur est rendu comme analysé :
+    une lecture interrompue s'arrête à la dernière image traitée, et un début dont on ne peut
+    garantir qu'aucune image n'a manqué part de la première image reçue. Ce qui manque reste
+    « à analyser » (voir `needed_intervals`) et l'export le refuse.
     """
     s = project.analysis_settings
     video = clip.video
@@ -160,14 +193,19 @@ def analyze_range(
     next_id = project.next_track_id()
     trackers = {k: Tracker(k, s.conf_new, max_gap, first_id=0) for k in s.kinds}
     timings = {"decode": 0.0, "detect": 0.0}
-    reached = end_pts
-    index = 0
+    reached = None  # fin de la partie analysée quand la lecture est interrompue
     frame = None
     # Tuiles fines une image sur N : les autres images ne reçoivent que la passe d'ensemble.
     light = getattr(detect, "light", None) if s.tile_every > 1 else None
     every = max(1, s.detect_every)
+    index = 0
+    # Un passage qui touche le début ou la fin du clip est lu jusqu'au bout du fichier : une
+    # image placée hors des bornes annoncées par le fichier serait sinon exportée (export sans
+    # coupe, qui recopie toutes les images) sans avoir été analysée.
+    lo = start_pts if start_pts > video.start_pts else start_pts - round(EDGE_S / video.tb)
+    hi = end_pts if end_pts < video.end_pts else end_pts + round(EDGE_S / video.tb)
     with av.open(str(project.clip_path(clip))) as container:
-        frames = iter_frames(container, start_pts, end_pts)
+        frames = iter_frames(container, lo, hi)
         try:
             while True:
                 t0 = time.perf_counter()
@@ -190,12 +228,34 @@ def analyze_range(
             # On garde ce qui est fait : la zone analysée s'arrête à la dernière image traitée.
             reached = frame.pts if frame is not None else start_pts
             print("\nInterruption : l'analyse déjà faite est conservée.", file=sys.stderr)
+    covered = _covered(frames, start_pts, end_pts, reached)
     tracks = []
     for tracker in trackers.values():
         for live in tracker.finish():
             tracks.append(pj.Track(next_id, live.kind, live.obs))
             next_id += 1
-    return tracks, reached, timings
+    return tracks, covered, timings, reached is not None
+
+
+def _covered(frames, start_pts: int, end_pts: int, reached: int | None) -> list[intervals.Interval]:
+    """Partie de [start_pts, end_pts) réellement analysée, d'après les constats de la lecture
+    (`video.FrameReader`) : jamais l'intervalle demandé sans preuve qu'aucune image n'a manqué."""
+    first, last = frames.first_pts, frames.last_pts
+    if frames.exact:
+        begin = start_pts if first is None else min(start_pts, first)
+    elif first is not None:
+        begin = first  # le début n'est pas garanti : on part de la première image reçue
+    else:
+        return []  # rien de reçu, et rien ne prouve que l'intervalle soit vide : reste à analyser
+    if reached is not None:
+        end = reached  # interrompu : jusqu'à la dernière image traitée, exclue
+    elif frames.finished:
+        # Lu jusqu'à `end_pts` ou jusqu'à la fin du fichier (et parfois au-delà de la fin
+        # annoncée, jusqu'à la dernière image réellement présente).
+        end = end_pts if last is None else max(end_pts, last + 1)
+    else:
+        end = begin  # lecture arrêtée sans raison connue : rien n'est garanti
+    return [(begin, end)] if end > begin else []
 
 
 def _confirm_clip(project: pj.Project, clip: pj.Clip, device: str, detect: DetectFn | None = None) -> bool:
@@ -250,6 +310,10 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             state = pj.ClipAnalysis(signature=signature, tracks=kept)
             project.analysis[clip.id] = state
         todo = needed_intervals(project, clip)
+        if not todo and state.analyzed:
+            # Images hors des bornes annoncées que l'export écrirait : on les analyse aussi.
+            edges = unanalyzed_edge_frames(project, clip)
+            todo = intervals.normalize([(p, p + 1) for p in edges])
         if dash.missing_span(project, clip):
             print(f"{clip.id} : prolongation du suivi du compteur sur les nouveaux passages.")
             dash.extend_tracking(project, clip)
@@ -275,25 +339,32 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
         total = round(intervals.total(todo) * video.tb * video.fps_fraction)
         progress = Progress(f"Analyse {clip.id}", total, float(video.fps_fraction))
         timings = {"decode": 0.0, "detect": 0.0}
+        unread: list[intervals.Interval] = []
         for start, end in todo:
-            tracks, reached, t = analyze_range(project, clip, start, end, detect, progress)
+            tracks, covered, t, interrupted = analyze_range(project, clip, start, end, detect, progress)
             for k in timings:
                 timings[k] += t[k]
             state.tracks.extend(tracks)
-            if reached > start:
-                state.analyzed = [list(i) for i in intervals.union(
-                    [tuple(i) for i in state.analyzed], [(start, reached)]
-                )]
+            # N'inscrire comme analysé que ce qui l'a réellement été (jamais l'intervalle demandé).
+            state.analyzed = [list(i) for i in intervals.union([tuple(i) for i in state.analyzed], covered)]
             refresh_review(project)
             pj.save(project)  # sauvegarde après chaque passage : reprise possible
-            if reached < end:
+            if interrupted:
                 complete = False
                 break
+            # Partie qui n'a pas pu être lue : elle reste « à analyser », et l'export la refuse.
+            unread.extend(intervals.subtract([(start, end)], covered))
         print(progress.close())
         if progress.done and detect_fn is None:
             # Résumé relu par l'interface : dit notamment si l'accélération matérielle a servi.
             used = ", ".join(n.strip().replace(" zones par image", " zones") for n in notes)
             project.notes = [f"{progress.done} images à {progress.fps:.1f} i/s — {used}"]
+        if unread:
+            spans = ", ".join(f"{pts_to_sec(a, video):.2f} s à {pts_to_sec(b, video):.2f} s" for a, b in unread)
+            note = (f"Une partie de {clip.path} n'a pas pu être lue ({spans}) : elle reste à analyser, "
+                    "et l'export sera refusé tant qu'elle ne l'est pas.")
+            print(note, file=sys.stderr)
+            project.notes = [*getattr(project, "notes", []), note]
         if progress.done:
             n = progress.done
             print(

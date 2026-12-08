@@ -106,7 +106,7 @@ def test_note_says_unreviewed_objects_stay_blurred(tmp_path, monkeypatch):
     assert is_blurred(track, project.blur_settings)
 
 
-@pytest.mark.parametrize("name", ["mp4"])
+@pytest.mark.parametrize("name", ["mp4", "camescope-mts"])
 def test_doubtful_object_is_really_reviewed_in_every_container(tmp_path, name):
     """Même vidéo, deux conteneurs : l'objet douteux est revu (et gardé) dans les deux."""
     video = make_clip(tmp_path / ("clip" + FORMATS[name].suffix), FORMATS[name], frames=60)
