@@ -105,7 +105,9 @@ class Engine:
 
     def __init__(self, project: pj.Project | None = None):
         self.project = project
-        self.lock = threading.RLock()
+        # Verrou du projet, partagé avec l'enregistrement (`pj.LOCK`) : une modification faite sous
+        # ce verrou ne se glisse jamais au milieu d'un enregistrement lancé par une tâche de fond.
+        self.lock = pj.LOCK
         self.job: Job | None = None
         self.version = 0  # incrémenté à chaque changement des zones (cache de l'interface)
         self._indexes: dict[str, tuple[int, ZoneIndex]] = {}

@@ -14,9 +14,14 @@ Unités :
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import itertools
 import json
 import os
+import sys
+import threading
+import time
 from dataclasses import asdict, dataclass, field, fields
 from fractions import Fraction
 from pathlib import Path
@@ -399,12 +404,169 @@ def dumps(project: Project) -> str:
     return text[: text.rindex("}")].rstrip() + ",\n" + analysis + "\n}\n"
 
 
+# Enregistrement sûr. Plusieurs fils enregistrent le même projet : l'interface (une correction,
+# l'avancement de la relecture) et les tâches de fond (analyse, suivi, file d'attente), qui
+# appellent `save` directement depuis leur fil. Toute la protection est donc ici :
+# - `LOCK` (réentrant, partagé avec `Engine.lock` du serveur) n'est tenu que pendant la
+#   sérialisation en mémoire : aucune modification faite sous ce verrou ne peut se glisser au
+#   milieu d'un enregistrement. L'écriture sur le disque se fait hors de ce verrou : un long
+#   enregistrement d'une tâche de fond ne fige pas l'interface ;
+# - chaque enregistrement écrit son propre fichier temporaire (nom unique), le force sur le
+#   disque (`fsync`), puis le renomme sur le projet. Un numéro d'ordre pris pendant la
+#   sérialisation garantit que l'état le plus récent gagne, quel que soit l'ordre d'arrivée ;
+# - l'ancien fichier n'est jamais abîmé : arrêt brutal ou disque plein laissent l'un ou l'autre
+#   état entier ;
+# - une copie de secours `<projet>.bak` garde le dernier projet relu sans erreur (à l'ouverture,
+#   puis toutes les `BACKUP_EVERY_S` secondes d'enregistrements relus et vérifiés).
+LOCK = threading.RLock()
+BACKUP_SUFFIX = ".bak"
+BACKUP_EVERY_S = 300.0
+_order = itertools.count(1)
+_files = threading.Lock()  # protège les trois tables ci-dessous
+_path_locks: dict[str, threading.Lock] = {}
+_written: dict[str, int] = {}  # dernier numéro d'ordre écrit, par fichier
+_backup_at: dict[str, float] = {}  # heure de la dernière copie de secours, par fichier
+_backup_busy = threading.Lock()
+
+
+def _key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _path_lock(key: str) -> threading.Lock:
+    with _files:
+        return _path_locks.setdefault(key, threading.Lock())
+
+
+def backup_path(path: Path) -> Path:
+    path = Path(path)
+    return path.with_name(path.name + BACKUP_SUFFIX)
+
+
+def _fsync_dir(folder: Path) -> None:
+    """Rend le renommage durable (POSIX). Sans objet sous Windows."""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _replace(src: Path, dst: Path) -> None:
+    """`os.replace`, réessayé un instant sous Windows (antivirus, indexation qui tiennent le fichier)."""
+    for attempt in range(6):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if sys.platform != "win32" or attempt == 5:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def _write_new(path: Path, data: bytes, order: int) -> Path:
+    """Écrit un fichier temporaire à nom unique à côté de `path`, forcé sur le disque."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}-{order}.tmp")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    return tmp
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    tmp = _write_new(path, data, next(_order))
+    try:
+        _replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def _dumps_locked(project: Project) -> str:
+    """Sérialise sous `LOCK`. Une tâche de fond qui modifie le projet sans tenir le verrou peut
+    agrandir un dictionnaire pendant qu'on le parcourt : on recommence alors un peu plus tard."""
+    for _ in range(20):
+        try:
+            return dumps(project)
+        except RuntimeError:  # « dictionary changed size during iteration »
+            time.sleep(0.005)
+    return dumps(project)
+
+
 def save(project: Project, path: Path | None = None) -> None:
-    path = Path(path or project.path)
-    project.path = path
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(dumps(project), encoding="utf-8")
-    os.replace(tmp, path)
+    """Enregistre le projet, sans jamais abîmer le fichier existant (voir plus haut)."""
+    with LOCK:
+        path = Path(path or project.path)
+        project.path = path
+        data = _dumps_locked(project).encode("utf-8")
+        order = next(_order)
+    key = _key(path)
+    tmp = _write_new(path, data, order)
+    with _path_lock(key):
+        if _written.get(key, 0) > order:
+            # un état plus récent est déjà sur le disque : celui-ci est périmé
+            tmp.unlink(missing_ok=True)
+            return
+        try:
+            _replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        _written[key] = order
+    _fsync_dir(path.parent)
+    if time.monotonic() - _backup_at.get(key, -1e9) >= BACKUP_EVERY_S:
+        _refresh_backup(path)
+
+
+def _refresh_backup(path: Path, raw: bytes | None = None) -> None:
+    """Copie de secours du projet, seulement s'il se relit sans erreur. Ne lève jamais : un
+    dossier en lecture seule n'empêche ni d'ouvrir ni d'enregistrer."""
+    if not _backup_busy.acquire(blocking=False):
+        return  # une autre copie est en cours
+    try:
+        if raw is None:
+            raw = path.read_bytes()
+            parse(raw, path)  # relu sans erreur, sinon pas de copie
+        _write_atomic(backup_path(path), raw)
+        _backup_at[_key(path)] = time.monotonic()
+    except (OSError, ProjectError):
+        pass
+    finally:
+        _backup_busy.release()
+
+
+def _remove_stale_temporaries(path: Path, age_s: float = 600.0) -> None:
+    """Efface les fichiers temporaires laissés par un arrêt brutal (anciens seulement : un autre
+    programme peut être en train d'enregistrer ce projet)."""
+    now = time.time()
+    try:
+        candidates = list(path.parent.glob(f"{glob_escape(path.name)}*.tmp"))
+    except OSError:
+        return
+    for tmp in candidates:
+        try:
+            if now - tmp.stat().st_mtime > age_s:
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def glob_escape(name: str) -> str:
+    return "".join(f"[{c}]" if c in "*?[" else c for c in name)
 
 
 def _known(cls, values: dict):
@@ -413,11 +575,168 @@ def _known(cls, values: dict):
     return cls(**{k: v for k, v in values.items() if k in names})
 
 
-def load(path: Path) -> Project:
+class ProjectError(ValueError):
+    """Fichier projet qui ne peut pas être relu. `code` est stable (pour l'interface) :
+    - "project_damaged" : abîmé, vide ou incomplet (`reason` : "unreadable", "empty", "incomplete") ;
+    - "project_newer" : écrit par une version plus récente de Flouto (`reason` : "newer").
+    Hérite de `ValueError` : les appelants qui rattrapaient déjà l'erreur de version continuent
+    de le faire."""
+
+    def __init__(self, message: str, code: str, reason: str, path: Path):
+        super().__init__(message)
+        self.code = code
+        self.reason = reason
+        self.path = Path(path)
+
+
+def _damaged(path: Path, reason: str) -> ProjectError:
+    what = {"empty": "est vide", "incomplete": "est incomplet"}.get(reason, "est abîmé")
+    return ProjectError(
+        f"Le fichier projet « {Path(path).name} » {what} et ne peut pas être relu.",
+        "project_damaged", reason, path,
+    )
+
+
+def parse(raw: bytes, path: Path) -> Project:
+    """Projet décrit par le contenu `raw` d'un fichier. Lève `ProjectError` s'il est illisible."""
     path = Path(path)
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    if doc.get("version") != PROJECT_VERSION:
-        raise ValueError(f"version de fichier projet non prise en charge : {doc.get('version')}")
+    if not raw.strip():
+        raise _damaged(path, "empty")
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise _damaged(path, "unreadable") from exc
+    if not isinstance(doc, dict):
+        raise _damaged(path, "unreadable")
+    version = doc.get("version")
+    if isinstance(version, int) and not isinstance(version, bool) and version > PROJECT_VERSION:
+        raise ProjectError(
+            "Ce projet vient d'une version plus récente de Flouto : mettez l'application à jour"
+            " pour l'ouvrir.",
+            "project_newer", "newer", path,
+        )
+    if version != PROJECT_VERSION:
+        raise _damaged(path, "incomplete")
+    try:
+        return _build(doc, path)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
+        raise _damaged(path, "incomplete") from exc
+
+
+def load(path: Path) -> Project:
+    """Relit un projet. Erreur d'accès au fichier : `OSError` ; contenu illisible : `ProjectError`.
+    Un projet relu sans erreur devient la copie de secours (`backup_path`)."""
+    path = Path(path)
+    raw = path.read_bytes()
+    project = parse(raw, path)
+    _remove_stale_temporaries(path)
+    _refresh_backup(path, raw)
+    return project
+
+
+def backup_info(path: Path) -> dict | None:
+    """Copie de secours utilisable d'un projet : {"path", "saved"} (date ISO locale), sinon None."""
+    bak = backup_path(path)
+    try:
+        parse(bak.read_bytes(), path)
+        saved = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(bak.stat().st_mtime))
+    except (OSError, ProjectError):
+        return None
+    return {"path": str(bak), "saved": saved}
+
+
+def set_aside(path: Path) -> Path:
+    """Met de côté un fichier projet illisible : il est renommé, jamais effacé. Renvoie le nouveau
+    chemin (`trajet.flouto.json.illisible-20261208-101500`)."""
+    path = Path(path)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = path.with_name(f"{path.name}.illisible-{stamp}")
+    n = 2
+    while target.exists():
+        target = path.with_name(f"{path.name}.illisible-{stamp}-{n}")
+        n += 1
+    _replace(path, target)
+    return target
+
+
+def restore_backup(path: Path) -> tuple[Project, Path | None]:
+    """Remplace un projet illisible par sa copie de secours ; l'ancien fichier est mis de côté.
+    Renvoie le projet relu et le chemin du fichier mis de côté."""
+    path = Path(path)
+    raw = backup_path(path).read_bytes()
+    project = parse(raw, path)
+    aside = set_aside(path) if path.exists() else None
+    _write_atomic(path, raw)
+    return project, aside
+
+
+# Bornes des réglages : un fichier projet modifié à la main (ou une requête) ne peut pas rendre le
+# flou transparent ni l'analyse aveugle. Une valeur hors bornes est ramenée à la borne la plus
+# proche ; un choix inconnu reprend la valeur par défaut. Les bornes englobent toutes les valeurs
+# proposées par l'interface et par les préréglages.
+BLUR_BOUNDS: dict[str, tuple[float, float]] = {
+    "margin": (0.0, 5.0),
+    "min_margin_px": (0, 500),
+    "extend_s": (0.0, 60.0),
+    "extend_growth": (0.0, 10.0),
+    "temporal_pad_frames": (0, 60),
+    "cells": (1, 5),  # au-delà de 5 cases, le flou laisserait deviner un visage
+    "dash_margin": (0.0, 5.0),
+    "feather": (0.0, 0.25),
+    "confirm_min": (0.0, 0.9),
+    "context_min": (0.0, 0.9),
+    "confirm_strong": (0.0, 0.9),
+    "min_hits": (1, 8),
+    "face_min_score": (0.0, 0.9),
+    "plate_min_score": (0.0, 0.9),
+}
+BLUR_CHOICES: dict[str, tuple[str, ...]] = {
+    "style": ("pixelate", "solid"),
+    "face_shape": ("ellipse", "rounded", "rect"),
+    "plate_shape": ("ellipse", "rounded", "rect"),
+    "dash_shape": ("ellipse", "rounded", "rect"),
+}
+ANALYSIS_BOUNDS: dict[str, tuple[float, float]] = {
+    "conf_new": (0.01, 0.9),
+    "conf_keep": (0.0, 0.9),
+    "tile_size": (-1, 8192),
+    "tile_overlap": (0.0, 0.5),
+    "detect_every": (1, 10),
+    "max_gap_s": (0.0, 30.0),
+    "tile_every": (1, 8),
+}
+
+
+def bounded(settings: AnalysisSettings | BlurSettings) -> None:
+    """Ramène chaque réglage dans sa plage sûre (sur place), types compris."""
+    is_blur = isinstance(settings, BlurSettings)
+    default = BlurSettings() if is_blur else AnalysisSettings()
+    bounds = BLUR_BOUNDS if is_blur else ANALYSIS_BOUNDS
+    choices = BLUR_CHOICES if is_blur else {}
+    for f in fields(settings):
+        value, base = getattr(settings, f.name), getattr(default, f.name)
+        if isinstance(base, bool):
+            value = value if isinstance(value, bool) else base
+        elif isinstance(base, (int, float)):
+            try:
+                value = type(base)(value)
+            except (TypeError, ValueError, OverflowError):
+                value = base
+            if value != value or value in (float("inf"), float("-inf")):  # NaN, infini
+                value = base
+            if f.name in bounds:
+                low, high = bounds[f.name]
+                value = type(base)(min(max(value, low), high))
+        elif isinstance(base, str):
+            value = value if isinstance(value, str) else base
+            if f.name in choices and value not in choices[f.name]:
+                value = base
+        elif f.name == "kinds":
+            value = [k for k in KINDS if isinstance(value, list) and k in value]
+        setattr(settings, f.name, value)
+
+
+def _build(doc: dict, path: Path) -> Project:
     clips = []
     for c in doc["clips"]:
         audio = AudioInfo(**c["audio"]) if c.get("audio") else None
@@ -437,12 +756,16 @@ def load(path: Path) -> Project:
         analysis[clip_id] = ClipAnalysis(
             a.get("signature", ""), a.get("analyzed", []), tracks, int(a.get("confirmed", 0))
         )
+    analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
+    blur_settings = _known(BlurSettings, settings.get("blur", {}))
+    bounded(analysis_settings)
+    bounded(blur_settings)
     return Project(
         clips=clips,
         timeline=[Segment(**s) for s in doc.get("timeline", [])],
         mutes=[Mute(**m) for m in doc.get("mutes", [])],
-        analysis_settings=_known(AnalysisSettings, settings.get("analysis", {})),
-        blur_settings=_known(BlurSettings, settings.get("blur", {})),
+        analysis_settings=analysis_settings,
+        blur_settings=blur_settings,
         analysis=analysis,
         review=doc.get("review", []),
         review_done=[str(k) for k in doc.get("review_done", [])],
