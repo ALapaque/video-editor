@@ -9,11 +9,11 @@
 // Tout ce qui est facultatif (réglages habituels, type de vidéo, planche des flous, extrait
 // d'essai…) se passe d'un clic sur le bouton principal : le chemin court mène toujours à la vidéo.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { call, type ExportPreset, type Job, type Preset, type RenderOptions, type Tune, type ZoneTuple } from "../api";
+import { call, type ExportPreset, type Job, type Preset, type RenderOptions, type Tune } from "../api";
 import { batch, batchItemText, batchPercent, batchRunning, openBatch } from "../batch";
 import {
   appliedBlurs, applyTune, exportPresets, followBlur, formatDuration, measureEstimate, neverBlurHere, presetInfo,
-  removeSimilar, render, renderExtract, restoreRemoved, saveProfile, saveSweep, setBlurSpan, setPreset, setTracksDisabled, thumbUrl, tuneGain, tuneSuggestion, undo,
+  removeSimilar, render, renderExtract, restoreRemoved, saveProfile, saveSweep, setBlurSpan, setPreset, thumbUrl, tuneGain, tuneSuggestion, undo,
 } from "../extras";
 import { playback } from "../playback";
 import {
@@ -22,7 +22,7 @@ import {
 } from "../review";
 import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
-  setMode, start, state, time, trackById, zonesSteady,
+  setMode, start, state, time, trackById,
 } from "../store";
 import { clock, dayText, drop, droppedFile, hands, rememberHand, wiz, type Screen } from "../wizard";
 import BatchDialog from "./BatchDialog.vue";
@@ -988,15 +988,13 @@ function rewind(): void {
 
 // Bandeau « Flou retiré » (state.lastRemoved, rempli par le lecteur à chaque clic sur un flou) :
 // il s'efface seul après quelques secondes, ou au retrait suivant. Même règles que le bandeau du
-// mode avancé (RemovedBar), présenté en colonne à côté de la vidéo, et il compte une tache de
-// plusieurs flous réunis pour ce qu'on en voit : un flou.
+// mode avancé (RemovedBar), présenté en colonne à côté de la vidéo. Il compte tous les flous
+// retirés, y compris ceux d'une tache de plusieurs flous réunis (le vrai nombre).
 const REMOVED_MS = 8000;
 let removedHeld = false; // pointeur ou clavier sur le bandeau : il reste affiché
 const removed = computed(() => (wiz.screen === "verify" && (vphase.value === "sweep" || watching()) ? state.lastRemoved : null));
-/** Flous réunis dans la tache cliquée (voir `wholeBlur`) : à l'écran, c'est un seul flou. */
-const blobSize = ref(1);
-/** Nombre de flous retirés, tels qu'on les voit : la tache cliquée, plus ceux retirés « au même endroit ». */
-const removedCount = computed(() => (removed.value ? Math.max(1, wereBlurs(removed.value.clip, removed.value.ids) - blobSize.value + 1) : 0));
+/** Nombre de flous retirés : toute la tache cliquée, plus ceux retirés « au même endroit ». */
+const removedCount = computed(() => (removed.value ? Math.max(1, wereBlurs(removed.value.clip, removed.value.ids)) : 0));
 /** Flous encore en place au même endroit. */
 const similarCount = computed(() => (removed.value ? wereBlurs(removed.value.clip, removed.value.similar) : 0));
 /** Parmi ces flous, combien étaient vraiment appliqués : le moteur range aussi « au même endroit »
@@ -1020,38 +1018,9 @@ function holdRemoved(on: boolean): void {
 watch(() => state.lastRemoved, (last) => {
   if (!last) removedHeld = false;
   armRemoved();
-  if (last?.ids.length === 1) {
-    blobSize.value = 1;
-    void wholeBlur(last);
-  }
 });
-// Un flou affiché peut réunir plusieurs flous qui se touchent : à l'écran, une seule tache, que le
-// lecteur entoure en entier au survol. Il n'en retire pourtant qu'un par clic ; l'assistant retire
-// les autres dans la foulée, pour que « cliquez dessus, il disparaît » soit vrai. Les flous de
-// l'image sont relevés à l'appui du bouton de la souris.
-let pressed: { clip: string; zones: ZoneTuple[] } | null = null;
-function notePress(): void {
-  const s = current.value;
-  pressed = state.clickRemoves && s ? { clip: s.clip.id, zones: zonesSteady(s.clip.id, state.frame) ?? [] } : null;
-}
-async function wholeBlur(last: NonNullable<typeof state.lastRemoved>): Promise<void> {
-  const zone = pressed?.clip === last.clip ? pressed.zones.find((z) => (z[9] ?? [z[7]]).includes(last.ids[0])) : undefined;
-  pressed = null;
-  const others = (zone?.[9] ?? []).filter((id) => {
-    const t = trackById(last.clip, id);
-    return id !== last.ids[0] && !!t && (t.source === "auto" || !!t.reacquired) && !t.disabled;
-  });
-  if (!others.length) return;
-  await setTracksDisabled(last.clip, others, true);
-  if (state.lastRemoved !== last) {
-    // « Annuler » cliqué entre-temps : toute la tache revient ; un autre retrait a suivi : rien de plus à dire
-    if (!trackById(last.clip, last.ids[0])?.disabled) await setTracksDisabled(last.clip, others, false);
-    return;
-  }
-  if (others.some((id) => !trackById(last.clip, id)?.disabled)) return; // refusé : le message est affiché
-  blobSize.value = others.length + 1;
-  state.lastRemoved = { ...last, ids: [...last.ids, ...others], similar: last.similar.filter((id) => !others.includes(id)) };
-}
+// Un flou affiché peut réunir plusieurs flous qui se touchent : à l'écran, une seule tache. Le
+// lecteur les retire tous d'un clic, en une seule demande (une seule action à annuler).
 /** « Ne plus jamais flouter cet endroit » : c'est dit, avec ce que cela implique et comment revenir en arrière. */
 async function never(): Promise<void> {
   await neverBlurHere();
@@ -1497,7 +1466,7 @@ onBeforeUnmount(() => {
       <button v-if="canBack && !withVideo" class="wiz-back quiet" data-back title="Revenir à l'écran précédent (Échap)" @click="back"><Icon name="arrowLeft" />Retour</button>
 
       <!-- Vidéo et commandes : seulement sur les écrans qui en ont besoin -->
-      <div v-if="withVideo" class="wiz-stage" :style="stageStyle" @pointerdown.capture="notePress">
+      <div v-if="withVideo" class="wiz-stage" :style="stageStyle">
         <Player simple :style="playerStyle" />
         <div ref="underEl" class="wiz-under">
           <template v-if="wiz.screen === 'trim' && trimClip">
