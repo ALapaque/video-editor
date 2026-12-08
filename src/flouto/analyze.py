@@ -486,6 +486,13 @@ def _pristine(t: pj.Track) -> bool:
             and not t.label and t.reacquired_at is None and t.outline is None)
 
 
+def _apart(a: pj.Track, b: pj.Track) -> bool:
+    """Vrai si les deux pistes n'ont aucun instant commun (étendues dans le temps disjointes)."""
+    a0, a1 = min(o[0] for o in a.obs), max(o[0] for o in a.obs)
+    b0, b1 = min(o[0] for o in b.obs), max(o[0] for o in b.obs)
+    return a1 < b0 or b1 < a0
+
+
 def _key(pts: float, box) -> tuple:
     """Clé d'une détection (PTS et boîte, à la précision des boîtes enregistrées)."""
     return (int(pts), *(round(float(np.float32(x)), 2) for x in box[:4]))
@@ -594,30 +601,38 @@ class _Seam:
                         owners.append(t)
                 if not new and len(owners) < 2:
                     continue  # rien de nouveau pour cette piste
-                if not owners:
+                owners.sort(key=lambda t: t.obs[0][0])
+                target = owners[0] if owners else None
+                if target is not None and {int(o[0]) for o in new} & {int(o[0]) for o in target.obs}:
+                    # Jamais deux détections au même instant dans une piste (une seule boîte par
+                    # instant et par piste) : au moindre doute, les détections nouvelles forment
+                    # une piste à part, et rien n'est fondu.
+                    target, owners = None, []
+                if target is None:
+                    if not new:
+                        continue
                     target = pj.Track(next_id, live.kind, [])
                     next_id += 1
                     state.tracks.append(target)
                     present.add(id(target))
                     added.append(target)
-                else:
-                    owners.sort(key=lambda t: t.obs[0][0])
-                    target = owners[0]
-                    for other in owners[1:]:
-                        if _pristine(other):
-                            target.obs.extend(other.obs)  # sur place : rien n'est déplacé
-                            for o in other.obs:
-                                self.home[id(o)] = target
-                            state.tracks[:] = [x for x in state.tracks if x is not other]
-                            present.discard(id(other))
-                            self.alias[id(other)] = target
-                    # La piste a changé : sa contre-vérification éventuelle est à refaire.
-                    target.confirm = target.context = None
                 target.obs.extend(new)  # sur place : les détections d'avant ne bougent pas
                 for o in new:
                     self.home[id(o)] = target
                     self.keep.append(o)
+                for other in owners[1:]:
+                    # Deux pistes qui coexistent (deux objets voisins) ne sont jamais fondues.
+                    if _pristine(other) and _apart(target, other):
+                        target.obs.extend(other.obs)  # sur place : rien n'est déplacé
+                        for o in other.obs:
+                            self.home[id(o)] = target
+                        state.tracks[:] = [x for x in state.tracks if x is not other]
+                        present.discard(id(other))
+                        self.alias[id(other)] = target
                 target.obs.sort(key=lambda o: o[0])
+                if owners:
+                    # La piste a changé : sa contre-vérification éventuelle est à refaire.
+                    target.confirm = target.context = None
             state.analyzed = [list(i) for i in intervals.union([tuple(i) for i in state.analyzed], covered)]
             state.reader = READER_VERSION
         return added

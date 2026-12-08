@@ -351,14 +351,20 @@ def test_checkpoint_at_every_frame_gives_exactly_the_same_tracks(tmp_path, clip1
     assert _blurred(cut) == _blurred(plain)
 
 
-def _two_goes(folder, video, cut_frame: int, boxes):
+def _two_goes(folder, video, cut_frame: int, boxes, backwards: bool = False):
     """Analyse d'abord le passage gardé jusqu'à `cut_frame` - 30 (marge d'une seconde : limite à
-    l'image `cut_frame`), puis le clip entier."""
+    l'image `cut_frame`), puis le clip entier. `backwards` : d'abord la fin du clip, à partir de
+    la limite `cut_frame`, puis le clip entier (raccord en sortie)."""
     project = make_project(folder, video)
     clip = project.clips[0]
-    project.timeline = [pj.Segment(clip.id, 0.0, round(cut_frame / 30 - 1.0, 6))]
+    end = round(clip.video.duration_s, 6)
+    if backwards:
+        project.timeline = [pj.Segment(clip.id, round(cut_frame / 30 + 1.0, 6), end)]
+    else:
+        project.timeline = [pj.Segment(clip.id, 0.0, round(cut_frame / 30 - 1.0, 6))]
     analyze_project(project, detect_fn=Script(boxes))
-    assert project.analysis["c1"].analyzed[0][1] == cut_frame * 512
+    limit = project.analysis["c1"].analyzed[0][0 if backwards else 1]
+    assert limit == cut_frame * 512
     project.timeline = [pj.Segment(clip.id, 0.0, round(clip.video.duration_s, 6))]
     analyze_project(project, detect_fn=Script(boxes))
     return project
@@ -407,3 +413,74 @@ def test_resume_after_a_brutal_stop_in_a_weak_tail(tmp_path, clip150, monkeypatc
     # le projet relu a ses valeurs arrondies à l'écriture : comparaison à 1e-3 près
     rounded = lambda p: [(k, [[round(x, 3) for x in o] for o in obs]) for k, obs in _tracks(p)]  # noqa: E731
     assert rounded(saved) == rounded(whole)
+
+
+def _zones(project) -> dict[int, list]:
+    from flouto.postprocess import ZoneIndex
+
+    clip = project.clips[0]
+    v = clip.video
+    index = ZoneIndex(project.analysis[clip.id].tracks, project.blur_settings, v)
+    return {i: [z.box for z in index.shaped(v.start_pts + round(i * v.frame_pts))] for i in range(v.frames)}
+
+
+def _inside(box, boxes) -> bool:
+    return any(b[0] <= box[0] and b[1] <= box[1] and b[2] >= box[2] and b[3] >= box[3] for b in boxes)
+
+
+def _no_double_pts(project):
+    for t in project.analysis["c1"].tracks:
+        pts = [int(o[0]) for o in t.obs]
+        assert len(pts) == len(set(pts)), f"piste {t.id} : deux détections au même instant"
+
+
+@pytest.mark.parametrize("cut_frame", [60, 65, 70, 71])
+def test_neighbours_keep_their_own_blur_across_a_seam(tmp_path, clip150, monkeypatch, cut_frame):
+    """Deux objets voisins (boîtes qui se recouvrent à 1,6 fois leur taille), l'un avec un trou
+    placé au raccord : en deux fois comme avec un point de reprise à chaque image, chaque objet
+    garde sa propre zone de flou sur chaque image (rien de ce qui est flouté d'une traite ne
+    l'est moins), et aucune piste ne porte deux détections au même instant."""
+    from flouto import analyze
+
+    for name in ("a", "b", "c", "d"):
+        (tmp_path / name).mkdir()
+    whole = make_project(tmp_path / "a", clip150)
+    analyze_project(whole, detect_fn=Script(_neighbours))
+    reference = _zones(whole)
+    assert len(whole.analysis["c1"].tracks) == 2  # deux objets, deux pistes
+    two = _two_goes(tmp_path / "b", clip150, cut_frame, _neighbours)
+    back = _two_goes(tmp_path / "d", clip150, cut_frame, _neighbours, backwards=True)
+    monkeypatch.setattr(analyze, "CHECKPOINT_S", 0.0)
+    cut = make_project(tmp_path / "c", clip150)
+    analyze_project(cut, detect_fn=Script(_neighbours))
+    for project in (two, back, cut):
+        _no_double_pts(project)
+        zones = _zones(project)
+        for i, boxes in reference.items():
+            for box in boxes:
+                assert _inside(box, zones[i]), (cut_frame, i, box, zones[i])
+
+
+def test_tracks_that_coexist_are_never_merged():
+    """Garde directe : deux pistes enregistrées réunies par une même piste vivante ne sont pas
+    fondues si elles ont des détections aux mêmes instants (on garde les deux)."""
+    from flouto.analyze import _Seam
+    from flouto.tracking import LiveTrack
+
+    video = pj.VideoInfo("h264", 320, 180, "yuv420p", "30", "1/15360", 0, 512 * 90, 90, 1)
+    project = pj.Project()
+    project.clips.append(pj.Clip("c1", "v.mp4", "x", video, None))
+    a = pj.Track(1, "face", [[i * 512, 100, 60, 140, 100, 0.6] for i in range(0, 40)])
+    b = pj.Track(2, "face", [[i * 512, 130, 62, 170, 102, 0.6] for i in range(10, 40)])
+    project.analysis["c1"] = pj.ClipAnalysis(signature=project.analysis_settings.signature(),
+                                             analyzed=[[0, 40 * 512]], tracks=[a, b])
+    seam = _Seam(project, project.clips[0], 40 * 512, 90 * 512, before=False)
+    live = LiveTrack(1, "face")
+    live.obs = [a.obs[-1], b.obs[-1]] + [[i * 512, 100, 60, 140, 100, 0.6] for i in range(40, 50)]
+    seam.home[id(a.obs[-1])] = a
+    seam.home[id(b.obs[-1])] = b
+    seam.trackers["face"].finished.append(live)
+    seam.attach([(40 * 512, 50 * 512)], None)
+    tracks = project.analysis["c1"].tracks
+    assert len(tracks) == 2 and len(tracks[1].obs) == 30
+    _no_double_pts(project)
