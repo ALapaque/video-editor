@@ -150,6 +150,66 @@ def describe_error(exc: BaseException) -> ApiError:
     )
 
 
+def _unreadable(exc: pj.ProjectError) -> ApiError:
+    """Erreur d'ouverture d'un projet illisible, avec les issues possibles :
+    {"error", "code": "project_damaged" | "project_newer", "reason", "project", "backup",
+    "choices"}. `backup` : {"path", "saved"} de la dernière copie saine, ou null ; `choices` :
+    valeurs acceptées par `recover` ("backup" seulement si une copie saine existe, "fresh")."""
+    backup = pj.backup_info(exc.path)
+    choices = ["backup", "fresh"] if backup else ["fresh"]
+    if exc.code == "project_newer":
+        message = str(exc)
+    else:
+        aside = "l'ancien fichier sera mis de côté, jamais effacé."
+        if backup:
+            day, hour = backup["saved"].split("T")
+            when = f"{day[8:10]}/{day[5:7]}/{day[:4]} à {hour[:5]}"
+            message = (f"{exc} Vous pouvez reprendre sa dernière copie saine (du {when}) ou repartir"
+                       f" de zéro : {aside}")
+        else:
+            message = f"{exc} Aucune copie saine n'existe : vous pouvez repartir de zéro ; {aside}"
+    return ApiError(message, 409, exc.code, reason=exc.reason, project=str(exc.path), backup=backup,
+                    choices=choices)
+
+
+def free_name(path: Path) -> Path:
+    """`path` s'il n'existe pas, sinon le premier `<nom>_2`, `<nom>_3`… libre."""
+    n = 2
+    candidate = path
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem}_{n}{path.suffix}")
+        n += 1
+    return candidate
+
+
+def default_output(project: pj.Project) -> str:
+    """Nom proposé pour la vidéo floutée, relatif au dossier du projet, et toujours libre :
+    `trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…"""
+    return free_name(project.path.parent / f"{names.project_name(project.path)}_floute.mp4").name
+
+
+def remove_orphan_partials(project: pj.Project, age_s: float = 600.0) -> int:
+    """Efface les fichiers « .partiel » qu'un export ou un aperçu interrompu par un arrêt brutal a
+    laissés à côté du projet et dans ses dossiers d'aperçus. Un fichier modifié récemment est
+    gardé : un autre programme peut être en train de l'écrire. Renvoie le nombre de fichiers effacés."""
+    folders = {project.path.parent}
+    for clip in project.clips:
+        with contextlib.suppress(OSError, ValueError):
+            folders.add(proxy_path(project, clip).parent)
+    now, count = time.time(), 0
+    for folder in folders:
+        try:
+            candidates = [p for p in folder.iterdir() if ".partiel." in p.name and p.is_file()]
+        except OSError:
+            continue
+        for partial in candidates:
+            with contextlib.suppress(OSError):
+                if now - partial.stat().st_mtime > age_s and partial.suffix.lower() in (".mp4", ".mov", ".mkv"):
+                    partial.unlink()
+                    count += 1
+    return count
+
+
 class Job:
     """Traitement long en arrière-plan (proxy, analyse, suivi, rendu). Un seul à la fois."""
 
@@ -266,30 +326,62 @@ class Engine:
         tel quel, l'interface garde donc son cache de zones (important pendant la lecture)."""
         pj.save(self.require())
 
-    def open_project(self, path: Path) -> None:
+    def open_project(self, path: Path, recover: str | None = None) -> dict | None:
+        """Ouvre une vidéo (et le projet rangé à côté d'elle) ou un fichier projet.
+
+        Projet illisible (abîmé, vide, incomplet, ou venu d'une version plus récente) : erreur
+        409 avec un code stable et les issues possibles (voir `_unreadable`). L'interface
+        redemande alors l'ouverture avec `recover` :
+        - "backup" : reprendre la dernière copie saine ;
+        - "fresh" : repartir de zéro.
+        Dans les deux cas l'ancien fichier est renommé, jamais effacé. `recover` est ignoré si le
+        projet se relit sans erreur. Renvoie {"action", "set_aside"} après une reprise, sinon None."""
         path = Path(path).expanduser()
+        if recover not in (None, "backup", "fresh"):
+            raise ApiError("reprise inconnue (attendu : backup ou fresh).", 400, "invalid")
         with self.lock:
             self._busy_check()
+            recovered = None
             if path.suffix.lower() == ".json":
-                if path.exists():
-                    self.project = pj.load(path)
-                else:
-                    self.project = pj.Project(path=path)
-                    pj.save(self.project)
+                project, recovered = self._load_or_recover(path, recover) if path.exists() else (None, None)
+                if project is None:
+                    project = pj.Project(path=path)
+                    pj.save(project)
+                self.project = project
             elif path.suffix.lower() in VIDEO_EXTENSIONS:
                 project_path = names.project_for(path)
+                project = None
                 if project_path.exists():
-                    self.project = pj.load(project_path)
-                else:
+                    project, recovered = self._load_or_recover(project_path, recover)
+                if project is None:
                     self.project = pj.Project(path=project_path)
                     self.add_clip(path)
+                else:
+                    self.project = project
             else:
                 raise ApiError("choisissez une vidéo ou un fichier projet .json.")
             refresh_review(self.project)
             self.history.clear()
             self._estimate = None
             library.remember(self.project.path)
+            remove_orphan_partials(self.project)
             self.version += 1
+            return recovered
+
+    def _load_or_recover(self, project_path: Path, recover: str | None) -> tuple[pj.Project | None, dict | None]:
+        """Projet relu, ou repris selon `recover` (projet None : repartir de zéro)."""
+        try:
+            return pj.load(project_path), None
+        except pj.ProjectError as exc:
+            if recover is None:
+                raise _unreadable(exc) from exc
+        if recover == "backup":
+            if pj.backup_info(project_path) is None:
+                raise ApiError("aucune copie saine de ce projet n'est disponible.", 409, "no_backup")
+            project, aside = pj.restore_backup(project_path)
+        else:
+            project, aside = None, pj.set_aside(project_path)
+        return project, {"action": recover, "set_aside": None if aside is None else str(aside)}
 
     def add_clip(self, path: Path) -> None:
         project = self.require()
@@ -424,6 +516,8 @@ class Engine:
                     and any(confirm.due(project, c) for c in project.clips),
                     "tracks": tracks,
                     "problem": problem,
+                    # Nom libre proposé pour l'export (relatif au dossier du projet).
+                    "default_output": default_output(project),
                 },
                 "job": job,
                 "version": self.version,
@@ -1147,6 +1241,18 @@ class Engine:
             if "extrait" not in output.stem:
                 output = output.with_name(f"{output.stem}_extrait{output.suffix}")
 
+        # Ne jamais remplacer un fichier sans confirmation explicite (`overwrite: true`) : une autre
+        # vidéo du dossier, ou un export précédent. Un extrait d'essai (`_extrait`) remplace en
+        # revanche librement l'extrait précédent : c'est son usage.
+        if output.exists() and window is None and body.get("overwrite") is not True:
+            free = free_name(output)
+            shown = free.name if free.parent == project.path.parent else str(free)
+            raise ApiError(
+                f"Un fichier « {output.name} » existe déjà à cet endroit : il n'a pas été remplacé."
+                f" Changez le nom de la vidéo à créer (par exemple « {shown} »).",
+                409, "exists", path=str(output), suggested=shown,
+            )
+
         def work(job: Job) -> str:
             render_project(project, output, quality, codec, encoder, debug, window=window, max_side=max_side)
             self.last_output = output.resolve()
@@ -1328,8 +1434,9 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/browse" and method == "GET":
                 self._json(browse(query.get("dir"), engine))
             elif route == "/api/open" and method == "POST":
-                engine.open_project(Path(self._body()["path"]))
-                self._json(engine.state())
+                body = self._body()
+                recovered = engine.open_project(Path(body["path"]), body.get("recover"))
+                self._json({**engine.state(), **({"recovered": recovered} if recovered else {})})
             elif route == "/api/clips" and method == "POST":
                 engine.add_clip(Path(self._body()["path"]))
                 self._json(engine.state())

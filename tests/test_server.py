@@ -424,6 +424,99 @@ def test_unexpected_errors_get_a_readable_answer(api, tmp_path, monkeypatch, cap
     assert api("GET", "/api/health")["ok"] is True  # le moteur répond toujours
 
 
+@pytest.mark.parametrize(
+    ("damage", "code", "reason"),
+    [
+        (lambda text: text[: len(text) // 2], "project_damaged", "unreadable"),
+        (lambda text: "", "project_damaged", "empty"),
+        (lambda text: text.replace('"version": 1', '"version": 2', 1), "project_newer", "newer"),
+        (lambda text: json.dumps({k: v for k, v in json.loads(text).items() if k != "clips"}),
+         "project_damaged", "incomplete"),
+    ],
+)
+def test_a_damaged_project_no_longer_blocks_the_video(api, tmp_path, damage, code, reason):
+    """Projet abîmé, vide, incomplet ou plus récent : la vidéo s'ouvre quand même, après un
+    message clair et un choix (copie saine ou nouveau départ) ; rien n'est effacé (fiche R8)."""
+    video = tmp_path / "clip.mp4"
+    path = tmp_path / "clip.flouto.json"
+    api("POST", "/api/open", {"path": str(video)})  # projet de la vidéo, relu : copie de secours
+    api("POST", "/api/manual", {"clip": "c1", "keyframes": [[1.0, 200, 20, 260, 50], [2.0, 220, 20, 280, 50]]})
+    api("POST", "/api/open", {"path": str(video)})  # relu sans erreur : copie mise à jour
+    good = path.read_text(encoding="utf-8")
+    broken = damage(good)
+    path.write_text(broken, encoding="utf-8")
+
+    status, body = _error(api, "POST", "/api/open", {"path": str(video)})
+    assert status == 409 and body["code"] == code and body["reason"] == reason
+    assert body["project"] == str(path) and body["choices"] == ["backup", "fresh"]
+    assert body["backup"]["path"].endswith("clip.flouto.json.bak")
+    assert "Error" not in body["error"] and "Expecting" not in body["error"]
+    if code == "project_newer":
+        assert "version plus récente de Flouto" in body["error"] and "mettez l'application à jour" in body["error"]
+    else:
+        assert "copie saine" in body["error"] and "repartir de zéro" in body["error"]
+
+    # reprendre la copie saine : la correction faite est retrouvée, l'ancien fichier mis de côté
+    state = api("POST", "/api/open", {"path": str(video), "recover": "backup"})
+    assert state["recovered"]["action"] == "backup"
+    aside = state["recovered"]["set_aside"]
+    assert aside.startswith(str(path) + ".illisible-") and open(aside, encoding="utf-8").read() == broken
+    assert [t["source"] for t in state["project"]["tracks"]["c1"]] == ["manual"]
+
+    # repartir de zéro : nouveau projet pour la même vidéo, l'ancien fichier renommé
+    path.write_text(broken, encoding="utf-8")
+    state = api("POST", "/api/open", {"path": str(video), "recover": "fresh"})
+    assert state["recovered"]["action"] == "fresh" and state["project"]["tracks"]["c1"] == []
+    assert state["project"]["clips"][0]["name"] == "clip.mp4"
+    assert len(list(tmp_path.glob("clip.flouto.json.illisible-*"))) == 2
+
+
+def test_damaged_project_without_backup_offers_a_fresh_start(api, tmp_path):
+    path = tmp_path / "seul.flouto.json"
+    path.write_text("{", encoding="utf-8")
+    status, body = _error(api, "POST", "/api/open", {"path": str(path)})
+    assert status == 409 and body["choices"] == ["fresh"] and body["backup"] is None
+    status, body = _error(api, "POST", "/api/open", {"path": str(path), "recover": "backup"})
+    assert status == 409 and body["code"] == "no_backup"
+    status, body = _error(api, "POST", "/api/open", {"path": str(path), "recover": "tout"})
+    assert status == 400
+    state = api("POST", "/api/open", {"path": str(path), "recover": "fresh"})
+    assert state["project"]["clips"] == [] and json.loads(path.read_text(encoding="utf-8"))["version"] == 1
+    # un projet lisible n'est jamais mis de côté, même si l'interface demande une reprise
+    api("POST", "/api/open", {"path": str(path), "recover": "fresh"})
+    assert len(list(tmp_path.glob("seul.flouto.json.illisible-*"))) == 1
+
+
+def test_export_never_replaces_a_file_without_confirmation(api, tmp_path):
+    """Une autre vidéo du dossier n'est jamais remplacée sans confirmation explicite (fiche I8)."""
+    import os
+    import time
+
+    other = tmp_path / "souvenir.mp4"
+    other.write_bytes(b"precieux")
+    status, body = _error(api, "POST", "/api/render", {"output": "souvenir.mp4", "encoder": "software"})
+    assert status == 409 and body["code"] == "exists" and body["path"] == str(other)
+    assert body["suggested"] == "souvenir_2.mp4" and "existe déjà" in body["error"]
+    assert other.read_bytes() == b"precieux" and api.engine.job is None
+    # le nom proposé par défaut est libre
+    assert api("GET", "/api/state")["project"]["default_output"] == "test_floute.mp4"
+    (tmp_path / "test_floute.mp4").write_bytes(b"x")
+    assert api("GET", "/api/state")["project"]["default_output"] == "test_floute_2.mp4"
+    # confirmé : le fichier est remplacé
+    api("POST", "/api/render", {"output": "souvenir.mp4", "encoder": "software", "overwrite": True})
+    _wait(api.engine)
+    assert api.engine.job.state == "done" and other.read_bytes() != b"precieux"
+    # un fichier « .partiel » orphelin (arrêt brutal pendant un export) est effacé à l'ouverture
+    orphan = tmp_path / "souvenir.partiel.mp4"
+    recent = tmp_path / "autre.partiel.mp4"
+    orphan.write_bytes(b"x")
+    recent.write_bytes(b"x")
+    past = time.time() - 3600
+    os.utime(orphan, (past, past))
+    api("POST", "/api/open", {"path": str(api.project.path)})
+    assert not orphan.exists() and recent.exists()
+
+
 def _wait(engine):
     import time
 
