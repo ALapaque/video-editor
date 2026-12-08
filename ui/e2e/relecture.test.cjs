@@ -53,7 +53,59 @@ async function openExportUnchecked(page, mode) {
   return { create: dialog.locator("button.primary"), confirm: dialog.getByLabel("J'exporte quand même") };
 }
 
+/** Masque les flous dans l'aperçu (affichage « Rien »). */
+async function hideBlurs(page, mode) {
+  if (mode === "simple") {
+    await page.locator("[data-play-settings]").click();
+    await page.locator('[data-view="off"]').click();
+    await page.locator("[data-play-close]").click();
+  } else {
+    await page.locator("[data-hide-blurs]").click();
+  }
+}
+
+/** Bandeau affiché après un retrait d'un clic. */
+function removedBanner(page, mode) {
+  return mode === "simple" ? page.locator("[data-removed]") : page.locator(".removed-bar");
+}
+
 for (const mode of MODES) {
+  test(`I3 (${mode}) : flous masqués, un clic sur la vidéo ne retire rien, et c'est rappelé`, () =>
+    session(mode, async ({ engine, page }) => {
+      await startSweep(page, mode);
+      await hideBlurs(page, mode);
+      const reminder = mode === "simple" ? page.locator("[data-hidden-chip]") : page.locator(".legend-item.none");
+      assert.match(await reminder.innerText(), /Flous masqués/);
+      await clickSource(page, engine, GROUP_BOX);
+      await page.locator(".toast", { hasText: "Les flous sont masqués : un clic ne retire rien" }).waitFor();
+      assert.equal(await page.locator("[data-remove-ask]").count(), 0);
+      assert.deepEqual(await disabledIds(engine), [], "aucun flou retiré");
+    }));
+
+  test(`I3 (${mode}) : un groupe de 7 flous demande confirmation, puis le bandeau dit le vrai nombre et la durée`, () =>
+    session(mode, async ({ engine, page }) => {
+      await startSweep(page, mode);
+      await clickSource(page, engine, GROUP_BOX);
+      const ask = page.locator("[data-remove-ask]");
+      await ask.waitFor();
+      const question = await ask.innerText();
+      assert.match(question, /Retirer 7 flous d'un coup \?/);
+      assert.match(question, /L'un d'eux est présent sur toute la vidéo\./);
+      assert.equal(await page.evaluate(() => document.querySelector(".frame video").paused), true, "la lecture attend la réponse");
+      // « Les garder » : rien n'est retiré, la relecture reprend
+      await page.locator("[data-remove-keep]").click();
+      await ask.waitFor({ state: "detached" });
+      assert.deepEqual(await disabledIds(engine), []);
+      await until(() => page.evaluate(() => !document.querySelector(".frame video").paused), "la lecture reprend");
+      // nouveau clic, confirmé : le groupe entier part, le bandeau dit combien et combien de temps
+      await clickSource(page, engine, GROUP_BOX);
+      await page.locator("[data-remove-confirm]").click();
+      await until(async () => (await disabledIds(engine)).length === 7, "le groupe est retiré");
+      const banner = removedBanner(page, mode);
+      await banner.waitFor();
+      assert.match((await banner.innerText()).replace(/\s+/g, " "), /7 flous retirés,?\s*dont un présent sur toute la vidéo/);
+    }));
+
   test(`I7 (${mode}) : sans relecture, créer la vidéo demande « quand même » ; l'étape est « passée » et c'est rappelé à la fin`, () =>
     session(mode, async ({ engine, page }) => {
       const { create, confirm } = await openExportUnchecked(page, mode);
@@ -108,6 +160,7 @@ for (const mode of MODES) {
       page.on("request", (r) => r.method() === "PATCH" && r.url().endsWith("/api/tracks") && patches.push(r.postDataJSON()));
       await startSweep(page, mode);
       await clickSource(page, engine, GROUP_BOX);
+      await page.locator("[data-remove-confirm]").click(); // 7 flous d'un coup : confirmation (I3)
       await until(async () => (await disabledIds(engine)).length === 7, "le groupe entier est retiré");
       assert.deepEqual(await disabledIds(engine), engine.info.group);
       // une seule demande : une seule entrée dans l'historique

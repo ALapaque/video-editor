@@ -18,7 +18,7 @@ import {
 import { playback } from "../playback";
 import {
   addMark, currentEntry, currentIndex, droppedInPassage, entries, explain, extra, forceZone, leave, loop, markEntries, next, objectHere,
-  previous, relocate, remaining, remainingList, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
+  previous, relocate, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
 } from "../review";
 import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
@@ -1001,6 +1001,8 @@ let removedHeld = false; // pointeur ou clavier sur le bandeau : il reste affich
 const removed = computed(() => (wiz.screen === "verify" && (vphase.value === "sweep" || watching()) ? state.lastRemoved : null));
 /** Nombre de flous retirés : toute la tache cliquée, plus ceux retirés « au même endroit ». */
 const removedCount = computed(() => (removed.value ? Math.max(1, wereBlurs(removed.value.clip, removed.value.ids)) : 0));
+/** Le même retrait en clair : « 7 flous retirés », « dont un présent sur toute la vidéo ». */
+const removedInfo = computed(() => (removed.value ? removalText(removed.value.clip, removed.value.ids, removed.value.name) : { title: "", detail: "" }));
 /** Flous encore en place au même endroit. */
 const similarCount = computed(() => (removed.value ? wereBlurs(removed.value.clip, removed.value.similar) : 0));
 /** Parmi ces flous, combien étaient vraiment appliqués : le moteur range aussi « au même endroit »
@@ -1916,7 +1918,7 @@ onBeforeUnmount(() => {
               >
                 <p>
                   <Icon name="check" />
-                  <span class="grow"><strong>{{ removedCount > 1 ? `${removedCount} flous retirés` : "Flou retiré" }}</strong><small v-if="removedCount === 1">{{ removed.name }}</small></span>
+                  <span class="grow"><strong>{{ removedInfo.title }}</strong><small>{{ removedInfo.detail }}</small></span>
                   <button class="small" data-restore :disabled="busy" @click="restoreRemoved()">Annuler</button>
                 </p>
               </div>
@@ -1995,7 +1997,7 @@ onBeforeUnmount(() => {
             >
               <p>
                 <Icon name="check" />
-                <span class="grow"><strong>{{ removedCount > 1 ? `${removedCount} flous retirés` : "Flou retiré" }}</strong><small v-if="removedCount === 1">{{ removed.name }}</small></span>
+                <span class="grow"><strong>{{ removedInfo.title }}</strong><small>{{ removedInfo.detail }}</small></span>
                 <button class="small" data-restore :disabled="busy" @click="restoreRemoved()">Annuler</button>
               </p>
               <button
