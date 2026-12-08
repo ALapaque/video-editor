@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "vue-tsc --noEmit",
+    "e2e": "vite build --outDir e2e/.dist --emptyOutDir --logLevel warn && node --test --test-concurrency=1 e2e/*.test.cjs"
   },
   "dependencies": {
     "vue": "^3.5.0"
