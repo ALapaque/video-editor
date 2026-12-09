@@ -12,7 +12,7 @@ import {
   redoCount, startQueue, startSweep, sweepRedo, sweepResume, unvalidate, validate,
 } from "../review";
 import { busy, droppedHere, duration, formatTime, kindLabel, needsAnalysis, objectNames, player, project, state, time, trackById } from "../store";
-import { OLD_TEXT, sweepOld, unwatchedText, watchedAll } from "../watched";
+import { OLD_TEXT, sweepOld, unwatchedLeft, unwatchedText, watchedAll } from "../watched";
 import BlurRow from "./BlurRow.vue";
 import ContactSheet from "./ContactSheet.vue";
 import Icon from "./Icon.vue";
@@ -47,7 +47,7 @@ const split = computed(() => {
   if (soloTrack.value || !blurs.value.length) return { byTrack: new Map<number, string[]>(), rest: item.reasons };
   return splitReasons(item, blurs.value);
 });
-const reasons = computed(() => explain(split.value.rest));
+const reasons = computed(() => explain(split.value.rest, entry.value?.item?.unreadable));
 function reasonsOf(track: Track): { text: string; raw: string }[] {
   return explain(split.value.byTrack.get(track.id) ?? []);
 }
@@ -335,7 +335,7 @@ function addBlur(): void {
       <div class="card">
         <p v-if="state.playing" class="why-text">Lecture en cours. {{ markEntries.length ? plural(markEntries.length, "signalement", "signalements") + " pour l'instant." : "Aucun signalement pour l'instant." }}</p>
         <p v-else-if="sweepEnded && watchedAll" class="why-text"><strong>Relecture faite.</strong> {{ markEntries.length ? plural(markEntries.length, "signalement à traiter", "signalements à traiter") + "." : "Vous n'avez rien signalé." }}</p>
-        <p v-else-if="sweepEnded" class="why-text" data-gaps><strong>Fin de la vidéo, mais la relecture n'est pas finie&nbsp;:</strong> {{ unwatchedText.replace(/^Il reste/, "il reste") }} (passages sautés).</p>
+        <p v-else-if="sweepEnded" class="why-text" data-gaps><strong>Fin de la vidéo, mais la relecture n'est pas finie&nbsp;:</strong> il reste {{ unwatchedLeft }} (passages sautés).</p>
         <p v-else class="why-text">Relecture en pause à <span class="mono">{{ formatTime(time, 1) }}</span>. Le clic retire toujours un flou.{{ markEntries.length ? " " + plural(markEntries.length, "signalement", "signalements") + "." : "" }}{{ unwatchedText ? ` ${unwatchedText}.` : "" }}</p>
         <button v-if="state.playing" class="wide" @click="stopSweep"><Icon name="pause" />Mettre en pause<kbd>Espace</kbd></button>
         <template v-else>

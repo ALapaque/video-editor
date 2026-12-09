@@ -1,11 +1,17 @@
 # Modèles utilisés et licences
 
-flouto ne contient aucun modèle dans son dépôt. Les modèles sont téléchargés au premier
-usage dans `~/.flouto/models` (ou le dossier indiqué par la variable `FLOUTO_MODELS`),
-depuis les adresses ci-dessous, et leur empreinte SHA-256 est vérifiée. C'est le seul appel
-réseau du logiciel.
+Flouto ne contient aucun modèle dans son dépôt ni dans ses installeurs. Chaque modèle est
+téléchargé la première fois qu'il sert, dans `~/.flouto/models` (ou le dossier indiqué par la
+variable `FLOUTO_MODELS`), depuis l'adresse figée ci-dessous, et son empreinte SHA-256 est
+vérifiée. La première analyse en télécharge trois, environ 100 Mo : les détecteurs par défaut
+(`yolo11s-face`, `yolo-v9-s-608`) et `yolox-s`, qui repère les personnes et les véhicules ; les
+autres arrivent quand la fonction qui en a besoin sert pour la première fois.
+« Préparer l'utilisation hors ligne » (dans l'aide de l'application) ou `flouto models` les
+téléchargent tous d'un coup. Les autres échanges avec Internet sont décrits dans
+[SECURITY.md](SECURITY.md).
 
-État des vérifications : novembre 2026. Ce document n'est pas un avis juridique.
+État des vérifications : novembre 2026 ; licences des poids de plaques et de la conversion de
+SAM 2.1 revues le 9 décembre 2026. Ce document n'est pas un avis juridique.
 
 ## Modèles disponibles
 
@@ -48,8 +54,12 @@ yolo11m-face  0136c7938193241ebde248abc0678455c01120976dacea425af53d72fc4a70a3
 
 - Source : <https://github.com/ankandrew/open-image-models> (fichiers de la publication `assets`).
 - Licence du dépôt : MIT.
-- Licence des poids : **aucune mention distincte**. Un projet tiers (OpenScrub) les décrit comme
-  MIT. À confirmer auprès de l'auteur.
+- Licence des poids : **à confirmer**. Ce qui est établi (vérifié le 9 décembre 2026) : le
+  dépôt porte un fichier `LICENSE` MIT (« Copyright (c) 2024 ankandrew ») et son `pyproject.toml`
+  déclare `license = "MIT"` ; les fichiers ONNX ne portent aucune métadonnée de licence ; ni le
+  README du dépôt ni la page de la publication `assets` ne donnent de licence distincte pour
+  les poids. Ce qui ne l'est pas : que la licence MIT du dépôt couvre explicitement les poids
+  publiés à part. Un projet tiers (OpenScrub) les décrit comme MIT. Seul l'auteur peut trancher.
 - Données d'entraînement : **non documentées** ; présence de plaques européennes non confirmée.
 - Le code d'entraînement YOLOv9 d'origine est, de mémoire, sous GPL-3.0 (non revérifié) ;
   compatible avec l'AGPL dans tous les cas.
@@ -88,9 +98,14 @@ vittrack  2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d
 
 - Source : <https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX>
   (révision `814a066640debee5a91e70aa401fb8e17e030503`, dossier `onnx/`, version non quantifiée).
-- Modèle d'origine : SAM 2.1 de Meta, <https://github.com/facebookresearch/sam2>, licence Apache-2.0.
-  Le dépôt de la conversion ne porte pas de fichier de licence propre : **à confirmer**, la
-  conversion d'un modèle Apache-2.0 restant en principe sous cette licence.
+- Modèle d'origine : SAM 2.1 de Meta, <https://github.com/facebookresearch/sam2>, licence
+  Apache-2.0 (la fiche `facebook/sam2.1-hiera-tiny` déclare aussi Apache-2.0).
+- Licence de la conversion : Apache-2.0, **déclarée** par la fiche du dépôt `onnx-community`
+  depuis sa révision `b9034919` (5 décembre 2026 : `license: apache-2.0`,
+  `base_model: facebook/sam2.1-hiera-tiny`). La révision utilisée par Flouto, plus ancienne
+  (`814a0666`), n'avait pas encore de fiche ; les quatre fichiers utilisés sont identiques dans
+  les deux révisions (mêmes empreintes, vérifié le 9 décembre 2026). Le dépôt ne contient pas de
+  fichier `LICENSE` séparé.
 - Téléchargé seulement si vous demandez un contour précis. Utilisé image par image : la boîte
   donnée par le suivi (VitTrack) sert d'indication, le modèle renvoie la silhouette. Le mode
   « vidéo » de SAM 2 (mémoire entre images) n'est pas utilisé.
@@ -153,10 +168,8 @@ poids sont inchangés. Si la conversion échoue, le fichier d'origine est utilis
 
 ## Bibliothèques
 
-| Bibliothèque | Licence | Remarque |
-|---|---|---|
-| ONNX Runtime | MIT | CoreML sur macOS, DirectML sur Windows (`onnxruntime-directml` 1.24.4, dernière version publiée de ce paquet) |
-| PyAV | BSD-3-Clause | ses paquets embarquent FFmpeg avec x264 et x265 (GPL), compatibles avec l'AGPL-3.0 |
-| OpenCV | Apache-2.0 | |
-| NumPy | BSD-3-Clause | |
-| ONNX | Apache-2.0 | conversion locale des modèles de plaques, lecture de l'en-tête des modèles personnels |
+Les bibliothèques embarquées dans l'application (FFmpeg par PyAV, ONNX Runtime, OpenCV, NumPy,
+Tauri, Vue…) et leurs licences sont listées dans [src/flouto/MENTIONS.md](src/flouto/MENTIONS.md),
+fichier aussi affiché dans l'application (« À propos », dans l'aide). Sur Windows, ONNX Runtime
+vient du paquet `onnxruntime-directml`, figé à 1.24.4 (dernière version publiée de ce paquet) ;
+macOS et Linux utilisent `onnxruntime`, dont la version est fixée par `uv.lock`.

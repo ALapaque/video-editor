@@ -263,6 +263,19 @@ class ClipAnalysis:
     # jamais été montrées au détecteur : l'export les floute en entier (voir `render`). Vidé
     # quand l'analyse du clip repart de zéro.
     unreadable: list[list[int]] = field(default_factory=list)
+    # Images longues d'une vidéo à cadence variable (gel de l'appareil, téléphone) : couples
+    # [a, b] de PTS de deux images lues l'une après l'autre, séparées d'au moins
+    # `context.HOLD_FRAMES` durées d'image nominales. Aucune image n'existe entre les deux : un
+    # suivi qui saute de a à b n'a rien perdu (voir `postprocess.track_reasons`). Absent des
+    # anciens projets (liste vide : calcul d'avant, prudent). Vidé avec l'analyse.
+    holds: list[list[int]] = field(default_factory=list)
+    # Filet « personne ou véhicule proche sans flou » (fiche Z5, voir `context.Nets`) : personnes
+    # et véhicules proches vus sur l'image entière, une ligne par objet et par image regardée,
+    # [pts, classe (0 personne, 1 véhicule), x1, y1, x2, y2, score] ; et intervalles de PTS que ce
+    # filet a réellement regardés (ce qui n'y est pas n'est pas réputé regardé). Vidés avec
+    # l'analyse ; absents des anciens projets.
+    near: list[list[float]] = field(default_factory=list)
+    near_seen: list[list[int]] = field(default_factory=list)
     # Analyse à refaire : l'export a trouvé la vidéo abîmée à un endroit que cette analyse avait
     # lu sans rien noter (voir `render.Damage`). L'analyse suivante repart de zéro pour ce clip
     # (`analyze.stale_reading`). Écrit dans le projet seulement quand il est vrai.
@@ -577,6 +590,9 @@ def dumps(project: Project) -> str:
             f'      "confirmed": {json.dumps(a.confirmed)},\n'
             f'      "reader": {json.dumps(a.reader)},\n'
             f'      "unreadable": {json.dumps(a.unreadable)},\n'
+            f'      "holds": {json.dumps(a.holds)},\n'
+            f'      "near": {json.dumps(a.near, separators=(",", ":"))},\n'
+            f'      "near_seen": {json.dumps(a.near_seen)},\n'
             f"{redo}"
             f'      "tracks": [\n{tracks}\n      ]\n'
             "    }"
@@ -969,6 +985,9 @@ def _build(doc: dict, path: Path) -> Project:
             a.get("signature", ""), a.get("analyzed", []), tracks, int(a.get("confirmed", 0)),
             int(a.get("reader", 0)),  # champ absent : analyse faite avec l'ancienne lecture
             _unreadable_spans(a, clip_id, doc.get("review", [])),
+            [[int(x), int(y)] for x, y in a.get("holds", [])],
+            [[int(r[0]), int(r[1]), *(float(v) for v in r[2:7])] for r in a.get("near", []) if len(r) >= 7],
+            [[int(x), int(y)] for x, y in a.get("near_seen", [])],
             redo=a.get("redo") is True,
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))

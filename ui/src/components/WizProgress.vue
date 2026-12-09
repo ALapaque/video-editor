@@ -9,7 +9,7 @@ import { job, send } from "../store";
 const props = defineProps<{ phase: string; confirm?: string; keepGoing?: string; vague?: boolean }>();
 const asking = ref(false);
 const percent = computed(() => (job.value ? Math.min(100, Math.round((100 * job.value.done) / Math.max(1, job.value.total))) : 0));
-const downloading = computed(() => job.value?.label.startsWith("Téléchargement") ?? false);
+const downloading = computed(() => job.value?.stage === "download");
 const left = computed(() => {
   const j = job.value;
   if (!j || downloading.value) return "";

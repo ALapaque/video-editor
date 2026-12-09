@@ -22,17 +22,29 @@ from .video import probe
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".m4v", ".avi", ".mts", ".m2ts", ".ts", ".webm"}
 
 
+# Codes stables d'un résultat de la file (champ `code`), lus par l'interface à la place du texte.
+RESULT_CODES = ("analyzed", "interrupted", "cancelled", "not_found", "unreadable", "not_video", "error")
+
+
+class ItemError(ValueError):
+    """Vidéo de la file refusée, avec un code stable (voir `RESULT_CODES`)."""
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.code = code
+
+
 def open_or_create(path: Path) -> pj.Project:
     """Projet d'une vidéo (créé à côté d'elle s'il n'existe pas), ou projet existant."""
     path = Path(path).expanduser()
     if path.suffix.lower() == ".json":
         if not path.exists():
-            raise ValueError(f"projet introuvable : {path}")
+            raise ItemError(f"projet introuvable : {path}", "not_found")
         return pj.load(path)
     if path.suffix.lower() not in VIDEO_EXTENSIONS:
-        raise ValueError(f"ni une vidéo ni un projet : {path.name}")
+        raise ItemError(f"ni une vidéo ni un projet : {path.name}", "not_video")
     if not path.exists():
-        raise ValueError(f"fichier introuvable : {path}")
+        raise ItemError(f"fichier introuvable : {path}", "not_found")
     project_path = names.project_for(path)
     if project_path.exists():
         return pj.load(project_path)
@@ -40,7 +52,7 @@ def open_or_create(path: Path) -> pj.Project:
     try:
         video, audio = probe(path)
     except (av.FFmpegError, ValueError) as exc:
-        raise ValueError(f"vidéo illisible : {exc}") from exc
+        raise ItemError(f"vidéo illisible : {exc}", "unreadable") from exc
     clip = pj.add_clip(project, path, video, audio)
     project.timeline.append(pj.Segment(clip.id, 0.0, round(video.duration_s, 6)))
     pj.save(project)
@@ -54,7 +66,10 @@ def run_batch(
     on_result: Callable[[list[dict]], None] | None = None,
 ) -> list[dict]:
     """Analyse chaque vidéo ou projet de la liste. Renvoie un résultat par élément :
-    {"path", "name", "ok", "message", "seconds"}.
+    {"path", "name", "ok", "message", "seconds", "code", "notes"}. `code` (voir `RESULT_CODES`) :
+    "analyzed", "interrupted" (analyse arrêtée en route, projet gardé), "cancelled", ou la raison
+    d'un échec : "not_found", "unreadable", "not_video", "error". `notes` : objets du profil non
+    retrouvés (phrases).
 
     `current` : le projet ouvert dans l'interface ; s'il figure dans la liste, c'est lui qui est
     mis à jour (et non une copie relue sur le disque). Une interruption (annulation) arrête la
@@ -67,7 +82,8 @@ def run_batch(
         if on_item:
             on_item(i, len(paths), name)
         started = time.perf_counter()
-        entry = {"path": str(path), "name": name, "ok": False, "message": "", "seconds": 0.0}
+        entry = {"path": str(path), "name": name, "ok": False, "message": "", "seconds": 0.0, "code": "",
+                 "notes": []}
         results.append(entry)
         try:
             project = open_or_create(path)
@@ -80,11 +96,11 @@ def run_batch(
             analysed = any(state.analyzed for state in project.analysis.values())
             if preset and preset != project.preset and not analysed:
                 apply_preset(project, preset)
-            notes: list[str] = []
+            report: list[dict] = []
             if use_profile and library.profile_summary() and not any(
                 t.source != "auto" for state in project.analysis.values() for t in state.tracks
             ):
-                notes = library.apply_profile(project)
+                library.apply_profile(project, report=report)
                 pj.save(project)
             complete = analyze_project(project, device=device, detect_fn=detect_fn)
             if apply_ignore_zones(project):
@@ -94,15 +110,19 @@ def run_batch(
             entry["seconds"] = round(time.perf_counter() - started, 1)
             if not complete:
                 entry["message"] = "Analyse interrompue : ce qui est fait est conservé."
+                entry["code"] = "interrupted"  # projet enregistré : il s'ouvre pour reprendre l'analyse
                 break
-            lost = [n for n in notes if "non retrouvé" in n]
+            lost = [n["message"] for n in report if n["code"] == "not_found"]
             entry["ok"] = True
             entry["message"] = "Analysée." + (" " + " ".join(lost) if lost else "")
+            entry["code"], entry["notes"] = "analyzed", lost
         except KeyboardInterrupt:
             entry["message"] = "Interrompue."
+            entry["code"] = "cancelled"
             break
         except Exception as exc:  # noqa: BLE001 - une vidéo en erreur n'arrête pas les suivantes
             entry["message"] = f"Erreur : {exc}"
+            entry["code"] = exc.code if isinstance(exc, ItemError) else "error"
         if on_result:
             on_result(list(results))  # résultats publiés au fil de l'eau
     if on_result:

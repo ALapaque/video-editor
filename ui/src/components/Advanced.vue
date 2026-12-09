@@ -7,10 +7,13 @@ import FilePicker from "./FilePicker.vue";
 import JobDialog from "./JobDialog.vue";
 import Icon from "./Icon.vue";
 import Logo from "./Logo.vue";
+import MissingVideo from "./MissingVideo.vue";
+import NoticeList from "./NoticeList.vue";
 import Player from "./Player.vue";
 import PresetChoice from "./PresetChoice.vue";
 import RemovedBar from "./RemovedBar.vue";
 import Shortcuts from "./Shortcuts.vue";
+import HelpDialog from "./HelpDialog.vue";
 import SidePanel from "./SidePanel.vue";
 import Timeline from "./Timeline.vue";
 import WelcomeArt from "./WelcomeArt.vue";
@@ -19,6 +22,7 @@ import { followBlur, formatDuration, manualOnly, MANUAL_WARNING, measureEstimate
 import { panels } from "../blurs";
 import { openProject } from "../recovery";
 import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepRedo, sweepResume, validate } from "../review";
+import { begun, OLD_TEXT, sweepOld, unwatchedText } from "../watched";
 import {
   addMute, busy, current, deleteSegment, duration, formatTime, job, moveSegment, needsAnalysis, notify, player, project, refresh, saveManual, segments, send,
   setMode, splitAtPlayhead, start, state, time,
@@ -156,7 +160,8 @@ function todoText(plural: (n: number, one: string, many: string) => string): str
   const r = remaining.value;
   const parts: string[] = [];
   if (!r.swept && sweepRedo.value) parts.push("Des flous ont été retirés après votre relecture : regardez la vidéo à nouveau.");
-  else if (!r.swept) parts.push(sweepResume.value !== null ? "Finissez de regarder la vidéo avant d'exporter." : "Regardez la vidéo une fois avant d'exporter.");
+  else if (!r.swept && sweepOld.value) parts.push(OLD_TEXT);
+  else if (!r.swept) parts.push(begun.value && unwatchedText.value ? `${unwatchedText.value} à regarder avant d'exporter.` : "Regardez la vidéo une fois avant d'exporter.");
   if (r.marks) parts.push(`${plural(r.marks, "signalement", "signalements")} à traiter.`);
   if (r.risks) parts.push(`${plural(r.risks, "alerte", "alertes")} à regarder.`);
   return parts.length ? parts.join(" ") : "Relecture faite : vous pouvez exporter.";
@@ -261,7 +266,7 @@ watch(() => job.value?.state, (now, before) => {
       state.jobOpen = false;
       state.jobFinished = false;
       if (from && j.created !== null && j.created !== undefined) state.selectedTrack = { clip: from.clip, id: j.created };
-      notify(`${j.message.replace(/(\d)\.(\d)/g, "$1,$2")} ${from?.guided ? "Regardez la boucle : s'il ne couvre pas tout, ajoutez-en un autre." : "Il est sélectionné : réglez-le dans l'onglet « Flous »."}`);
+      notify(`${j.message} ${from?.guided ? "Regardez la boucle : s'il ne couvre pas tout, ajoutez-en un autre." : "Il est sélectionné : réglez-le dans l'onglet « Flous »."}`);
       if (from?.guided) resume();
       else if (from) state.tab = "zones"; // le flou est sélectionné : il se règle (et se raccourcit) là
     } else if (from?.guided && review.sub === "missing") state.tool = "manual";
@@ -335,7 +340,7 @@ function onKey(event: KeyboardEvent): void {
     return;
   }
   if (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA") return;
-  if (picker.value || exporting.value || state.pendingDash || state.pendingBlur || review.sheet || state.jobOpen || panels.shortcuts || batch.open) return; // un dialogue est ouvert
+  if (picker.value || exporting.value || state.pendingDash || state.pendingBlur || review.sheet || state.jobOpen || panels.shortcuts || panels.help || batch.open) return; // un dialogue est ouvert
   if (event.key === "?" && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
     panels.shortcuts = true;
@@ -403,6 +408,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
   resizer.disconnect();
   panels.shortcuts = false;
+  panels.help = false;
 });
 </script>
 
@@ -431,6 +437,7 @@ onBeforeUnmount(() => {
           :aria-label="project.history?.redo ? `Rétablir : ${project.history.redo}` : 'Rétablir (rien à rétablir)'" @click="redo()"
         ><Icon name="redo" /></button>
       </span>
+      <button class="icon-btn" data-help title="Aide : diagnostic, utilisation hors ligne" aria-label="Aide : diagnostic, utilisation hors ligne" @click="panels.help = true"><Icon name="info" /></button>
       <button class="icon-btn keys-btn" title="Raccourcis clavier (?)" aria-label="Raccourcis clavier" @click="panels.shortcuts = true">?</button>
       <button :disabled="busy" @click="picker = 'open'"><Icon name="folder" />Ouvrir…</button>
       <button v-if="project" :disabled="busy" @click="picker = 'add'"><Icon name="plus" />Ajouter un clip…</button>
@@ -453,7 +460,9 @@ onBeforeUnmount(() => {
 
     <main v-if="project" class="work">
       <div ref="left" class="left" :class="{ portrait }" :style="portrait && stageWidth ? { '--stage-w': `${stageWidth}px` } : undefined">
-        <div v-if="missing.length" class="banner error"><Icon name="alert" /><div>Fichier source introuvable : {{ missing.map((c) => c.path).join(", ") }}</div></div>
+        <!-- avis du moteur sur le projet (vidéo redressée, projet retrouvé ou rangé ailleurs) : à lire une fois -->
+        <NoticeList />
+        <MissingVideo v-if="missing.length" :clips="missing" />
         <div v-else-if="project.mismatch && !project.conform" class="banner">
           <Icon name="alert" />
           <div>
@@ -574,6 +583,7 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="modal">
       <Shortcuts v-if="panels.shortcuts" @close="panels.shortcuts = false" />
+      <HelpDialog v-if="panels.help" @close="panels.help = false" />
     </Transition>
     <Transition name="modal">
       <div v-if="state.pendingDash" class="modal">

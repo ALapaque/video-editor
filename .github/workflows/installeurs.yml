@@ -106,7 +106,7 @@ jobs:
         shell: bash
         run: |
           if [ "$CLE_PRESENTE" != "true" ]; then
-            echo "::error::Le secret TAURI_SIGNING_PRIVATE_KEY manque (Settings > Secrets and variables > Actions). Voir TUTORIEL.md, section 9."
+            echo "::error::Le secret TAURI_SIGNING_PRIVATE_KEY manque (Settings > Secrets and variables > Actions). Voir TUTORIEL.md, section 5."
             exit 1
           fi
 
@@ -222,6 +222,12 @@ jobs:
           ./desktop/engine-dist/flouto-engine/flouto-engine info | tee info.txt
           if [ "$PUBLISH" = "true" ] && ! head -1 info.txt | grep -qF "flouto $VERSION "; then
             echo "::error::Le moteur fabriqué n'annonce pas la version $VERSION."
+            exit 1
+          fi
+          # Les licences des logiciels inclus (« À propos ») doivent se lire dans l'application
+          # installée, sans Internet : le fichier voyage avec le moteur.
+          if [ -z "$(find desktop/engine-dist/flouto-engine -name MENTIONS.md)" ]; then
+            echo "::error::MENTIONS.md (licences des logiciels inclus) manque dans le moteur fabriqué."
             exit 1
           fi
 

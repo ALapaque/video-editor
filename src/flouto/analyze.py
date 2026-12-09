@@ -281,6 +281,9 @@ def make_detect_fn(project: pj.Project, clip: pj.Clip, device: str) -> tuple[Det
 CHECKPOINT_S = 60.0
 # Erreurs de lecture tolérées dans un même passage (vidéo abîmée) avant d'abandonner.
 MAX_UNREADABLE = 2000
+NEAR_MISSING_NOTE = ("Le contrôle « personne ou véhicule proche sans flou » n'a pas tourné : son modèle n'a pas "
+                     "pu être téléchargé sur cet ordinateur. Il le sera à la prochaine analyse, avec une "
+                     "connexion à Internet.")
 UNREADABLE_REASON = ("images illisibles (vidéo abîmée) : sautées par l'analyse, vérifiez les images "
                      "autour de ce passage")
 
@@ -394,6 +397,9 @@ def analyze_range(
         else:
             gap, gap_before = True, last_done
         resumed = None
+    # filets posés après la détection (voir `context.Nets`) ; « personne ou véhicule proche » :
+    # vraie analyse seulement (fonction de détection qui porte ses modèles)
+    nets = context.Nets(project, clip, near=bool(getattr(detect, "detectors", None)))
 
     def begin() -> int | None:
         """Début garanti de la partie analysée : jamais avant la première image reçue sans preuve
@@ -467,6 +473,7 @@ def analyze_range(
                         trackers[kind].update(frame.pts, dets)
                     timings["track"] += time.perf_counter() - t2
                 last_done = frame.pts
+                nets.after(frame.pts, rgb)
                 timings["rgb"] += t1 - t_rgb
                 timings["decode"] += t1 - t0
                 timings["detect"] += time.perf_counter() - t1
@@ -509,6 +516,7 @@ def analyze_range(
     _flag_unreadable(project, clip, unreadable)
     if failure is not None:
         raise failure
+    timings["near"] = nets.seconds
     return added, covered, timings, reached is not None, unreadable
 
 
@@ -545,10 +553,13 @@ def timing_lines(
                 line(f"{name}, tri des détections", t["post"])]
         in_models += t["prep"] + t["model"] + t["post"]
     out.append(line("suivi des objets", timings["track"]))
+    near = timings.get("near", 0.0)
+    if near:  # filet « personne ou véhicule proche » (fiche Z5)
+        out.append(line("personnes et véhicules proches (filet)", near))
     if parallel:
         out.append("    (les modèles calculent en même temps : leurs temps se recouvrent)")
     elif models:
-        out.append(line("autres", max(0.0, timings["detect"] - timings["track"] - in_models)))
+        out.append(line("autres", max(0.0, timings["detect"] - timings["track"] - near - in_models)))
     return out
 
 
@@ -813,6 +824,21 @@ def _confirm_clip(project: pj.Project, clip: pj.Clip, device: str, detect: Detec
     return True
 
 
+def fetch_near_model() -> None:
+    """Fait venir le modèle du filet « personne ou véhicule proche » (fiche Z5) avec ceux de la
+    détection, au début de l'analyse. Sans cela il n'arrivait qu'après la première analyse (avec
+    la contre-vérification, et seulement s'il y avait des objets douteux) : sur une installation
+    neuve, le filet ne tournait pas pour la première vidéo, voire jamais. Sans réseau, l'analyse
+    continue sans ce filet et le dit (`NEAR_MISSING_NOTE`)."""
+    if context.near_model_ready():
+        return
+    try:
+        ensure_model(get_spec("yolox-s", "context"))
+    except (OSError, RuntimeError) as exc:
+        print(f"Modèle des personnes et des véhicules indisponible ({exc}) : le filet « proche sans "
+              "flou » ne tournera pas pendant cette analyse.", file=sys.stderr)
+
+
 def analyze_project(project: pj.Project, device: str = "auto", detect_fn: DetectFn | None = None) -> bool:
     """Analyse tout ce qui manque dans le projet. Renvoie False si l'analyse a été interrompue."""
     settings = project.analysis_settings
@@ -858,11 +884,12 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
         detect = detect_fn
         if detect is None:
             detect, notes = make_detect_fn(project, clip, device)
+            fetch_near_model()  # avec les modèles de la détection, jamais au milieu d'une passe
             print(f"{clip.id} ({clip.path}) : {video.width}x{video.height}, {float(video.fps_fraction):.2f} i/s")
             print("\n".join(notes))
         total = round(intervals.total(todo) * video.tb * video.fps_fraction)
-        progress = Progress(f"Analyse {clip.id}", total, float(video.fps_fraction))
-        timings = {"decode": 0.0, "rgb": 0.0, "detect": 0.0, "track": 0.0}
+        progress = Progress(f"Analyse {clip.id}", total, float(video.fps_fraction), stage="analyze", clip=clip.id)
+        timings = {"decode": 0.0, "rgb": 0.0, "detect": 0.0, "track": 0.0, "near": 0.0}
         # Temps propres à chaque modèle (cumulés par le détecteur, gardé d'une analyse à l'autre) :
         # on en retient l'écart entre le début et la fin de cette analyse.
         models = getattr(detect, "detectors", {})
@@ -880,7 +907,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
                 raise
             unreadable.extend(skipped)
             for k in timings:
-                timings[k] += t[k]
+                timings[k] += t.get(k, 0.0)
             # Pistes et partie réellement analysée sont déjà rangées dans le projet.
             with pj.LOCK:
                 refresh_review(project)
@@ -922,6 +949,8 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             print("\n".join(lines))
             for line in lines:
                 _log.info("Analyse %s : %s", clip.id, line.strip())
+        if progress.done and detect_fn is None and not context.near_model_ready() and NEAR_MISSING_NOTE not in later_notes:
+            later_notes.append(NEAR_MISSING_NOTE)  # filet Z5 pas lancé (modèle resté introuvable) : on le dit
         if not complete:
             break
         if detect_fn is None and not _confirm_clip(project, clip, device, detect):
@@ -967,6 +996,10 @@ def refresh_review(project: pj.Project) -> None:
                     settings=project.blur_settings,
                     # un flou qui s'arrête au bord de la zone analysée n'est pas une perte
                     analyzed=state.analyzed,
+                    # cadence variable : un trou se compte en images réellement présentes
+                    holds=state.holds, unreadable=state.unreadable,
+                    # personnes et véhicules proches vus par le filet de l'analyse (fiche Z5)
+                    near=state.near, kinds=project.analysis_settings.kinds,
                 )
             )
             review.extend(dash.build_dash_review(clip, state.tracks))

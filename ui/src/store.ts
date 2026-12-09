@@ -2,6 +2,7 @@
 // source de vérité : chaque modification est envoyée au moteur, qui renvoie l'état complet.
 
 import { computed, reactive } from "vue";
+import { getPref, setPref } from "./prefs";
 import { ApiError, call, link, type Clip, type DroppedTuple, type Progress, type Range, type ReviewItem, type State, type Track, type ZoneTuple } from "./api";
 
 export interface Resolved {
@@ -29,6 +30,7 @@ export const state = reactive({
   muteIn: null as number | null, // début d'un passage muet en cours de pose (temps du montage)
   toast: "",
   toastKind: "info" as "info" | "error",
+  toastCode: "", // nature du message affiché, pour qui doit le reconnaître (jamais d'après son texte)
   zoom: 0, // pixels par seconde ; 0 = ajusté à la largeur
   pendingDash: null as { clip: string; time: number; box: number[] } | null,
   jobOpen: false, // dialogue de progression ouvert (sinon réduit à l'indicateur de la ligne de guide)
@@ -55,28 +57,20 @@ export const state = reactive({
 });
 
 // --- Mode simple ou avancé ----------------------------------------------------
-// Le choix est mémorisé dans le navigateur. Il ne concerne que la présentation : le projet
-// ouvert, côté moteur, est le même dans les deux modes.
+// Le choix est gardé d'un lancement à l'autre (prefs.ts). Il ne concerne que la présentation : le
+// projet ouvert, côté moteur, est le même dans les deux modes.
 export type Mode = "" | "simple" | "advanced";
 const MODE_KEY = "moto-blur:mode";
 
 export function loadMode(): void {
-  try {
-    const saved = localStorage.getItem(MODE_KEY);
-    state.mode = saved === "simple" || saved === "advanced" ? saved : "";
-  } catch {
-    state.mode = ""; // stockage indisponible : le choix sera redemandé
-  }
+  const saved = getPref(MODE_KEY);
+  state.mode = saved === "simple" || saved === "advanced" ? saved : ""; // sinon : le choix sera demandé
 }
 
 export function setMode(mode: Mode): void {
   state.mode = mode;
   if (mode === "simple") state.jobOpen = false; // l'assistant montre la progression dans sa page
-  try {
-    localStorage.setItem(MODE_KEY, mode);
-  } catch {
-    /* stockage indisponible : le choix vaut pour cette séance seulement */
-  }
+  setPref(MODE_KEY, mode);
 }
 
 /** Commandes du lecteur, renseignées par le composant Player à son montage. */
@@ -190,7 +184,9 @@ export const kindLabel: Record<string, string> = {
 
 // --- Appels au moteur -------------------------------------------------------
 
-export function notify(message: string, kind: "info" | "error" = "info", sticky = false): void {
+/** Affiche un message. `code` : sa nature, pour qu'un autre écran le reconnaisse sans lire le texte. */
+export function notify(message: string, kind: "info" | "error" = "info", sticky = false, code = ""): void {
+  state.toastCode = code;
   state.toast = message;
   state.toastKind = kind;
   if (kind === "info" && !sticky) window.setTimeout(() => state.toast === message && (state.toast = ""), 5000);
@@ -240,14 +236,17 @@ export async function send(method: string, url: string, body?: unknown): Promise
 }
 
 // --- États périmés ------------------------------------------------------------
-// Le moteur numérote ses états (`version`, qui ne fait que monter tant qu'il tourne). Une réponse
-// partie avant une autre peut arriver après elle (moteur occupé, gros projet) : son état, plus
-// ancien, ne doit pas remplacer celui qui est affiché. À numéro égal (changements que le moteur
-// ne numérote pas : position de relecture, signalements, passages validés), la demande envoyée
-// la dernière l'emporte, et l'état complet est relu pour lever le doute.
+// Le moteur numérote ses états : `revision` monte à chaque changement de ce que l'état contient
+// (flous, relecture, signalements, passages validés, traitements…), `version` seulement quand les
+// flous changent. Une réponse partie avant une autre peut arriver après elle (moteur occupé, gros
+// projet) : son état, plus ancien, ne doit pas remplacer celui qui est affiché. On compare donc
+// `revision`. À révision égale (même contenu, seul l'avancement d'un traitement peut différer), la
+// demande envoyée la dernière l'emporte et l'état complet est relu pour lever le doute. Un moteur
+// plus ancien, sans `revision` : on compare `version` de la même façon.
 
 const STALE = Symbol("état périmé");
 let shownVersion = -1; // numéro du dernier état accepté
+let shownRevision = -1; // sa révision (-1 : moteur sans révision, ou rien d'affiché)
 let shownSeq = 0; // numéro d'ordre de la demande qui l'a apporté
 let reconcileTimer = 0;
 
@@ -261,13 +260,17 @@ function looksLikeState(data: unknown): data is State {
 
 link.filter = (data: unknown, seq: number): unknown => {
   if (!looksLikeState(data)) return data;
-  const older = data.version < shownVersion || (data.version === shownVersion && seq < shownSeq);
+  const numbered = typeof data.revision === "number";
+  const older = numbered
+    ? data.revision! < shownRevision || (data.revision === shownRevision && seq < shownSeq)
+    : data.version < shownVersion || (data.version === shownVersion && seq < shownSeq);
   if (!older) {
     shownVersion = data.version;
+    shownRevision = numbered ? data.revision! : -1;
     shownSeq = seq;
     return data;
   }
-  if (data.version === shownVersion) {
+  if (numbered ? data.revision === shownRevision : data.version === shownVersion) {
     // peut-être plus récent malgré tout (demandes traitées dans le désordre) : on relit l'état
     window.clearTimeout(reconcileTimer);
     reconcileTimer = window.setTimeout(() => void refresh(), 250);
@@ -275,7 +278,7 @@ link.filter = (data: unknown, seq: number): unknown => {
   // l'état affiché reste ; ce que la réponse apporte en plus (identifiant créé…) est gardé
   const kept: Record<string, unknown> = { ...state.data };
   for (const [key, value] of Object.entries(data)) {
-    if (!["project", "job", "version", "profile", "features", "models"].includes(key)) kept[key] = value;
+    if (!["project", "job", "version", "revision", "profile", "features", "models"].includes(key)) kept[key] = value;
   }
   Object.defineProperty(kept, STALE, { value: true });
   return kept;
@@ -310,6 +313,7 @@ const JOB_PHRASE: Record<string, string> = {
   estimate: "la mesure de la vitesse d'analyse",
   profile: "l'application de vos réglages habituels",
   dataset: "la préparation des images d'entraînement",
+  offline: "la préparation de l'utilisation hors ligne",
 };
 
 export function jobPhrase(job: { kind: string; label: string }): string {
@@ -362,6 +366,7 @@ async function resume(h: Progress): Promise<void> {
   if (restarted) {
     // le moteur relancé recompte ses états depuis zéro, et n'a plus le traitement d'avant
     shownVersion = -1;
+    shownRevision = -1;
     shownSeq = 0;
     state.data = { ...state.data, job: h.job };
     state.jobOpen = false;
@@ -370,7 +375,9 @@ async function resume(h: Progress): Promise<void> {
   const wasLost = connection.lost;
   if (!wasLost && !restarted) {
     // au repos : l'état a changé sans nous (rare) ? on le relit
-    if (state.loaded && !polling && h.state_version !== state.data.version) await refresh();
+    const behind = h.state_version !== state.data.version
+      || (h.state_revision !== undefined && state.data.revision !== undefined && h.state_revision !== state.data.revision);
+    if (state.loaded && !polling && behind) await refresh();
     return;
   }
   connection.lost = false;
@@ -436,7 +443,7 @@ export async function refresh(): Promise<void> {
     }
     if (job?.state !== "running") quiet = false;
     const p = state.data.project;
-    if (p && !job?.state.startsWith("run") && p.clips.some((c) => !c.proxy && !c.missing)) {
+    if (p && job?.state !== "running" && p.clips.some((c) => !c.proxy && !c.missing)) {
       if (job?.state !== "error" && job?.state !== "cancelled") await send("POST", "/api/proxies");
     }
   } catch (error) {
@@ -463,7 +470,9 @@ async function poll(): Promise<void> {
   if (connection.lost) return;
   if (h.engine && engineId && h.engine !== engineId) return void resume(h);
   if (h.engine) engineId = h.engine;
-  if (h.job?.state === "running" && state.data.job?.state === "running" && h.state_version === state.data.version) {
+  const same = h.state_version === state.data.version
+    && (h.state_revision === undefined || state.data.revision === undefined || h.state_revision === state.data.revision);
+  if (h.job?.state === "running" && state.data.job?.state === "running" && same) {
     // seul l'avancement a changé : l'état complet n'est pas redemandé
     state.data = { ...state.data, job: h.job };
     schedulePoll();
