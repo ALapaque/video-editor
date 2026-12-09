@@ -330,6 +330,51 @@ export async function removeZone(clip: string, id: number): Promise<void> {
   resume();
 }
 
+// --- Ce qu'un retrait d'un clic enlève vraiment ----------------------------------
+// Les flous qui se touchent à l'image partent ensemble : on dit le vrai nombre et leur durée, et
+// au-delà d'un seuil on demande confirmation (deux modes : le lecteur s'en charge).
+
+/** Nombre de flous retirés d'un seul clic à partir duquel on demande confirmation. */
+export const REMOVE_CONFIRM_FROM = 4;
+
+/** Parmi ces flous d'un clip, ceux qui sont (ou étaient) réellement appliqués : le moteur rapproche
+ *  aussi des objets vus mais non floutés, qu'on n'annonce pas comme des flous. */
+export function appliedIds(clip: string, ids: number[]): number[] {
+  return ids.filter((id) => {
+    const t = trackById(clip, id);
+    return !t || !t.below_min_score || t.forced;
+  });
+}
+
+function lasting(s: number): string {
+  if (s < 9.95) return `${s.toFixed(1).replace(".", ",")} s`;
+  if (s < 60) return `${Math.round(s)} s`;
+  return `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, "0")}`;
+}
+
+/** Le retrait de ces flous en clair : le vrai nombre, et combien de temps ils couvraient dans le
+ *  montage. `text` : « 7 flous retirés, dont un présent sur toute la vidéo » ;
+ *  `note` : la même durée, en phrase (« L'un d'eux est présent sur toute la vidéo. »). */
+export function removalText(clip: string, ids: number[], name: string): { count: number; title: string; detail: string; text: string; note: string } {
+  const shown = appliedIds(clip, ids);
+  const count = Math.max(1, shown.length);
+  const spans = shown.map((id) => {
+    const t = trackById(clip, id);
+    return t ? mapRange({ clip, start: t.start, end: t.end }).reduce((sum, part) => sum + part.end - part.start, 0) : 0;
+  });
+  const total = duration.value;
+  const whole = total > 0 ? spans.filter((s) => s >= 0.95 * total).length : 0;
+  const longest = Math.max(0, ...spans);
+  if (count === 1) {
+    const detail = `${name}, ${whole ? "présent sur toute la vidéo" : `présent ${lasting(longest)}`}`;
+    return { count, title: "Flou retiré", detail, text: `Flou retiré · ${detail}`, note: whole ? "Il est présent sur toute la vidéo." : `Il est présent ${lasting(longest)}.` };
+  }
+  const detail = whole === 1 ? "dont un présent sur toute la vidéo" : whole ? `dont ${whole} présents sur toute la vidéo` : `le plus long présent ${lasting(longest)}`;
+  const note = whole === 1 ? "L'un d'eux est présent sur toute la vidéo." : whole ? `${whole} d'entre eux sont présents sur toute la vidéo.` : `Le plus long est présent ${lasting(longest)}.`;
+  const title = `${count} flous retirés`;
+  return { count, title, detail, text: `${title}, ${detail}`, note };
+}
+
 export async function restoreZone(zone: { clip: string; id: number }): Promise<void> {
   await patchTrack(zone.clip, zone.id, { disabled: false });
   review.removed = review.removed.filter((r) => r.id !== zone.id || r.clip !== zone.clip);

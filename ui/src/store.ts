@@ -2,7 +2,7 @@
 // source de vérité : chaque modification est envoyée au moteur, qui renvoie l'état complet.
 
 import { computed, reactive } from "vue";
-import { call, type Clip, type DroppedTuple, type Range, type ReviewItem, type State, type Track, type ZoneTuple } from "./api";
+import { ApiError, call, link, type Clip, type DroppedTuple, type Progress, type Range, type ReviewItem, type State, type Track, type ZoneTuple } from "./api";
 
 export interface Resolved {
   index: number;
@@ -49,6 +49,9 @@ export const state = reactive({
   // Dernier retrait fait d'un clic : de quoi proposer « Annuler », « Retirer aussi les N flous au
   // même endroit » et « Ne plus jamais flouter cet endroit ». null : rien à proposer.
   lastRemoved: null as { clip: string; ids: number[]; name: string; similar: number[] } | null,
+  // Une partie des flous de l'aperçu n'a pas pu être chargée (nouvel essai en cours) : l'aperçu
+  // ne doit pas laisser croire qu'il n'y a aucun flou. La vidéo enregistrée n'est pas concernée.
+  zonesUnavailable: false,
 });
 
 // --- Mode simple ou avancé ----------------------------------------------------
@@ -194,6 +197,7 @@ export function notify(message: string, kind: "info" | "error" = "info", sticky 
 }
 
 export function apply(next: State): void {
+  if (isStale(next)) return; // état plus ancien que celui affiché : ignoré (voir `link.filter`)
   const t = time.value;
   const was = state.data.job?.state === "running";
   const now = next.job?.state === "running";
@@ -219,16 +223,204 @@ export function apply(next: State): void {
   if (next.project) seekTime(t); // la tête reste au même instant du montage
 }
 
+/** Liaison perdue : rien n'est affiché ici, l'écran « liaison perdue » s'en charge. */
+function unreachable(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "unreachable";
+}
+
 export async function send(method: string, url: string, body?: unknown): Promise<State | undefined> {
   try {
     const next = await call<State>(method, url, body);
     apply(next);
     return next;
   } catch (error) {
-    notify((error as Error).message, "error");
+    if (!unreachable(error)) notify((error as Error).message, "error");
     return undefined;
   }
 }
+
+// --- États périmés ------------------------------------------------------------
+// Le moteur numérote ses états (`version`, qui ne fait que monter tant qu'il tourne). Une réponse
+// partie avant une autre peut arriver après elle (moteur occupé, gros projet) : son état, plus
+// ancien, ne doit pas remplacer celui qui est affiché. À numéro égal (changements que le moteur
+// ne numérote pas : position de relecture, signalements, passages validés), la demande envoyée
+// la dernière l'emporte, et l'état complet est relu pour lever le doute.
+
+const STALE = Symbol("état périmé");
+let shownVersion = -1; // numéro du dernier état accepté
+let shownSeq = 0; // numéro d'ordre de la demande qui l'a apporté
+let reconcileTimer = 0;
+
+function isStale(data: unknown): boolean {
+  return !!data && typeof data === "object" && STALE in data;
+}
+
+function looksLikeState(data: unknown): data is State {
+  return !!data && typeof data === "object" && "version" in data && "project" in data && "job" in data;
+}
+
+link.filter = (data: unknown, seq: number): unknown => {
+  if (!looksLikeState(data)) return data;
+  const older = data.version < shownVersion || (data.version === shownVersion && seq < shownSeq);
+  if (!older) {
+    shownVersion = data.version;
+    shownSeq = seq;
+    return data;
+  }
+  if (data.version === shownVersion) {
+    // peut-être plus récent malgré tout (demandes traitées dans le désordre) : on relit l'état
+    window.clearTimeout(reconcileTimer);
+    reconcileTimer = window.setTimeout(() => void refresh(), 250);
+  }
+  // l'état affiché reste ; ce que la réponse apporte en plus (identifiant créé…) est gardé
+  const kept: Record<string, unknown> = { ...state.data };
+  for (const [key, value] of Object.entries(data)) {
+    if (!["project", "job", "version", "profile", "features", "models"].includes(key)) kept[key] = value;
+  }
+  Object.defineProperty(kept, STALE, { value: true });
+  return kept;
+};
+
+// --- Liaison avec le moteur ---------------------------------------------------
+// Une demande restée sans réponse ne suffit pas à conclure : la route légère `/api/progress` le
+// confirme. Liaison perdue : un seul écran, en plein écran (LinkLost.vue), avec de nouveaux essais
+// espacés. À la reprise, on dit ce qui a été interrompu et les messages d'erreur périmés s'effacent.
+
+export const connection = reactive({
+  lost: false,
+  checking: false,
+  attempts: 0,
+  nextTry: 0, // heure (ms) du prochain essai
+  /** Traitement en cours au moment de la perte : nature (`kind`) et intitulé. */
+  interrupted: null as { kind: string; label: string } | null,
+});
+let engineId = ""; // identifiant du démarrage du moteur, pour savoir s'il a été relancé
+let retryTimer = 0;
+const RETRY_DELAYS = [1000, 2000, 4000, 8000, 15000];
+
+/** Traitement, dit en clair, pour les messages de perte et de reprise. */
+const JOB_PHRASE: Record<string, string> = {
+  analyze: "l'analyse de la vidéo",
+  render: "la création de la vidéo floutée",
+  proxy: "la préparation de l'aperçu",
+  dash: "le suivi d'un objet",
+  follow: "le suivi d'un flou ajouté",
+  contour: "le calcul du contour précis",
+  batch: "la file d'attente",
+  estimate: "la mesure de la vitesse d'analyse",
+  profile: "l'application de vos réglages habituels",
+  dataset: "la préparation des images d'entraînement",
+};
+
+export function jobPhrase(job: { kind: string; label: string }): string {
+  return JOB_PHRASE[job.kind] ?? `le traitement « ${job.label} »`;
+}
+
+function health(): Promise<Progress> {
+  return call<Progress>("GET", "/api/progress", undefined, 6000);
+}
+
+/** Vérifie la liaison ; si le moteur répond, reprend (et dit ce qui a été interrompu). */
+export async function checkLink(): Promise<void> {
+  if (connection.checking) return;
+  connection.checking = true;
+  window.clearTimeout(retryTimer);
+  let h: Progress;
+  try {
+    h = await health();
+  } catch {
+    connection.checking = false;
+    lose();
+    return;
+  }
+  connection.checking = false;
+  await resume(h);
+}
+
+function lose(): void {
+  if (!connection.lost) {
+    connection.lost = true;
+    connection.attempts = 0;
+    const j = state.data.job;
+    connection.interrupted = j?.state === "running" ? { kind: j.kind, label: j.label } : null;
+  } else {
+    connection.attempts++;
+  }
+  const delay = RETRY_DELAYS[Math.min(connection.attempts, RETRY_DELAYS.length - 1)];
+  connection.nextTry = Date.now() + delay;
+  window.clearTimeout(retryTimer);
+  retryTimer = window.setTimeout(() => void checkLink(), delay);
+}
+
+/** Le moteur répond : on note son identifiant ; après une perte ou une relance, on le dit. */
+async function resume(h: Progress): Promise<void> {
+  const restarted = !!engineId && !!h.engine && h.engine !== engineId;
+  if (h.engine) engineId = h.engine;
+  const shown = state.data.job;
+  const interrupted =
+    connection.interrupted ?? (restarted && shown?.state === "running" ? { kind: shown.kind, label: shown.label } : null);
+  if (restarted) {
+    // le moteur relancé recompte ses états depuis zéro, et n'a plus le traitement d'avant
+    shownVersion = -1;
+    shownSeq = 0;
+    state.data = { ...state.data, job: h.job };
+    state.jobOpen = false;
+    state.jobFinished = false;
+  }
+  const wasLost = connection.lost;
+  if (!wasLost && !restarted) {
+    // au repos : l'état a changé sans nous (rare) ? on le relit
+    if (state.loaded && !polling && h.state_version !== state.data.version) await refresh();
+    return;
+  }
+  connection.lost = false;
+  connection.interrupted = null;
+  if (state.toastKind === "error") state.toast = ""; // messages d'avant la coupure : périmés
+  let message: string;
+  if (restarted && interrupted) {
+    message = `Le moteur de Flouto a redémarré pendant ${jobPhrase(interrupted)} : ce traitement est interrompu. Vous pouvez le relancer.`;
+    if (interrupted.kind === "render") message += " La vidéo floutée n'a pas été terminée.";
+  } else if (restarted) {
+    message = "Le moteur de Flouto a redémarré. Vos corrections sont enregistrées au fur et à mesure : elles sont conservées.";
+  } else if (interrupted && h.job?.state === "running") {
+    message = `La liaison avec le moteur est rétablie : ${jobPhrase(interrupted)} continue.`;
+  } else {
+    message = "La liaison avec le moteur est rétablie.";
+  }
+  await refresh();
+  // le résultat d'un traitement fini pendant la coupure, s'il vient d'être affiché, passe avant
+  if (!restarted && state.toast) return;
+  // un traitement interrompu : le message reste affiché jusqu'au clic
+  notify(message, restarted && interrupted ? "error" : "info", !!(restarted && interrupted));
+}
+
+link.lost = () => {
+  // une demande sans réponse : on vérifie aussitôt (une coupure brève n'affiche rien)
+  if (!connection.lost) void checkLink();
+};
+link.reached = () => {
+  // une réponse arrive alors que la liaison était perdue : on reprend sans attendre l'essai prévu
+  if (connection.lost) void checkLink();
+};
+
+// Battement de cœur au repos : un moteur arrêté se voit sans attendre le premier clic, et un
+// moteur relancé est reconnu. Route légère, quelques octets toutes les 5 s, onglet visible seulement.
+let heartbeat = 0;
+export function watchLink(): void {
+  if (heartbeat) return;
+  const beat = (): void => {
+    if (connection.lost || polling || connection.checking) return;
+    if (document.visibilityState === "hidden") return;
+    void checkLink();
+  };
+  heartbeat = window.setInterval(beat, 5000);
+  beat();
+}
+
+// --- État complet et avancement d'un traitement ---------------------------------
+// Pendant un traitement, l'interface n'interroge que la route légère (`/api/progress`) toutes les
+// 600 ms ; l'état complet (lourd sur un long projet) n'est relu que si son numéro change ou quand
+// le traitement se termine.
 
 let polling = false;
 export async function refresh(): Promise<void> {
@@ -237,25 +429,47 @@ export async function refresh(): Promise<void> {
     const next = await call<State>("GET", "/api/state");
     apply(next);
     state.loaded = true;
-    const job = next.job;
+    const job = state.data.job;
     // dialogue de progression ouvert : il affiche lui-même le résultat ; réduit : message habituel
-    if (before === "running" && job && job.state !== "running" && job.message && !state.jobOpen && state.mode !== "simple" && job.kind !== "batch" && !quiet) {
+    if (!isStale(next) && before === "running" && job && job.state !== "running" && job.message && !state.jobOpen && state.mode !== "simple" && job.kind !== "batch" && !quiet) {
       notify(job.message, job.state === "error" ? "error" : "info", true); // reste affiché jusqu'au clic
     }
     if (job?.state !== "running") quiet = false;
-    if (next.project && !job?.state.startsWith("run") && next.project.clips.some((c) => !c.proxy && !c.missing)) {
+    const p = state.data.project;
+    if (p && !job?.state.startsWith("run") && p.clips.some((c) => !c.proxy && !c.missing)) {
       if (job?.state !== "error" && job?.state !== "cancelled") await send("POST", "/api/proxies");
     }
   } catch (error) {
-    notify(`moteur injoignable : ${(error as Error).message}`, "error");
+    if (!unreachable(error)) notify((error as Error).message, "error");
   }
-  if (state.data.job?.state === "running" && !polling) {
-    polling = true;
-    window.setTimeout(() => {
-      polling = false;
-      void refresh();
-    }, 600);
+  if (state.data.job?.state === "running") schedulePoll();
+}
+
+function schedulePoll(): void {
+  if (polling || connection.lost) return;
+  polling = true;
+  window.setTimeout(() => void poll(), 600);
+}
+
+async function poll(): Promise<void> {
+  let h: Progress;
+  try {
+    h = await health();
+  } catch {
+    polling = false; // liaison perdue : l'écran dédié prend le relais, la reprise relira l'état
+    return;
   }
+  polling = false;
+  if (connection.lost) return;
+  if (h.engine && engineId && h.engine !== engineId) return void resume(h);
+  if (h.engine) engineId = h.engine;
+  if (h.job?.state === "running" && state.data.job?.state === "running" && h.state_version === state.data.version) {
+    // seul l'avancement a changé : l'état complet n'est pas redemandé
+    state.data = { ...state.data, job: h.job };
+    schedulePoll();
+    return;
+  }
+  await refresh(); // numéro changé, ou traitement terminé : état complet
 }
 
 export async function start(url: string, body?: unknown): Promise<void> {
@@ -362,6 +576,18 @@ const CHUNK = 240;
 const zoneCache = new Map<string, Promise<Record<string, ZoneTuple[]>>>();
 let cacheVersion = -1;
 
+// Morceaux dont le chargement a échoué et qui sont en train d'être redemandés. Un échec n'est
+// jamais gardé comme « aucun flou » : tant que l'information manque, l'aperçu le dit.
+const zonesFailing = new Set<string>();
+function setFailing(key: string, failing: boolean): void {
+  if (failing) zonesFailing.add(key);
+  else zonesFailing.delete(key);
+  state.zonesUnavailable = zonesFailing.size > 0;
+}
+
+/** Flous d'un morceau de 240 images. La promesse ne se résout qu'avec la vraie réponse du moteur :
+ *  en cas d'échec, la demande est refaite (après 0,5 s, puis 1 s, 2 s… jusqu'à 10 s). Elle est
+ *  rejetée seulement si les flous ont changé entre-temps (la demande ne sert plus à rien). */
 function chunkOf(clip: string, index: number): Promise<Record<string, ZoneTuple[]>> {
   if (cacheVersion !== state.data.version) {
     zoneCache.clear();
@@ -371,12 +597,25 @@ function chunkOf(clip: string, index: number): Promise<Record<string, ZoneTuple[
   let chunk = zoneCache.get(key);
   if (!chunk) {
     const from = index * CHUNK;
-    chunk = call<{ frames: Record<string, ZoneTuple[]> }>(
-      "GET",
-      `/api/zones?clip=${clip}&from=${from}&to=${from + CHUNK - 1}`,
-    )
-      .then((r) => r.frames)
-      .catch(() => ({}));
+    const version = cacheVersion;
+    const current = (): boolean => cacheVersion === version && zoneCache.get(key) === chunk;
+    const load = async (): Promise<Record<string, ZoneTuple[]>> => {
+      for (let delay = 500; ; delay = Math.min(delay * 2, 10000)) {
+        try {
+          const r = await call<{ frames: Record<string, ZoneTuple[]> }>("GET", `/api/zones?clip=${clip}&from=${from}&to=${from + CHUNK - 1}`);
+          setFailing(key, false);
+          return r.frames;
+        } catch {
+          if (!current()) break;
+          setFailing(key, true);
+          await new Promise((done) => window.setTimeout(done, delay));
+          if (!current()) break;
+        }
+      }
+      setFailing(key, false); // abandonnée : une nouvelle demande dira si le problème demeure
+      throw new Error("flous changés entre-temps");
+    };
+    chunk = load();
     zoneCache.set(key, chunk);
   }
   return chunk;
@@ -390,14 +629,17 @@ export function zonesNow(clip: string, frame: number, onLoad?: () => void): Zone
   const key = `${state.data.version}:${clip}:${index}`;
   const loaded = ready.get(key);
   if (loaded) {
-    if (frame % CHUNK > CHUNK - 60) void chunkOf(clip, index + 1); // préchargement de la suite
+    if (frame % CHUNK > CHUNK - 60) chunkOf(clip, index + 1).catch(() => {}); // préchargement de la suite
     return loaded[String(frame)] ?? [];
   }
-  void chunkOf(clip, index).then((frames) => {
-    if (ready.size > 40) ready.clear();
-    ready.set(key, frames);
-    onLoad?.();
-  });
+  chunkOf(clip, index).then(
+    (frames) => {
+      if (ready.size > 40) ready.clear();
+      ready.set(key, frames);
+      onLoad?.();
+    },
+    () => {}, // flous changés entre-temps : le prochain affichage redemande la bonne version
+  );
   return undefined;
 }
 
@@ -507,19 +749,26 @@ function askSteady(clip: string, index: number, onLoad?: () => void): void {
   if (steadyAsked.size > 300) steadyAsked.clear();
   steadyAsked.set(key, "pending");
   const slot = steadyKey(clip, index);
-  void chunkOf(clip, index).then((frames) => {
-    steadyAsked.set(key, "done");
-    if (version === state.data.version) {
-      if (ready.size > 40) ready.clear();
-      ready.set(key, frames);
-    }
-    const kept = steady.get(slot);
-    if (!kept || kept.version <= version) {
-      if (steady.size > 60) steady.clear();
-      steady.set(slot, { version, frames });
-    }
-    onLoad?.();
-  });
+  chunkOf(clip, index).then(
+    (frames) => {
+      steadyAsked.set(key, "done");
+      if (version === state.data.version) {
+        if (ready.size > 40) ready.clear();
+        ready.set(key, frames);
+      }
+      const kept = steady.get(slot);
+      if (!kept || kept.version <= version) {
+        if (steady.size > 60) steady.clear();
+        steady.set(slot, { version, frames });
+      }
+      onLoad?.();
+    },
+    () => {
+      // demande abandonnée (flous changés) : rien n'est retenu, une nouvelle demande partira
+      steadyAsked.delete(key);
+      onLoad?.();
+    },
+  );
 }
 
 /** Comme `zonesNow`, mais pendant un rechargement on garde les flous connus au lieu de ne rien
