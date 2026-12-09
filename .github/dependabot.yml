@@ -1,0 +1,64 @@
+# Veille sur les dépendances : une demande de fusion par écosystème et par mois, toutes les
+# montées de version de cet écosystème regroupées (les alertes de sécurité, elles, arrivent dès
+# qu'elles sont connues, si les alertes Dependabot sont activées dans les réglages du dépôt).
+#
+# Chaque demande passe par les tests habituels. Quand une dépendance nouvelle apparaît, l'essai
+# tests/test_mentions.py échoue tant que src/flouto/MENTIONS.md n'est pas régénéré
+# (python3 scripts/mentions.py) : la licence de ce qui entre dans l'application est ainsi
+# toujours relue avant fusion.
+version: 2
+updates:
+  # Moteur (Python, uv.lock).
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      moteur:
+        patterns: ["*"]
+    commit-message:
+      prefix: "Dépendances du moteur"
+
+  # Interface (Vue, outils de fabrication).
+  - package-ecosystem: "npm"
+    directory: "/ui"
+    schedule:
+      interval: "monthly"
+    groups:
+      interface:
+        patterns: ["*"]
+    commit-message:
+      prefix: "Dépendances de l'interface"
+
+  # Outil de fabrication de l'application de bureau (@tauri-apps/cli).
+  - package-ecosystem: "npm"
+    directory: "/desktop"
+    schedule:
+      interval: "monthly"
+    groups:
+      outils-bureau:
+        patterns: ["*"]
+    commit-message:
+      prefix: "Outils de l'application de bureau"
+
+  # Application de bureau (Rust, Cargo.lock).
+  - package-ecosystem: "cargo"
+    directory: "/desktop/src-tauri"
+    schedule:
+      interval: "monthly"
+    groups:
+      bureau:
+        patterns: ["*"]
+    commit-message:
+      prefix: "Dépendances de l'application de bureau"
+
+  # Actions utilisées par les flux de .github/workflows.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "Actions GitHub"
