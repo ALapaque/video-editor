@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from dataclasses import asdict, replace
+from dataclasses import asdict, astuple, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -63,8 +63,8 @@ from .postprocess import (
     in_ignore_zone,
     is_blurred,
     median_box,
-    nuisance,
     similar_tracks,
+    track_signature,
 )
 from .proxy import build_proxy, fine_is_useful, forget_previews, proxy_path
 from .render import (
@@ -132,6 +132,10 @@ _WIN_DISK_FULL = {39, 112}
 
 def _filename(exc: BaseException) -> str:
     name = getattr(exc, "filename", None)
+    # Pour une erreur de lecture (et non d'ouverture), PyAV range à cet endroit le nom de la fonction
+    # de FFmpeg qui a échoué (« avcodec_send_packet() ») : rien qui se montre à l'écran.
+    if isinstance(exc, av.FFmpegError) and str(name or "").endswith("()"):
+        return ""
     return f" ({name})" if name else ""
 
 
@@ -221,11 +225,12 @@ def export_folder(project: pj.Project) -> Path:
     return names.videos_folder()
 
 
-def place_notices(project: pj.Project) -> list[dict]:
-    """Avis sur l'emplacement du projet : {"code": "project_elsewhere", "message", "folder"}."""
+def place_notices(project: pj.Project, folder: Path | None = None) -> list[dict]:
+    """Avis sur l'emplacement du projet : {"code": "project_elsewhere", "message", "folder"}.
+    `folder` : `export_folder(project)` déjà calculé (il essaie d'écrire dans le dossier de la vidéo)."""
     if not names.is_elsewhere(project.path):
         return []
-    folder = export_folder(project)
+    folder = export_folder(project) if folder is None else folder
     beside = any(folder == project.clip_path(c).resolve().parent for c in project.clips)
     why = (
         "Le dossier de la vidéo était en lecture seule quand ce projet a été créé" if beside else
@@ -240,10 +245,12 @@ def place_notices(project: pj.Project) -> list[dict]:
     }]
 
 
-def default_output(project: pj.Project) -> str:
+def default_output(project: pj.Project, folder: Path | None = None) -> str:
     """Nom proposé pour la vidéo floutée, relatif au dossier d'export (`export_folder`, en général
-    celui du projet), et toujours libre : `trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…"""
-    return free_name(export_folder(project) / f"{names.project_name(project.path)}_floute.mp4").name
+    celui du projet, ou `folder` s'il est déjà calculé), et toujours libre : `trajet_floute.mp4`,
+    sinon `trajet_floute_2.mp4`… (simples essais d'existence, rien n'est écrit)."""
+    folder = export_folder(project) if folder is None else folder
+    return free_name(folder / f"{names.project_name(project.path)}_floute.mp4").name
 
 
 def remove_orphan_partials(project: pj.Project, age_s: float = 600.0) -> int:
@@ -286,8 +293,11 @@ def unblurred_summary(engine: Engine, project: pj.Project) -> dict:
     {"track", "kind", "start", "end", "plausibility", "best_score", "reason"}."""
     from . import postprocess
 
+    # Ce qui le détermine : les pistes (toute correction change `version`), les réglages de flou
+    # et les zones « à ne jamais flouter » ; pas la position de relecture ni les signalements.
+    key = (engine.version, astuple(project.blur_settings), repr(project.ignore))
     cached = getattr(engine, "_unblurred_cache", None)
-    if cached and cached[0] == engine.version and cached[1] is project:
+    if cached and cached[0] == key and cached[1] is project:
         return cached[2]
     settings = project.blur_settings
     out = {}
@@ -308,7 +318,7 @@ def unblurred_summary(engine: Engine, project: pj.Project) -> dict:
             for r in postprocess.dropped_review(clip.id, tracks, v, settings)
         ]
         out[clip.id] = summary
-    engine._unblurred_cache = (engine.version, project, out)
+    engine._unblurred_cache = (key, project, out)
     return out
 
 
@@ -327,12 +337,15 @@ def sweep_watch(engine: Engine, project: pj.Project) -> None:
     faite. Appelé à chaque état ; la référence (le plus grand nombre de flous appliqués vu depuis
     que la relecture est faite) est gardée par le moteur, pas dans le projet."""
     sweep = project.sweep
-    if not sweep.get("done"):
+    # Faite sur le montage actuel (et non d'après le « done » enregistré, qui date du dernier envoi
+    # de l'interface) : après un montage rallongé, la relecture n'est plus faite, et des retraits ne
+    # doivent pas effacer ce qui a déjà été regardé.
+    if not pj.sweep_covered(project):
         engine._sweep_applied = None  # « redo » reste, tant que la relecture n'est pas refaite
         return
     sweep.pop("redo", None)
     settings = project.blur_settings
-    count = sum(1 for state in project.analysis.values() for t in state.tracks if is_blurred(t, settings))
+    count = _blurred_count(engine, project, settings)
     seen = getattr(engine, "_sweep_applied", None)
     if seen is None or seen[0] is not project or count > seen[1]:
         engine._sweep_applied = (project, count)
@@ -345,6 +358,26 @@ def sweep_watch(engine: Engine, project: pj.Project) -> None:
             # Disque plein, dossier protégé : l'état doit rester lisible. La relecture est déjà
             # « à refaire » en mémoire ; elle sera écrite au prochain enregistrement réussi.
             log.warning("Relecture à refaire : enregistrement du projet impossible (%s).", exc)
+
+
+def _blurred_count(engine: Engine, project: pj.Project, settings: pj.BlurSettings) -> int:
+    """Nombre de flous appliqués (`is_blurred`), sans relire les observations des pistes qui n'ont
+    pas changé (voir `postprocess.track_signature`) : `sweep_watch` le demande à chaque état."""
+    context = astuple(settings)
+    cached = getattr(engine, "_blurred", None)
+    known = cached[2] if cached and cached[0] is project and cached[1] == context else {}
+    fresh: dict[int, tuple] = {}
+    count = 0
+    for state in project.analysis.values():
+        for t in state.tracks:
+            sig = track_signature(t)
+            entry = known.get(id(t))
+            if entry is None or entry[0] is not t or entry[1] != sig:
+                entry = (t, sig, is_blurred(t, settings))
+            fresh[id(t)] = entry
+            count += entry[2]
+    engine._blurred = (project, context, fresh)
+    return count
 
 
 def reason_codes() -> dict[str, str]:
@@ -398,6 +431,13 @@ class Engine:
         self._indexes: dict[str, tuple[int, ZoneIndex]] = {}
         self._dropped: dict[str, tuple[int, ZoneIndex]] = {}
         self._problem: tuple[int, str | None] = (-1, None)
+        # Résumés des pistes envoyés dans l'état, par clip : (réglages et vidéo, {id(piste):
+        # (piste, empreinte, résumé)}, projet). Voir `_track_docs`.
+        self._docs: dict[str, tuple] = {}
+        # Dossier d'export et avis d'emplacement (`_placement`), contre-vérification à faire par
+        # clip (`_confirm_due`) : (projet, clé, …, valeur).
+        self._place: tuple | None = None
+        self._due: dict[str, tuple] = {}
         self.last_output: Path | None = None  # dernière vidéo écrite par un export de cette session
         self.history = History()
         self._last_record = ("", 0.0)
@@ -474,13 +514,21 @@ class Engine:
             return label
 
     def set_sweep(self, body: dict) -> None:
-        """Avancement de la relecture complète : position atteinte et relecture terminée ou non."""
+        """Avancement de la relecture complète : position atteinte et passages réellement lus
+        (`seen`, voir `project.read_sweep`). L'interface propose, le moteur décide : la relecture
+        n'est « faite » que si ces passages couvrent tout le montage ; un `done` reçu est ignoré.
+        `run` : la relecture sur laquelle l'interface s'appuie. Si elle a été remise à zéro depuis
+        (nouvelle analyse, relecture « à refaire »), l'envoi est périmé : rien n'est retenu."""
         project = self.require()
         with self.lock:
+            sweep = project.sweep
+            if body.get("run") != sweep.get("run"):
+                return
             if "position" in body:
-                project.sweep["position"] = round(max(0.0, float(body["position"])), 3)
-            if "done" in body:
-                project.sweep["done"] = bool(body["done"])
+                sweep["position"] = round(max(0.0, float(body["position"])), 3)
+            pj.add_seen(project, body.get("seen"))
+            sweep.setdefault("run", secrets.token_hex(6))
+            sweep["done"] = pj.sweep_covered(project)
             self.save_review()
 
     def save_review(self) -> None:
@@ -642,7 +690,10 @@ class Engine:
             return cached[1]
         project = self.require()
         state = project.analysis.get(clip.id) or pj.ClipAnalysis()
-        index = ZoneIndex(state.tracks, project.blur_settings, clip.video)
+        # Index d'avant la correction : seules les zones des pistes modifiées sont recalculées, et
+        # seules les images où elles jouent sont refaites quand l'aperçu les redemande.
+        index = ZoneIndex(state.tracks, project.blur_settings, clip.video, cached[1] if cached else None,
+                          remember=True)
         self._indexes[clip.id] = (self.version, index)
         return index
 
@@ -656,7 +707,8 @@ class Engine:
         settings = project.blur_settings
         tracks = [t for t in state.tracks if not t.disabled and below_min_score(t, settings)]
         # mêmes durées que si elles étaient floutées, mais sans le filtre qui les écarte
-        index = ZoneIndex(tracks, replace(settings, face_min_score=0.0, plate_min_score=0.0), clip.video)
+        index = ZoneIndex(tracks, replace(settings, face_min_score=0.0, plate_min_score=0.0), clip.video,
+                          cached[1] if cached else None)
         self._dropped[clip.id] = (self.version, index)
         return index
 
@@ -675,6 +727,8 @@ class Engine:
             sweep_watch(self, project)  # relecture à refaire si des flous ont été retirés après elle
             clips = []
             tracks = {}
+            due = {clip.id: self._confirm_due(project, clip) for clip in project.clips}
+            folder, place = self._placement(project)
             for clip in project.clips:
                 v = clip.video
                 fps = v.fps_fraction
@@ -696,12 +750,12 @@ class Engine:
                         # images hors des bornes annoncées comprises : l'export les refuse tant
                         # qu'elles ne sont pas analysées, l'interface doit donc proposer l'analyse
                         "needs_analysis": bool(needed_intervals(project, clip, edges=True))
-                        or confirm.due(project, clip)
+                        or due[clip.id]
                         or bool(dash.missing_span(project, clip)),
                     }
                 )
                 state = project.analysis.get(clip.id)
-                tracks[clip.id] = [self._track_json(t, clip) for t in (state.tracks if state else [])]
+                tracks[clip.id] = self._track_docs(project, clip, state.tracks if state else [])
             done = set(project.review_done)
             review = [
                 {
@@ -743,22 +797,21 @@ class Engine:
                     "marks": [dict(m) for m in project.marks],
                     "conform": project.conform,
                     "preset": project.preset,
-                    "sweep": dict(project.sweep),
+                    "sweep": pj.sweep_state(project),  # "done" décidé sur le montage actuel
                     "ignore": project.ignore,
                     "history": self.history.labels(),
                     "estimate": self._current_estimate(),
                     "mismatch": formats_differ(used_clips(project, resolve_segments(project))),
                     # Rien à analyser, seulement des flous douteux à revoir de plus près : court.
-                    "recheck_only": frames_to_analyze(project) == 0
-                    and any(confirm.due(project, c) for c in project.clips),
+                    "recheck_only": frames_to_analyze(project) == 0 and any(due.values()),
                     "tracks": tracks,
                     "problem": problem,
                     # Nom libre proposé pour l'export (relatif au dossier du projet).
-                    "default_output": default_output(project),
+                    "default_output": default_output(project, folder),
                     # Avis à lire une fois : {"code", "clip", "message"} (vidéo redressée…).
-                    "notices": rotation_notices(project) + place_notices(project)
+                    "notices": rotation_notices(project) + place
                     + list(getattr(self, "open_notices", [])),
-                    "export_folder": str(export_folder(project)),
+                    "export_folder": str(folder),
                     # Objets vus mais non floutés, par clip (voir `unblurred_summary`).
                     "unblurred": unblurred_summary(self, project),
                     # Codes des raisons de relecture qui en ont un (voir `reason_codes`).
@@ -781,9 +834,59 @@ class Engine:
             return None
         return self._estimate[1]
 
+    def _placement(self, project: pj.Project) -> tuple[Path, list[dict]]:
+        """Dossier d'export et avis sur l'emplacement du projet (`export_folder`, `place_notices`).
+
+        Pour un projet rangé dans le dossier de l'application, `export_folder` essaie d'écrire dans
+        le dossier de la vidéo (carte mémoire, partage réseau) : un état ne doit jamais écrire sur
+        le disque de l'utilisateur. Calculé donc une fois par projet ouvert, puis seulement quand
+        le projet ou une de ses vidéos change de place (« Enregistrer sous », vidéo rattachée)."""
+        key = (str(project.path), tuple(str(c.path) for c in project.clips))
+        cached = self._place
+        if cached is None or cached[0] is not project or cached[1] != key:
+            folder = export_folder(project)
+            cached = self._place = (project, key, folder, place_notices(project, folder))
+        return cached[2], cached[3]
+
+    def _confirm_due(self, project: pj.Project, clip: pj.Clip) -> bool:
+        """`confirm.due` (contre-vérification à faire), qui relit les scores de toutes les pistes :
+        gardé tant que les pistes du clip (voir `postprocess.track_signature`), les réglages et
+        l'avancement de la contre-vérification n'ont pas changé."""
+        state = project.analysis.get(clip.id)
+        key = (
+            None if state is None else state.confirmed,
+            astuple(project.analysis_settings), astuple(project.blur_settings),
+            None if state is None else [track_signature(t) for t in state.tracks],
+        )
+        cached = self._due.get(clip.id)
+        if cached is None or cached[0] is not project or cached[1] is not state or cached[2] != key:
+            cached = self._due[clip.id] = (project, state, key, confirm.due(project, clip))
+        return cached[3]
+
+    def _track_docs(self, project: pj.Project, clip: pj.Clip, tracks: list[pj.Track]) -> list[dict]:
+        """Résumés des pistes d'un clip pour l'état, chacun recalculé seulement si sa piste (voir
+        `track_signature`), les réglages de flou ou la vidéo ont changé depuis le dernier état."""
+        context = (astuple(project.blur_settings), astuple(clip.video))
+        cached = self._docs.get(clip.id)
+        if cached is None or cached[2] is not project or cached[0] != context:
+            cached = (context, {}, project)
+        known = cached[1]
+        fresh: dict[int, tuple] = {}
+        out = []
+        for t in tracks:
+            sig = track_signature(t)
+            entry = known.get(id(t))
+            if entry is None or entry[0] is not t or entry[1] != sig:
+                entry = (t, sig, self._track_json(t, clip))
+            fresh[id(t)] = entry
+            out.append(entry[2])
+        self._docs[clip.id] = (context, fresh, project)
+        return out
+
     def _track_json(self, t: pj.Track, clip: pj.Clip) -> dict:
         v = clip.video
         scores = sorted(o[5] for o in t.obs)
+        area, seconds = footprint(t, v)  # la boîte médiane n'est calculée qu'une fois
         doc = {
             "id": t.id, "kind": t.kind, "name": t.name, "source": t.source, "disabled": t.disabled,
             "forced": t.forced, "below_min_score": below_min_score(t, self.require().blur_settings),
@@ -791,8 +894,9 @@ class Engine:
             "start": pts_to_sec(int(t.obs[0][0]), v), "end": pts_to_sec(int(t.obs[-1][0]), v),
             "extend_before_s": t.extend_before_s, "extend_after_s": t.extend_after_s,
             "score": round(scores[len(scores) // 2], 2), "count": len(t.obs),
-            # Place à l'écran (% de l'image) et gêne si le flou est inutile (taille × durée).
-            "area": round(footprint(t, v)[0], 3), "nuisance": round(nuisance(t, v), 3),
+            # Place à l'écran (% de l'image) et gêne si le flou est inutile (taille × durée) :
+            # même calcul que `postprocess.nuisance`.
+            "area": round(area, 3), "nuisance": round(area * min(seconds, 5.0), 3),
         }
         if t.source == "tracker":
             doc["contour"] = bool(t.outline)
@@ -1485,7 +1589,13 @@ class Engine:
         if not output.name:
             raise ApiError("indiquez un fichier de sortie.")
         if not output.is_absolute():
-            output = export_folder(project) / output
+            folder = export_folder(project)
+            # Le dossier montré dans l'état est gardé d'un état à l'autre (`_placement`). L'export,
+            # lui, le redemande à chaque fois : s'il a changé entre-temps (carte déverrouillée,
+            # dossier devenu protégé), l'état suivant le relit et montre le bon.
+            if self._place is not None and self._place[2] != folder:
+                self._place = None
+            output = folder / output
         if output.suffix.lower() not in (".mp4", ".mov", ".mkv"):
             output = output.with_name(output.name + ".mp4")
         try:

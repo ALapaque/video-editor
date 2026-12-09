@@ -19,7 +19,9 @@ Tout est exprimé en PTS source : rien ne dépend du montage.
 from __future__ import annotations
 
 import bisect
-from dataclasses import dataclass, replace
+import marshal
+import pickle
+from dataclasses import astuple, dataclass, replace
 from fractions import Fraction
 
 import cv2
@@ -45,6 +47,23 @@ def _shift(box: Box, dx: float, dy: float) -> Box:
 
 
 STRONG_MARGIN = 0.25  # au-dessus de (score minimal + cette marge), une seule image suffit
+
+
+def track_signature(track: Track) -> tuple:
+    """Empreinte rapide d'une piste, pour les résumés mis en cache (liste des flous, comptes) :
+    tous ses réglages, et ses observations par leur liste elle-même (comparée d'abord par identité,
+    puis élément par élément si c'est une autre liste), leur nombre et leurs deux bouts. Toute
+    modification faite par le moteur la change : une piste corrigée reçoit une nouvelle liste
+    d'observations, ou des observations ajoutées (analyse reprise) ; seule une observation du
+    milieu réécrite sur place lui échapperait, ce que rien ne fait sur un projet ouvert.
+    Les zones de flou, elles, sont gardées sur une empreinte exacte (`ZoneIndex`)."""
+    obs = track.obs
+    return (
+        track.id, track.kind, track.source, track.label, track.disabled, track.forced,
+        track.extend_before_s, track.extend_after_s, track.reacquired_at, track.confirm, track.context,
+        obs, len(obs), tuple(obs[0]) if obs else None, tuple(obs[-1]) if obs else None,
+        track.outline, len(track.outline or ()),
+    )
 
 
 def below_min_score(track: Track, settings: BlurSettings) -> bool:
@@ -246,26 +265,40 @@ def smooth_boxes(boxes: list[Box], half: int = 2) -> list[Box]:
     prend le maximum du voisinage (elle ne « respire » plus), agrandie si nécessaire pour que
     la boîte lissée contienne toujours la boîte d'origine de la même image.
     """
+    n = len(boxes)
+    if n == 0:
+        return []
     arr = np.asarray(boxes, dtype=np.float64)
-    n = len(arr)
     cx, cy = (arr[:, 0] + arr[:, 2]) / 2, (arr[:, 1] + arr[:, 3]) / 2
     hw, hh = (arr[:, 2] - arr[:, 0]) / 2, (arr[:, 3] - arr[:, 1]) / 2
-    windows = [(max(0, i - half), min(n, i + half + 1)) for i in range(n)]
+    # Voisinage de l'image i : images max(0, i - half) à min(n, i + half + 1) exclue, calculé
+    # d'un coup pour toutes les images (décalages de la suite entière) au lieu d'une image à la
+    # fois. Les résultats sont exactement ceux du calcul image par image : même maximum, et même
+    # moyenne (somme dans le même ordre, de gauche à droite, divisée par le même nombre).
+    idx = np.arange(n)
+    count = np.minimum(n, idx + half + 1) - np.maximum(0, idx - half)
 
-    def steady(size: np.ndarray) -> np.ndarray:
-        # Plus grande taille du voisinage, puis moyenne de ces maximums : la taille varie en
-        # douceur, et reste au moins égale à celle de l'image (chaque maximum la contient).
-        top = np.array([size[lo:hi].max() for lo, hi in windows])
-        return np.array([top[lo:hi].mean() for lo, hi in windows])
+    def shifted(values: np.ndarray, fill: float) -> list[np.ndarray]:
+        padded = np.full(n + 2 * half, fill, dtype=np.float64)
+        padded[half:half + n] = values
+        return [padded[k:k + n] for k in range(2 * half + 1)]
 
-    sw, sh = steady(hw), steady(hh)
-    out: list[Box] = []
-    for i, (lo, hi) in enumerate(windows):
-        mx, my = cx[lo:hi].mean(), cy[lo:hi].mean()
-        w = max(sw[i], abs(cx[i] - mx) + hw[i])
-        h = max(sh[i], abs(cy[i] - my) + hh[i])
-        out.append((mx - w, my - h, mx + w, my + h))
-    return out
+    def window_max(values: np.ndarray) -> np.ndarray:
+        return np.max(shifted(values, -np.inf), axis=0)
+
+    def window_mean(values: np.ndarray) -> np.ndarray:
+        total = np.zeros(n, dtype=np.float64)
+        for part in shifted(values, 0.0):  # hors de la suite : on ajoute zéro, sans effet
+            total = total + part
+        return total / count
+
+    # Plus grande taille du voisinage, puis moyenne de ces maximums : la taille varie en douceur,
+    # et reste au moins égale à celle de l'image (chaque maximum la contient).
+    sw, sh = window_mean(window_max(hw)), window_mean(window_max(hh))
+    mx, my = window_mean(cx), window_mean(cy)
+    w = np.maximum(sw, np.abs(cx - mx) + hw)
+    h = np.maximum(sh, np.abs(cy - my) + hh)
+    return list(zip((mx - w).tolist(), (my - h).tolist(), (mx + w).tolist(), (my + h).tolist(), strict=True))
 
 
 class TrackZones:
@@ -499,9 +532,10 @@ def _ordered(track: Track) -> list[list[float]]:
     return sorted(obs, key=lambda o: o[0])
 
 
-def _tip(track: Track, at_end: bool) -> tuple[int, Box, tuple[float, float]]:
-    """Bout d'une piste : (instant, boîte observée, vitesse du centre en pixels par PTS)."""
-    obs = _ordered(track)
+def _tip(track: Track, at_end: bool, obs: list[list[float]] | None = None) -> tuple[int, Box, tuple[float, float]]:
+    """Bout d'une piste : (instant, boîte observée, vitesse du centre en pixels par PTS).
+    `obs` : ses observations déjà triées (`_ordered`), pour ne pas refaire ce tri."""
+    obs = _ordered(track) if obs is None else obs
     part = obs[-5:] if at_end else obs[:5]
     o = part[-1] if at_end else part[0]
     a, b = part[0], part[-1]
@@ -512,9 +546,9 @@ def _tip(track: Track, at_end: bool) -> tuple[int, Box, tuple[float, float]]:
     return int(o[0]), (o[1], o[2], o[3], o[4]), v
 
 
-def _box_at(track: Track, pts: float) -> Box:
+def _box_at(track: Track, pts: float, obs: list[list[float]] | None = None) -> Box:
     """Boîte observée interpolée à `pts`, bornée aux deux bouts de la piste."""
-    obs = _ordered(track)
+    obs = _ordered(track) if obs is None else obs
     if pts <= obs[0][0]:
         return tuple(obs[0][1:5])  # type: ignore[return-value]
     if pts >= obs[-1][0]:
@@ -525,8 +559,11 @@ def _box_at(track: Track, pts: float) -> Box:
     return tuple(a[k] + (b[k] - a[k]) * w for k in range(1, 5))  # type: ignore[return-value]
 
 
-def _compatible(box: Box, velocity: tuple[float, float], dt: float, other: Box, video: VideoInfo) -> bool:
-    """Vrai si `other`, vue `dt` PTS après (ou avant, dt < 0) `box`, peut être le même objet."""
+def _compatible(
+    box: Box, velocity: tuple[float, float], dt: float, other: Box, video: VideoInfo, tb: float | None = None
+) -> bool:
+    """Vrai si `other`, vue `dt` PTS après (ou avant, dt < 0) `box`, peut être le même objet.
+    `tb` : `float(video.tb)` déjà calculé (appel répété des milliers de fois)."""
     wa, ha = box[2] - box[0], box[3] - box[1]
     wb, hb = other[2] - other[0], other[3] - other[1]
     if min(wa, ha, wb, hb) <= 0:
@@ -542,7 +579,7 @@ def _compatible(box: Box, velocity: tuple[float, float], dt: float, other: Box, 
     u = 0.0 if norm <= 0 else min(1.0, max(0.0, ((bx - ax) * ex + (by - ay) * ey) / norm))
     distance = float(np.hypot(bx - (ax + u * ex), by - (ay + u * ey)))
     unit = max(wa, ha, wb, hb)
-    seconds = abs(dt) * float(video.tb)
+    seconds = abs(dt) * (float(video.tb) if tb is None else tb)
     return distance <= unit * (BRIDGE_REACH + BRIDGE_REACH_PER_S * seconds)
 
 
@@ -559,22 +596,26 @@ def bridges(tracks: list[Track], settings: BlurSettings | None, video: VideoInfo
 
     Chaque piste a au plus une suivante et une précédente ; la reprise la plus proche dans le
     temps l'emporte."""
-    max_pts = BRIDGE_MAX_S / float(video.tb)
+    tb = float(video.tb)
+    max_pts = BRIDGE_MAX_S / tb
     out: list[tuple[Track, Track]] = []
     for kind in DETECTED_KINDS:
-        pool = sorted((t for t in tracks if t.kind == kind and _eligible(t, settings)), key=lambda t: _ordered(t)[0][0])
-        firsts = [int(_ordered(t)[0][0]) for t in pool]
+        # Observations triées une seule fois par piste (et non à chaque comparaison).
+        ordered = {id(t): _ordered(t) for t in tracks if t.kind == kind and _eligible(t, settings)}
+        pool = sorted((t for t in tracks if id(t) in ordered), key=lambda t: ordered[id(t)][0][0])
+        firsts = [int(ordered[id(t)][0][0]) for t in pool]
+        starts = [_tip(t, False, ordered[id(t)]) for t in pool]
         taken: set[int] = set()
-        for a in sorted(pool, key=lambda t: _ordered(t)[-1][0]):
-            at, box, v = _tip(a, at_end=True)
+        for a in sorted(pool, key=lambda t: ordered[id(t)][-1][0]):
+            at, box, v = _tip(a, True, ordered[id(a)])
             lo = bisect.bisect_right(firsts, at)
             hi = bisect.bisect_right(firsts, at + max_pts)
             for j in range(lo, hi):  # par reprise de plus en plus tardive
                 b = pool[j]
                 if b is a or id(b) in taken:
                     continue
-                bt, bbox, _ = _tip(b, at_end=False)
-                if _compatible(box, v, bt - at, bbox, video):
+                bt, bbox, _ = starts[j]
+                if _compatible(box, v, bt - at, bbox, video, tb):
                     taken.add(id(b))
                     out.append((a, b))
                     break
@@ -595,14 +636,79 @@ def corridor(a: Track, b: Track) -> Track:
     )
 
 
-class ZoneIndex:
-    """Toutes les zones de flou d'un clip, avec recherche rapide par instant."""
+def _content(values) -> bytes:
+    """Contenu exact d'une liste d'observations (ou d'un contour), sous forme d'octets : deux
+    contenus égaux donnent les mêmes octets, et des octets égaux un contenu égal. Format 2 de
+    `marshal` : les suivants notent les objets partagés, et les octets varieraient alors d'un appel
+    à l'autre pour un même contenu (ce qui ne ferait que tout recalculer, mais pour rien)."""
+    try:
+        return b"m" + marshal.dumps(values, 2)
+    except ValueError:  # nombre d'un autre type (numpy) : encodage plus lent, tout aussi exact
+        return b"p" + pickle.dumps(values, protocol=5)
 
-    def __init__(self, tracks: list[Track], settings: BlurSettings, video: VideoInfo):
+
+def _zones_key(track: Track) -> tuple:
+    """Tout ce dont dépendent les zones d'une piste (`TrackZones`), réglages et vidéo mis à part."""
+    return (track.id, track.kind, track.source, track.extend_before_s, track.extend_after_s,
+            _content(track.obs), _content(track.outline))
+
+
+class ZoneIndex:
+    """Toutes les zones de flou d'un clip, avec recherche rapide par instant.
+
+    `previous` : index du même clip construit avant une correction. Les zones d'une piste dont
+    rien n'a changé (même objet piste, même contenu exact : observations, contour, prolongations,
+    catégorie, numéro) en sont reprises au lieu d'être recalculées, pourvu que les réglages de
+    flou et la vidéo soient les mêmes ; sinon tout est recalculé. Le choix des pistes floutées,
+    les couloirs entre pistes et le rangement par seconde sont toujours refaits en entier (un
+    couloir au contenu identique reprend lui aussi ses zones). L'index obtenu est identique à
+    celui qu'on construirait sans `previous`.
+
+    `remember` : garder les zones de chaque image demandée (`shaped`) et les reprendre, d'un index
+    au suivant, pour une image dont les zones en jeu sont exactement les mêmes objets (rien n'y a
+    changé). Pour l'aperçu, qui redemande les mêmes images après chaque correction ; l'export,
+    qui lit chaque image une fois, s'en passe."""
+
+    MEMO_MAX = 20_000  # images gardées au plus (`remember`) : quelques dizaines de Mo au pire
+
+    def __init__(self, tracks: list[Track], settings: BlurSettings, video: VideoInfo,
+                 previous: ZoneIndex | None = None, remember: bool = False):
         self.merge = settings.merge_overlaps
-        self.items = [TrackZones(t, settings, video) for t in tracks if is_blurred(t, settings)]
+        self.context = (astuple(settings), astuple(video))
+        same = previous is not None and previous.context == self.context
+        known = previous.known if same else {}
+        corridors = previous.corridors if same else {}
+        self.memo: dict[float, tuple[tuple[TrackZones, ...], list[Zone]]] | None = None
+        if remember:
+            self.memo = previous.memo if same and previous.memo is not None else {}
+        self.known: dict[int, tuple[Track, tuple, TrackZones]] = {}
+        self.corridors: dict[tuple, TrackZones] = {}
+        # Empreintes exactes des pistes, pour l'index suivant : seulement pour un index destiné à
+        # être repris (moteur de l'interface), pas pour celui de l'export.
+        keep = previous is not None or remember
+        self.items = []
+        for t in tracks:
+            if not is_blurred(t, settings):
+                continue
+            if not keep:  # index fait pour servir une fois (export, réglage automatique)
+                self.items.append(TrackZones(t, settings, video))
+                continue
+            key = _zones_key(t)
+            entry = known.get(id(t))
+            if entry is None or entry[0] is not t or entry[1] != key:
+                entry = (t, key, TrackZones(t, settings, video))
+            self.known[id(t)] = entry
+            self.items.append(entry[2])
         # Couloirs entre une piste perdue et celle qui la reprend (fiche Z2).
-        self.items += [TrackZones(corridor(a, b), settings, video) for a, b in bridges(tracks, settings, video)]
+        for a, b in bridges(tracks, settings, video):
+            way = corridor(a, b)
+            if not keep:
+                self.items.append(TrackZones(way, settings, video))
+                continue
+            key = _zones_key(way)
+            item = corridors.get(key) or TrackZones(way, settings, video)
+            self.corridors[key] = item
+            self.items.append(item)
         self.bucket = max(1.0, float(1 / video.tb))  # une case par seconde
         self.buckets: dict[int, list[TrackZones]] = {}
         for item in self.items:
@@ -623,8 +729,20 @@ class ZoneIndex:
 
     def shaped(self, pts: float) -> list[Zone]:
         """Zones à flouter à l'instant `pts`, avec leur forme, flous superposés réunis."""
-        zones = [z for item in self.active(pts) if (z := item.shaped(pts)) is not None]
-        return merge_zones(zones) if self.merge and len(zones) > 1 else zones
+        active = self.active(pts)
+        if self.memo is not None:
+            seen = self.memo.get(pts)
+            if seen is not None and len(seen[0]) == len(active) and all(
+                a is b for a, b in zip(seen[0], active, strict=True)
+            ):
+                return list(seen[1])  # mêmes zones en jeu, dans le même ordre : même résultat
+        zones = [z for item in active if (z := item.shaped(pts)) is not None]
+        out = merge_zones(zones) if self.merge and len(zones) > 1 else zones
+        if self.memo is not None:
+            if len(self.memo) >= self.MEMO_MAX:
+                self.memo.clear()
+            self.memo[pts] = (tuple(active), list(out))
+        return out
 
 
 # --- Gêne, flous semblables, zones à ne jamais flouter ----------------------
@@ -696,6 +814,16 @@ def in_ignore_zone(track: Track, zones: list[list[int]], share: float = 0.8) -> 
 # --- Passages douteux -----------------------------------------------------
 
 
+def _median(values: list[float]) -> float:
+    """Médiane d'une courte liste, exactement celle de `np.median` (élément du milieu, ou demi-somme
+    des deux du milieu), sans le coût d'un appel à numpy : des milliers de pistes à chaque correction."""
+    ordered = sorted(float(x) for x in values)
+    n = len(ordered)
+    if n % 2:
+        return ordered[n // 2]
+    return (ordered[n // 2 - 1] + ordered[n // 2]) / 2
+
+
 @dataclass
 class ReviewThresholds:
     low_conf: float = 0.40  # score médian en dessous duquel la piste est douteuse
@@ -713,7 +841,7 @@ def track_reasons(
     obs = sorted(track.obs, key=lambda o: o[0])
     reasons = []
     scores = [o[5] for o in obs]
-    median_score = float(np.median(scores))
+    median_score = _median(scores)
     if median_score < thr.low_conf:
         reasons.append(f"confiance faible ({median_score:.2f})")
     step = float(video.frame_pts) * max(1, detect_every)
@@ -722,7 +850,7 @@ def track_reasons(
     if big:
         longest = float(Fraction(max(big)) * video.tb)
         reasons.append(f"suivi perdu puis retrouvé (trou de {longest:.2f} s comblé)")
-    small = float(np.median([min(o[3] - o[1], o[4] - o[2]) for o in obs]))
+    small = _median([min(o[3] - o[1], o[4] - o[2]) for o in obs])
     if small < thr.small_px:
         reasons.append(f"objet très petit ({small:.0f} px)")
     if len(obs) < thr.short_obs:
@@ -767,21 +895,55 @@ LOST_START = "le flou commence en pleine image : l'objet était peut-être déj�
 REASON_CODES = {LOST_END: "lost_end", LOST_START: "lost_start"}
 
 
-def _continued(track: Track, at_end: bool, others: list[Track], video: VideoInfo) -> bool:
-    """Vrai si une autre piste floutée prend le relais de ce bout (pont, ou piste en parallèle)."""
-    at, box, v = _tip(track, at_end)
-    reach = BRIDGE_MAX_S / float(video.tb)
-    for o in others:
+class _Spans:
+    """Début et fin de chaque piste d'un ensemble, rangés par seconde : retrouve d'un coup les
+    pistes présentes autour d'un instant, au lieu de parcourir toutes les pistes du clip pour
+    chaque bout de piste (sur un long projet, des millions de comparaisons à chaque correction)."""
+
+    def __init__(self, tracks: list[Track], video: VideoInfo):
+        self.bucket = max(1.0, float(1 / video.tb))
+        self.tb = float(video.tb)
+        self.span: dict[int, tuple[float, float]] = {}
+        self.ordered: dict[int, list[list[float]]] = {}  # observations triées de chaque piste
+        self.buckets: dict[int, list[Track]] = {}
+        for t in tracks:
+            obs = self.ordered[id(t)] = _ordered(t)
+            first, last = obs[0][0], obs[-1][0]
+            self.span[id(t)] = (first, last)
+            for b in range(int(first // self.bucket), int(last // self.bucket) + 1):
+                self.buckets.setdefault(b, []).append(t)
+
+    def near(self, lo: float, hi: float) -> list[Track]:
+        """Pistes dont la durée peut toucher [lo, hi] (sur-ensemble, chacune une fois)."""
+        seen: dict[int, Track] = {}
+        for b in range(int(lo // self.bucket), int(hi // self.bucket) + 1):
+            for t in self.buckets.get(b, ()):
+                seen.setdefault(id(t), t)
+        return list(seen.values())
+
+
+def _continued(
+    track: Track, at_end: bool, others: list[Track], video: VideoInfo, spans: _Spans | None = None
+) -> bool:
+    """Vrai si une autre piste floutée prend le relais de ce bout (pont, ou piste en parallèle).
+
+    `spans` : index de `others` déjà construit (voir `_Spans`), pour ne pas le refaire à chaque
+    bout de piste. Le résultat est le même avec ou sans lui."""
+    spans = spans or _Spans(others, video)
+    at, box, v = _tip(track, at_end, spans.ordered.get(id(track)))
+    reach = BRIDGE_MAX_S / spans.tb
+    candidates = spans.near(at, at + reach) if at_end else spans.near(at - reach, at)
+    for o in candidates:
         if o is track or o.kind != track.kind:
             continue
-        first, last = _ordered(o)[0][0], _ordered(o)[-1][0]
+        first, last = spans.span[id(o)]
         if at_end and first <= at + reach and last > at:
             when = max(at, first)
         elif not at_end and last >= at - reach and first < at:
             when = min(at, last)
         else:
             continue
-        if _compatible(box, v, when - at, _box_at(o, when), video):
+        if _compatible(box, v, when - at, _box_at(o, when, spans.ordered[id(o)]), video, spans.tb):
             return True
     return False
 
@@ -800,6 +962,7 @@ def lost_alerts(
     analysée (ou de la vidéo) n'est pas une perte. Sans lui, seuls les bords de la vidéo comptent.
     """
     pool = [t for t in tracks if _eligible(t, settings)]
+    index = _Spans(pool, video)
     spans = [(int(a), int(b)) for a, b in analyzed] if analyzed else [(video.start_pts, video.end_pts)]
     frame = float(video.frame_pts)
     window = LOST_ALERT_S / float(video.tb)
@@ -810,12 +973,12 @@ def lost_alerts(
             False: settings.extend_s if t.extend_before_s is None else t.extend_before_s,
         }
         for at_end in (True, False):
-            at, box, v = _tip(t, at_end)
+            at, box, v = _tip(t, at_end, index.ordered[id(t)])
             w, h = box[2] - box[0], box[3] - box[1]
             if min(w, h) < SHARP_MIN_PX:
                 continue  # objet déjà trop petit pour être lisible
             lo, hi = next(((a, b) for a, b in spans if a <= at < b), (video.start_pts, video.end_pts))
-            covered = extend[at_end] / float(video.tb) + frame  # flou prolongé, plus une image
+            covered = extend[at_end] / index.tb + frame  # flou prolongé, plus une image
             if (at + covered >= hi - frame) if at_end else (at - covered <= lo):
                 continue  # bord de la zone analysée : le flou va jusqu'au bout
             # Boîte prolongée par le mouvement pendant la prolongation du flou : si elle touche le
@@ -826,7 +989,7 @@ def lost_alerts(
             if (moved[0] <= margin or moved[1] <= margin
                     or moved[2] >= video.width - margin or moved[3] >= video.height - margin):
                 continue
-            if _continued(t, at_end, pool, video):
+            if _continued(t, at_end, pool, video, index):
                 continue
             if at_end:
                 out.append((at, int(min(at + window, hi - frame)), t.kind, [LOST_END], t.id))
@@ -971,7 +1134,7 @@ def plausibility(track: Track, settings: BlurSettings) -> float:
     best = clamp(max(scores) / max(minimum + STRONG_MARGIN, 1e-6))
     hits = clamp(sum(1 for x in scores if x >= minimum) / need)
     length = clamp(len(scores) / (2 * need))
-    side = float(np.median([min(o[3] - o[1], o[4] - o[2]) for o in track.obs]))
+    side = _median([min(o[3] - o[1], o[4] - o[2]) for o in track.obs])
     size = clamp(side / (2 * ReviewThresholds().small_px))
     p = 0.4 * best + 0.2 * hits + 0.2 * length + 0.2 * size
     if settings.confirm and track.confirm is not None:

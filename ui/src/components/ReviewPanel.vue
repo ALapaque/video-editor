@@ -12,6 +12,7 @@ import {
   redoCount, startQueue, startSweep, sweepRedo, sweepResume, unvalidate, validate,
 } from "../review";
 import { busy, droppedHere, duration, formatTime, kindLabel, needsAnalysis, objectNames, player, project, state, time, trackById } from "../store";
+import { OLD_TEXT, sweepOld, unwatchedText, watchedAll } from "../watched";
 import BlurRow from "./BlurRow.vue";
 import ContactSheet from "./ContactSheet.vue";
 import Icon from "./Icon.vue";
@@ -125,8 +126,10 @@ function addBlur(): void {
         </div>
         <!-- la relecture : la seule étape qui protège vraiment -->
         <div class="card entry-main" :class="{ todo: !sweepDone && (!manualOnly || handCount > 0) }">
-          <span class="choice-title">Relecture <span v-if="sweepDone" class="tag ok"><Icon name="check" :size="12" />faite</span><span v-else-if="sweepRedo" class="tag warn" data-redo>à refaire</span></span>
+          <span class="choice-title">Relecture <span v-if="sweepDone" class="tag ok"><Icon name="check" :size="12" />faite</span><span v-else-if="sweepRedo || sweepOld" class="tag warn" data-redo>à refaire</span></span>
           <p v-if="sweepRedo" class="entry-text redo" data-redo-text>{{ redoCount ? `${redoCount} flous ont été retirés` : "Des flous ont été retirés" }} après votre relecture&nbsp;: regardez la vidéo à nouveau.</p>
+          <p v-else-if="sweepOld" class="entry-text redo" data-old>{{ OLD_TEXT }}</p>
+          <p v-else-if="sweepResume !== null" class="entry-text redo" data-gaps>{{ unwatchedText }}.</p>
           <p class="entry-text">{{ manualOnly ? "Regardez la vidéo une fois, en accéléré, flou affiché, pour être sûr de n'avoir rien oublié." : "Regardez la vidéo une fois, en accéléré, flou affiché. C'est le seul moyen de voir ce que le logiciel n'a jamais détecté." }}</p>
           <ul class="rules">
             <li v-if="!manualOnly"><Icon name="close" :size="14" /><span><strong>Cliquez un flou en trop</strong> pour le retirer. La lecture continue.</span></li>
@@ -331,14 +334,16 @@ function addBlur(): void {
       </div>
       <div class="card">
         <p v-if="state.playing" class="why-text">Lecture en cours. {{ markEntries.length ? plural(markEntries.length, "signalement", "signalements") + " pour l'instant." : "Aucun signalement pour l'instant." }}</p>
-        <p v-else-if="sweepEnded" class="why-text"><strong>Relecture faite.</strong> {{ markEntries.length ? plural(markEntries.length, "signalement à traiter", "signalements à traiter") + "." : "Vous n'avez rien signalé." }}</p>
-        <p v-else class="why-text">Relecture en pause à <span class="mono">{{ formatTime(time, 1) }}</span>. Le clic retire toujours un flou.{{ markEntries.length ? " " + plural(markEntries.length, "signalement", "signalements") + "." : "" }}</p>
+        <p v-else-if="sweepEnded && watchedAll" class="why-text"><strong>Relecture faite.</strong> {{ markEntries.length ? plural(markEntries.length, "signalement à traiter", "signalements à traiter") + "." : "Vous n'avez rien signalé." }}</p>
+        <p v-else-if="sweepEnded" class="why-text" data-gaps><strong>Fin de la vidéo, mais la relecture n'est pas finie&nbsp;:</strong> {{ unwatchedText.replace(/^Il reste/, "il reste") }} (passages sautés).</p>
+        <p v-else class="why-text">Relecture en pause à <span class="mono">{{ formatTime(time, 1) }}</span>. Le clic retire toujours un flou.{{ markEntries.length ? " " + plural(markEntries.length, "signalement", "signalements") + "." : "" }}{{ unwatchedText ? ` ${unwatchedText}.` : "" }}</p>
         <button v-if="state.playing" class="wide" @click="stopSweep"><Icon name="pause" />Mettre en pause<kbd>Espace</kbd></button>
         <template v-else>
           <button v-if="markEntries.length" class="primary wide" @click="startQueue('marks')">{{ markEntries.length > 1 ? `Traiter les ${markEntries.length} signalements` : "Traiter le signalement" }}</button>
+          <button v-if="sweepEnded && !watchedAll" class="primary wide" data-watch-missing @click="resumeSweep()"><Icon name="play" :size="12" />Regarder ce qui manque</button>
           <button v-if="!sweepEnded" class="wide" @click="startSweep()"><Icon name="play" :size="12" />Reprendre la relecture</button>
           <button v-else class="wide" @click="startSweep(true)">Relire depuis le début</button>
-          <button v-if="!markEntries.length" class="wide" :class="{ primary: sweepEnded }" @click="finish">Terminer</button>
+          <button v-if="!markEntries.length" class="wide" :class="{ primary: sweepEnded && watchedAll }" @click="finish">Terminer</button>
         </template>
       </div>
     </template>

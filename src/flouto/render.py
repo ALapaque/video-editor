@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import math
 import platform
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -30,7 +31,7 @@ from av.video.frame import PictureType
 
 from . import names
 from . import project as pj
-from .analyze import needed_intervals, unanalyzed_edge_frames
+from .analyze import MAX_UNREADABLE, WATCH_S, needed_intervals, unanalyzed_edge_frames
 from .blur import SUPPORTED_FORMATS, blur_frame, plane_array
 from .dash import missing_span
 from .postprocess import ZoneIndex
@@ -53,7 +54,12 @@ PLANAR_OF = {"nv12": "yuv420p", "p010le": "yuv420p10le"}
 
 
 class RenderError(Exception):
-    """Erreur expliquée à l'utilisateur, sans trace technique."""
+    """Erreur expliquée à l'utilisateur, sans trace technique. `code` : code stable repris par le
+    serveur (`job.code`), vide si l'erreur n'en a pas."""
+
+    def __init__(self, message: str = "", code: str = ""):
+        super().__init__(message)
+        self.code = code
 
 
 # --- Vérifications avant rendu -------------------------------------------
@@ -407,7 +413,10 @@ def audio_segment(
             if seek_s > 0:
                 container.seek(int(seek_s / stream.time_base), stream=stream, backward=True)
             position = None  # indice (relatif au passage) du prochain échantillon décodé
-            for frame in container.decode(stream):
+            for frame in decode_through(container, stream):
+                if frame is None:
+                    position = None  # son illisible sauté : on se recale sur la trame suivante
+                    continue
                 if frame.pts is None:
                     continue
                 if position is None:
@@ -435,6 +444,23 @@ def audio_segment(
         n = min(total - emitted, rate)
         yield np.zeros((channels, n), dtype=np.float32)
         emitted += n
+
+
+def decode_through(container, stream) -> Iterator[av.AudioFrame | av.VideoFrame | None]:
+    """`container.decode(stream)` qui saute ce qui est illisible (vidéo abîmée) : la lecture
+    reprend juste après, sans nouveau saut dans le fichier, et None est rendu à chaque trou. Au-delà
+    de `MAX_UNREADABLE` erreurs, `RenderError`."""
+    errors = 0
+    while True:
+        try:
+            yield from container.decode(stream)
+            return
+        except av.FFmpegError:
+            errors += 1
+            if errors > MAX_UNREADABLE:
+                name = Path(container.name).name
+                raise RenderError(TOO_DAMAGED.format(name=name), code="video_unreadable") from None
+            yield None
 
 
 class AudioTimeline:
@@ -547,10 +573,22 @@ def process_frame(
     pix_fmt: str,
     debug: bool,
     size: tuple[int, int] | None = None,
+    hidden: bool = False,
 ) -> av.VideoFrame:
-    """Floute une image (à sa résolution d'origine), puis la met au format de sortie."""
+    """Floute une image (à sa résolution d'origine), puis la met au format de sortie.
+
+    `hidden` : image jamais montrée au détecteur (passage illisible pour l'analyse, voir `Damage`) :
+    elle sort entièrement floutée, avec le style du projet et sans bord adouci, en mode debug aussi.
+    """
     pts = frame.pts
-    if debug:
+    if hidden:
+        if debug:
+            frame = _draw_debug(frame, index, video)
+        if frame.format.name not in SUPPORTED_FORMATS:
+            frame = frame.reformat(format="yuv420p")
+        frame.make_writable()  # le décodeur la garde peut-être comme référence (voir plus bas)
+        blur_frame(frame, [(0, 0, frame.width, frame.height)], blur.cells, blur.style, 0.0)
+    elif debug:
         frame = _draw_debug(frame, index, video)
     else:
         zones = index.shaped(pts)
@@ -830,6 +868,7 @@ def plan_export(
             "message": "La vidéo source est en couleurs 4:2:2 : la vidéo floutée sera en 4:2:0, le format "
                        "que tous les lecteurs savent lire (couleurs à peine moins fines).",
         })
+    notes += unreadable_notes(project, segments)
     sources = [p for p in (project.clip_path(c) for c in clips) if p.exists()]
     date = shooting_date(project.clip_path(first_clip)) if keep_date and sources else None
     removed = removed_items(sources, keep_date=bool(date))
@@ -837,6 +876,36 @@ def plan_export(
         segments, clips, first_clip, video, color_clip, codec, has_audio, copy_audio, reduced, notes, traits,
         removed, date,
     )
+
+
+def unreadable_notes(project: pj.Project, segments: list[ResolvedSegment]) -> list[dict]:
+    """Avis `unreadable_skipped`, un par clip dont les passages gardés traversent des passages
+    illisibles sautés par l'analyse (`pj.ClipAnalysis.unreadable`) : leur nombre et leur durée."""
+    notes = []
+    for clip in used_clips(project, segments):
+        state = project.analysis.get(clip.id)
+        if state is None or not state.unreadable:
+            continue
+        kept = [(s.in_pts, s.out_pts) for s in segments if s.clip_id == clip.id]
+        count, total = 0, 0
+        for a, b in state.unreadable:
+            parts = [min(b, out) - max(a, start) for start, out in kept if min(b, out) > max(a, start)]
+            if parts:
+                count += 1
+                total += sum(parts)
+        if not count:
+            continue
+        seconds = f"{max(0.1, float(total * clip.video.tb)):.1f}".replace(".", ",")
+        if count == 1:
+            what = f"un passage illisible ({seconds} s) a été sauté par l'analyse ; il sera figé ou entièrement flouté"
+        else:
+            what = (f"{count} passages illisibles ({seconds} s en tout) ont été sautés par l'analyse ; ils seront "
+                    "figés ou entièrement floutés")
+        notes.append({
+            "code": "unreadable_skipped", "clip": clip.id,
+            "message": f"La vidéo « {Path(clip.path).name} » est abîmée : {what} dans la vidéo exportée.",
+        })
+    return notes
 
 
 CODEC_NAMES = {
@@ -869,6 +938,146 @@ def estimated_bytes(plan: ExportPlan, quality: int = 80) -> int:
         ref = next(c.audio for c in plan.clips if c.audio)
         audio = ref.bit_rate if plan.copy_audio else min(320_000, max(ref.bit_rate, 128_000 * min(ref.channels, 2)))
     return int((video + audio) * seconds / 8 * 1.01)
+
+
+# --- Vidéo abîmée ---------------------------------------------------------
+#
+# L'analyse saute les images qu'aucun décodeur ne sait lire et range chaque passage sauté dans
+# `pj.ClipAnalysis.unreadable` : (a, b), la dernière image lue avant, la première lue après.
+# L'export relit la même vidéo avec la même tolérance : une erreur de décodage dans un passage
+# connu est sautée (le trou devient une image figée, le son continue). Filet zéro fuite : le
+# décodeur de l'export peut rendre une image là où celui de l'analyse n'en avait rendu aucune ;
+# elle n'a jamais été montrée au détecteur et sort donc entièrement floutée.
+
+ELSEWHERE = (
+    "la vidéo « {name} » est abîmée vers {at} : une image n'a pas pu être lue à un endroit que "
+    "l'analyse avait pu lire. La vidéo a peut-être changé depuis l'analyse : relancez l'analyse, "
+    "puis l'export."
+)
+TOO_DAMAGED = (
+    "la vidéo « {name} » est trop abîmée : trop d'images illisibles dans un même passage. "
+    "L'export a été arrêté."
+)
+
+
+class Damage:
+    """Passages illisibles connus d'un clip, et erreurs de lecture d'une passe de l'export.
+
+    `hidden(pts)` : l'image n'a jamais été montrée au détecteur (PTS strictement entre a et b d'un
+    passage, ou égal à a quand a ouvre une partie analysée : un passage illisible au tout début
+    d'une lecture part de la limite demandée, pas d'une image lue).
+
+    Erreurs de décodage, suivies comme pendant l'analyse : `failed(last)` après l'image `last`,
+    puis `decoded(pts)` pour chaque image décodée ensuite, et `finish(end)` en fin de passe. Le
+    décodeur travaille sur plusieurs fils : il rend encore quelques images après avoir signalé
+    l'erreur, puis saute celles des paquets fautifs. Tout saut dans les PTS qui suit une erreur
+    (pendant `WATCH_S`) doit toucher un passage connu, à une image près ; une erreur sans saut doit
+    tomber près d'un passage connu. Sinon `RenderError` (code `video_unreadable`). La sûreté n'en
+    dépend pas : une image écrite est soit hors de tout passage (l'analyse l'a vue), soit dedans
+    (entièrement floutée).
+    """
+
+    def __init__(self, project: pj.Project, clip: pj.Clip):
+        state = project.analysis.get(clip.id)
+        video = clip.video
+        self.name = Path(clip.path).name
+        self.video = video
+        self.spans = [(int(a), int(b)) for a, b in state.unreadable] if state else []
+        starts = {int(a) for a, _ in state.analyzed} if state else set()
+        self.open_at = {a for a, _ in self.spans if a in starts}
+        self.slack = max(1, math.ceil(video.frame_pts))
+        self.jump = 1.5 * float(video.frame_pts)
+        self.window = max(1, round(WATCH_S * float(video.fps_fraction)))
+        self.errors = 0
+        self.watch = 0  # images encore surveillées après la dernière erreur
+        self.before: int | None = None  # dernière image rendue avant la première erreur
+        self.prev: int | None = None  # dernière image décodée depuis
+        self.hole = False  # saut déjà trouvé depuis cette erreur
+
+    def hidden(self, pts: int) -> bool:
+        return any(a < pts < b or (pts == a and a in self.open_at) for a, b in self.spans)
+
+    def failed(self, last: int | None) -> None:
+        self.errors += 1
+        if self.errors > MAX_UNREADABLE:
+            raise RenderError(TOO_DAMAGED.format(name=self.name), code="video_unreadable")
+        if not self.watch:
+            self.before = self.prev = last
+            self.hole = False
+        self.watch = self.window
+
+    def decoded(self, pts: int) -> None:
+        if not self.watch:
+            return
+        if self.prev is not None and pts - self.prev > self.jump:
+            self._hole(self.prev, pts)
+        if self.prev is None or pts > self.prev:
+            self.prev = pts
+        self.watch -= 1
+        if not self.watch and not self.hole:
+            self._near(self.before)
+
+    def finish(self, end: int) -> None:
+        if not self.watch:
+            return
+        self.watch = 0
+        if self.prev is not None and end - self.prev > self.jump:
+            self._hole(self.prev, end)  # illisible jusqu'à la fin de la passe
+        elif not self.hole:
+            self._near(self.before)
+
+    def _hole(self, after: int, until: int) -> None:
+        """Images perdues entre `after` et `until` : elles doivent toucher un passage connu."""
+        self.hole = True
+        s = self.slack
+        if not any(after < b + s and until > a - s for a, b in self.spans):
+            self._elsewhere(after)
+
+    def _near(self, before: int | None) -> None:
+        """Erreur sans images perdues : elle doit tomber près d'un passage connu."""
+        if before is None:
+            return  # erreur avant toute image de la passe, sans rien perdre ensuite
+        reach = self.window * float(self.video.frame_pts)
+        if not any(a - reach <= before < b + self.slack for a, b in self.spans):
+            self._elsewhere(before)
+
+    def _elsewhere(self, pts: int) -> None:
+        at = format_time(pts_to_sec(pts, self.video))
+        raise RenderError(ELSEWHERE.format(name=self.name, at=at), code="video_unreadable")
+
+
+def _resume(container, after: int, end: int, damage: Damage) -> Iterator[av.VideoFrame]:
+    """Suite de la lecture après une image illisible, comme l'analyse : le décodage reprend là où il
+    s'est arrêté, sans nouveau saut qui ramènerait sur l'erreur. Images de PTS dans ]after, end)."""
+    for frame in container.decode(container.streams.video[0]):
+        if frame.pts is None:
+            continue
+        damage.decoded(frame.pts)
+        if frame.pts <= after:
+            continue
+        if frame.pts >= end:
+            return
+        yield upright(frame)
+
+
+def readable_frames(container, start: int, end: int, damage: Damage) -> Iterator[av.VideoFrame]:
+    """`iter_frames`, qui saute les images illisibles des passages connus de `damage`."""
+    frames = iter_frames(container, start, end)
+    last = None
+    while True:
+        try:
+            frame = next(frames, None)
+        except av.FFmpegError:
+            damage.failed(last)
+            frames = _resume(container, last if last is not None else start - 1, end, damage)
+            continue
+        if frame is None:
+            break
+        if damage.errors and last is not None and frame.pts <= last:
+            continue  # après une erreur, le décodeur peut rendre une image en retard : jetée
+        last = frame.pts
+        yield frame
+    damage.finish(end)
 
 
 # --- Rendu ----------------------------------------------------------------
@@ -967,13 +1176,16 @@ def render_project(
                         if audio and count % 8 == 0:
                             audio.pump(float(out_pts * out_tb) + 0.5)
 
-                    def prepare(frame: av.VideoFrame, clip=clip, index=index) -> av.VideoFrame:
+                    damage = Damage(project, clip)
+
+                    def prepare(frame: av.VideoFrame, clip=clip, index=index, damage=damage) -> av.VideoFrame:
                         return process_frame(
-                            frame, index, project.blur_settings, clip.video, choice.pix_fmt, debug, size
+                            frame, index, project.blur_settings, clip.video, choice.pix_fmt, debug, size,
+                            bool(damage.spans) and damage.hidden(frame.pts),
                         )
 
                     with av.open(str(project.clip_path(clip))) as src:
-                        frames = iter_frames(src, seg.in_pts, seg.out_pts)
+                        frames = readable_frames(src, seg.in_pts, seg.out_pts, damage)
                         if clip.video.fps_fraction == video.fps_fraction:
                             ratio = seg.tb / out_tb
                             for frame in frames:
@@ -1013,6 +1225,8 @@ def render_project(
 def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debug, size=None) -> None:
     """Un seul clip entier : l'image est réencodée, les paquets audio sont recopiés tels quels."""
     index = zone_index(clip)
+    damage = Damage(project, clip)
+    last = None  # PTS de la dernière image décodée
     with av.open(str(project.clip_path(clip))) as src:
         v = src.streams.video[0]
         a = src.streams.audio[0]
@@ -1033,11 +1247,23 @@ def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debu
                 packet.stream = audio_out
                 out.mux(packet)
                 continue
-            for frame in packet.decode():
+            try:
+                decoded = packet.decode()
+            except av.FFmpegError:
+                # Image illisible : sautée si l'analyse l'a sautée aussi ; le décodage continue
+                # avec le paquet suivant, sans nouveau saut dans le fichier.
+                damage.failed(last)
+                continue
+            for frame in decoded:
                 if frame.pts is None:
                     continue
-                pts = frame.pts - shift_v
+                damage.decoded(frame.pts)
+                if damage.errors and last is not None and frame.pts <= last:
+                    continue  # après une erreur, image déjà écrite rendue une seconde fois
+                last = frame.pts
+                hidden = bool(damage.spans) and damage.hidden(frame.pts)
                 ready = process_frame(
-                    upright(frame), index, project.blur_settings, clip.video, choice.pix_fmt, debug, size
+                    upright(frame), index, project.blur_settings, clip.video, choice.pix_fmt, debug, size, hidden
                 )
-                encode(ready, pts)
+                encode(ready, frame.pts - shift_v)
+        damage.finish(clip.video.end_pts)

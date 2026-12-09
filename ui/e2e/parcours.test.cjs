@@ -89,15 +89,19 @@ test("Mode avancé : couper, retirer un flou puis l'annuler, exporter", { timeou
     await page.getByRole("button", { name: "Supprimer le passage", exact: true }).click();
     await until(async () => (await timeline()).length === 1, "la fin est retirée du montage");
     assert.deepEqual(await timeline(), [first]);
+    // L'écran doit avoir suivi avant le clic suivant. Le moteur a la coupe avant l'interface : à la
+    // réponse, celle-ci replace la tête de lecture au raccord (ici la fin du montage). Sans cette
+    // attente, la relecture partait parfois avant la réponse, puis était envoyée à la fin du
+    // montage, où elle s'arrêtait (relevé : clic 55 ms après la suppression, une fois sur trois
+    // sur une machine chargée).
+    await until(async () => (await page.locator(".timeline .segment").count()) === 1, "la bande de montage montre un seul passage");
 
     // relecture mise en pause (elle ne peut donc pas finir pendant le test), clic sur les deux
     // plaques : retirées d'un coup (deux flous : pas de confirmation), puis remises par
     // l'annulation
-    // tête de lecture d'abord remise au début : laissée en fin de montage, une pause qui
-    // arrive avant que l'écran ait suivi le retour à 0 compterait la relecture comme finie
+    // (la tête de lecture est laissée en fin de montage : n'est « faite » que ce qui a été
+    // réellement lu, une pause avant que l'écran ait suivi le retour à 0 ne compte plus, fiche I1)
     const paused = () => page.evaluate(() => document.querySelector(".frame video")?.paused ?? true);
-    const head = await page.locator(".timeline .segment").first().boundingBox();
-    await page.mouse.click(head.x + 2, head.y + head.height / 2);
     await page.locator('[data-entry="sweep"]').click();
     // en cas de délai dépassé, le message dit ce que faisait la vidéo (en pause ? à quel instant ?)
     let seen = null;

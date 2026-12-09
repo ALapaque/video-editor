@@ -197,12 +197,46 @@ def _coreml_cache(model_path: Path | None = None) -> Path:
     return cache
 
 
-def _providers(device: str, model_path: Path | None = None) -> list:
+def _coreml_compiled(model_path: Path | None, shape: tuple[int, int]) -> Path:
+    """Dossier des compilations de CoreML pour ce modèle et cette forme d'entrée (lot, côté).
+
+    CoreML retrouve une compilation d'après le seul chemin du fichier du modèle (ou la clé que
+    le modèle porte), alors qu'elle est figée pour un nombre de zones par image (`_options`).
+    Rangée sans cette forme, la compilation faite pour une vidéo de 9 zones par image était
+    reprise pour une vidéo de 3 zones, et chaque calcul échouait (« MultiArray shape (3 x 3 x
+    640 x 640) does not match the shape (9 x 3 x 640 x 640) ») : sur un Mac, la deuxième vidéo
+    d'une autre taille ne pouvait plus être analysée. Chaque forme a donc son dossier.
+
+    Il porte aussi la version d'ONNX Runtime, qui fabrique ce que CoreML compile : rien ne
+    garantit qu'une autre version découpe le modèle de la même façon. Les dossiers d'une autre
+    version, et les compilations que les versions précédentes de Flouto rangeaient sans la
+    forme, ne peuvent plus servir : ils sont supprimés.
+    """
+    import onnxruntime as ort
+
+    home = _coreml_cache(model_path)
+    ours = f"ort{ort.__version__}-"
+    batch, size = shape
+    cache = home / f"{ours}lot{batch}x{size}"
+    try:
+        stale = [d for d in home.iterdir() if d.is_dir() and not d.name.startswith(("perso-", ours))]
+    except OSError:
+        stale = []
+    for old in stale:
+        shutil.rmtree(old, ignore_errors=True)
+    cache.mkdir(parents=True, exist_ok=True)
+    return cache
+
+
+def _providers(device: str, model_path: Path | None = None, shape: tuple[int, int] = (1, 0)) -> list:
     """Fournisseurs d'exécution par ordre de préférence, selon la machine.
 
     - macOS : CoreML (GPU et Neural Engine d'Apple Silicon).
     - Windows : DirectML (tout GPU DirectX 12, dont les Radeon).
     - Sinon, ou en repli : processeur.
+
+    `shape` : (zones par lot, côté de l'entrée) de la session à ouvrir, dont dépend le modèle
+    compilé par CoreML (voir `_coreml_compiled`).
     """
     import onnxruntime as ort
 
@@ -210,7 +244,7 @@ def _providers(device: str, model_path: Path | None = None) -> list:
     chosen: list = []
     if device != "cpu":
         if "CoreMLExecutionProvider" in available and platform.system() == "Darwin":
-            cache = _coreml_cache(model_path)
+            cache = _coreml_compiled(model_path, shape)
             chosen.append(
                 (
                     "CoreMLExecutionProvider",
@@ -259,8 +293,8 @@ class Detector:
         self.crops = make_crops(width, height, spec.input_size, tile_size, tile_overlap, full_pass)
         self.batch = len(self.crops) if spec.dynamic else 1
 
-        providers = _providers(device, model_path)
-        self._providers = providers
+        self.device = device
+        providers = _providers(device, model_path, (self.batch, spec.input_size))
         accelerated = "DmlExecutionProvider" in providers
         try:
             self.session = ort.InferenceSession(
@@ -288,11 +322,12 @@ class Detector:
         # Accélération demandée et disponible, mais le modèle a fini sur le processeur : le
         # chargement sur la carte graphique a échoué (ONNX Runtime se replie sans erreur).
         self.fell_back = len(providers) > 1 and self.provider == "CPUExecutionProvider"
-        if self.provider != "CPUExecutionProvider":
+        computes = self.provider != "CPUExecutionProvider"
+        if device == "auto" and computes:
+            computes = self._keep_fastest(model_path)
+        if computes:
             global _gpu_has_worked
             _gpu_has_worked = True
-        if device == "auto" and self.provider != "CPUExecutionProvider":
-            self._keep_fastest(model_path)
         # Vrai quand la session reçoit les zones en octets (conversion faite dans le modèle).
         self.raw = self.light_raw = False
         if bytes_input:
@@ -304,10 +339,7 @@ class Detector:
         whole = self.crops[-1]
         if light and len(self.crops) > 1 and (whole.w, whole.h) == (width, height):
             try:
-                self.light_session = ort.InferenceSession(
-                    str(model_path), self._options(self.provider == "DmlExecutionProvider", batch=1),
-                    providers=self.session.get_providers(),
-                )
+                self.light_session = self._session(model_path, self.provider, 1)
             except Exception as exc:  # noqa: BLE001
                 print(f"Passe allégée indisponible pour {spec.name} ({exc}).", file=sys.stderr)
             if self.light_session is not None and bytes_input:
@@ -317,7 +349,10 @@ class Detector:
         """Nouvelle session pour `path`, sur le même moteur de calcul (`provider`) qu'une autre."""
         import onnxruntime as ort
 
-        providers = ["CPUExecutionProvider"] if provider == "CPUExecutionProvider" else self._providers
+        # Fournisseurs demandés pour CE lot : sur Mac, le dossier des compilations en dépend.
+        providers = ["CPUExecutionProvider"] if provider == "CPUExecutionProvider" else _providers(
+            self.device, self.model_path, (batch, self.spec.input_size)
+        )
         return ort.InferenceSession(
             str(path), self._options(provider == "DmlExecutionProvider", batch=batch), providers=providers
         )
@@ -397,27 +432,43 @@ class Detector:
                 best = min(best, time.perf_counter() - t0)
         return best
 
-    def _keep_fastest(self, model_path: Path) -> None:
+    def _keep_fastest(self, model_path: Path) -> bool:
         """Mesure l'accélération matérielle contre le processeur et garde le plus rapide.
 
         Une accélération annoncée n'est pas toujours un gain : si le modèle est mal pris en
         charge, une partie du calcul retombe sur le processeur avec des allers-retours coûteux.
+
+        Renvoie faux si l'accélération n'a pas su calculer un lot que le processeur, lui, a
+        calculé : le processeur est alors retenu (`fell_back`), au lieu d'une session qui ferait
+        échouer l'analyse à la première image.
         """
         import onnxruntime as ort
 
+        name = self.provider.replace("ExecutionProvider", "")
         try:
             cpu = ort.InferenceSession(
                 str(model_path), self._options(False), providers=["CPUExecutionProvider"]
             )
-            fast, slow = self._time(self.session), self._time(cpu)
+            slow = self._time(cpu)
         except Exception as exc:  # noqa: BLE001 - la mesure ne doit jamais empêcher l'analyse
             self.note = f"mesure impossible ({exc})"
-            return
-        name = self.provider.replace("ExecutionProvider", "")
+            return True
+        try:
+            fast = self._time(self.session)
+        except Exception as exc:  # noqa: BLE001 - le processeur vient de faire ce même calcul
+            message = (f"{self.spec.name} : {name} n'a pas su faire le calcul ({exc}), "
+                       "le processeur est retenu.")
+            _log.warning("%s", message)
+            print(message, file=sys.stderr)
+            self.session, self.provider = cpu, "CPUExecutionProvider"
+            self.fell_back = True
+            self.note = f"{name} n'a pas su faire le calcul : processeur retenu"
+            return False
         self.note = f"{name} {1000 * fast:.0f} ms, processeur {1000 * slow:.0f} ms par lot"
         if slow < 0.9 * fast:
             self.session, self.provider = cpu, "CPUExecutionProvider"
             self.note += " : processeur retenu"
+        return True
 
     def _run(self, blob: np.ndarray, session=None) -> np.ndarray:
         session = session or self.session

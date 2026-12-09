@@ -18,6 +18,7 @@ import contextlib
 import hashlib
 import itertools
 import json
+import math
 import os
 import sys
 import threading
@@ -25,6 +26,8 @@ import time
 from dataclasses import asdict, dataclass, field, fields
 from fractions import Fraction
 from pathlib import Path
+
+from . import intervals
 
 PROJECT_VERSION = 1
 KINDS = ("face", "plate")  # catégories détectées automatiquement
@@ -248,8 +251,14 @@ class ClipAnalysis:
     confirmed: int = 0
     # Version de la lecture des images avec laquelle l'analyse a été faite. 0 : avant le saut
     # exact dans le fichier (projet ancien, champ absent), inexact sur certains conteneurs ;
-    # 1 : saut vérifié. Voir `analyze.stale_reading`.
-    reader: int = 1
+    # 1 : saut vérifié ; 2 : après une image illisible, la suite est lue redressée comme le reste.
+    # Voir `analyze.stale_reading`.
+    reader: int = 2
+    # Passages illisibles (vidéo abîmée) sautés par l'analyse : couples [a, b] de PTS, la dernière
+    # image lue avant et la première image lue après. Les images strictement entre les deux n'ont
+    # jamais été montrées au détecteur : l'export les floute en entier (voir `render`). Vidé
+    # quand l'analyse du clip repart de zéro.
+    unreadable: list[list[int]] = field(default_factory=list)
 
 
 @dataclass
@@ -310,6 +319,125 @@ def prune_review_state(project: Project) -> None:
     project.review_done = [k for k in dict.fromkeys(project.review_done) if k in keys]
     clips = {c.id for c in project.clips}
     project.marks = [m for m in project.marks if m.get("clip") in clips]
+
+
+# --- Relecture complète : ce qui a vraiment été regardé (fiche I1) ----------------------------
+# `project.sweep` vaut {"position", "done", "seen", "run"} :
+# - "seen" : passages réellement lus (en lecture, flous affichés, à 2× au plus), par clip, en
+#   secondes depuis la première image du clip : {"c1": [[0.0, 4.2], [6.0, 10.0]]}. Rangés en
+#   temps source, ils restent justes quand le montage change : un passage ajouté n'est pas couvert,
+#   un passage retiré ne compte plus ;
+# - "done" : décidé par le moteur, jamais par l'interface : tous les passages gardés au montage
+#   sont couverts (voir `sweep_gaps`) ;
+# - "run" : identifiant de cette relecture. Il disparaît quand la relecture est remise à zéro
+#   (nouvelle analyse, relecture « à refaire ») : un envoi parti avant n'est plus accepté.
+# Un ancien projet « done » sans "seen" (version d'avant) se relit tel quel, mais la relecture
+# n'y est plus « faite » : rien ne dit ce qui a été regardé (`sweep_state` le signale par "old").
+
+SWEEP_TOLERANCE = 0.25  # trou non regardé ignoré (raccords, première et dernière image), en secondes
+SWEEP_MAX_SPANS = 5000  # passages lus gardés par clip, au plus
+
+
+def merge_spans(spans: list[list[float]], gap: float = 0.002) -> list[list[float]]:
+    """Réunit des intervalles [début, fin] qui se chevauchent ou se touchent (à `gap` près)."""
+    out: list[list[float]] = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1] + gap:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def _spans(value: object) -> list[list[float]]:
+    """Intervalles lisibles d'une liste reçue (fichier ou interface) ; le reste est ignoré."""
+    out = []
+    for span in value if isinstance(value, list) else []:
+        try:
+            a, b = (float(x) for x in span)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(a) and math.isfinite(b) and 0 <= a < b:
+            out.append([round(a, 3), round(b, 3)])
+    return merge_spans(out)
+
+
+def read_sweep(value: object) -> dict:
+    """`sweep` d'un fichier projet, de n'importe quelle version (jamais d'erreur)."""
+    doc = value if isinstance(value, dict) else {}
+    try:
+        position = float(doc.get("position", 0.0))
+    except (TypeError, ValueError):
+        position = 0.0
+    out: dict = {"position": position if math.isfinite(position) else 0.0, "done": bool(doc.get("done", False))}
+    if isinstance(doc.get("seen"), dict):
+        out["seen"] = {str(k): _spans(v)[:SWEEP_MAX_SPANS] for k, v in doc["seen"].items()}
+    if isinstance(doc.get("run"), str):
+        out["run"] = doc["run"]
+    return out
+
+
+def add_seen(project: Project, received: object) -> None:
+    """Ajoute à la relecture les passages lus envoyés par l'interface (clips inconnus ignorés)."""
+    if not isinstance(received, dict):
+        return
+    seen = project.sweep.setdefault("seen", {})
+    clips = {c.id for c in project.clips}
+    for clip, spans in received.items():
+        if clip in clips:
+            seen[clip] = merge_spans(seen.get(clip, []) + _spans(spans))[:SWEEP_MAX_SPANS]
+
+
+def sweep_gaps(project: Project) -> list[tuple[float, float]]:
+    """Passages gardés au montage jamais regardés, en secondes du montage (trous de plus de
+    `SWEEP_TOLERANCE`). Même découpage du montage que l'interface (`resolve`, store.ts)."""
+    seen = project.sweep.get("seen") or {}
+    gaps: list[tuple[float, float]] = []
+    offset = 0.0
+    for seg in project.timeline:
+        try:
+            v = project.clip(seg.clip).video
+        except KeyError:
+            continue
+        fps = float(v.fps_fraction)
+        first, last = max(0, round(seg.start * fps)), min(v.frames, round(seg.end * fps))
+        if last <= first:
+            continue
+        lo, hi = first / fps, last / fps
+        holes = []
+        cursor = lo
+        for a, b in seen.get(seg.clip, []):
+            if b <= cursor:
+                continue
+            if a >= hi:
+                break
+            if a > cursor:
+                holes.append((cursor, a))
+            cursor = b
+            if cursor >= hi:
+                break
+        if cursor < hi:
+            holes.append((cursor, hi))
+        gaps += [(offset + a - lo, offset + b - lo) for a, b in holes if b - a > SWEEP_TOLERANCE]
+        offset += hi - lo
+    return gaps
+
+
+def sweep_covered(project: Project) -> bool:
+    """Tous les passages gardés au montage ont été regardés (montage non vide)."""
+    return bool(project.sweep.get("seen")) and bool(project.timeline) and not sweep_gaps(project)
+
+
+def sweep_state(project: Project) -> dict:
+    """`sweep` tel que l'interface le reçoit : "done" recalculé sur le montage actuel, "left"
+    (secondes non regardées) et "old" (relecture notée faite par une ancienne version, sans
+    passages lus : à refaire, l'interface dit pourquoi)."""
+    out = dict(project.sweep)
+    out["done"] = sweep_covered(project)
+    out["left"] = round(sum(b - a for a, b in sweep_gaps(project)), 2)
+    if project.sweep.get("done") and "seen" not in project.sweep:
+        out["old"] = True
+    return out
 
 
 def fingerprint(path: Path) -> str:
@@ -439,6 +567,7 @@ def dumps(project: Project) -> str:
             f'      "analyzed": {json.dumps(a.analyzed)},\n'
             f'      "confirmed": {json.dumps(a.confirmed)},\n'
             f'      "reader": {json.dumps(a.reader)},\n'
+            f'      "unreadable": {json.dumps(a.unreadable)},\n'
             f'      "tracks": [\n{tracks}\n      ]\n'
             "    }"
         )
@@ -796,6 +925,19 @@ def bounded(settings: AnalysisSettings | BlurSettings) -> None:
         setattr(settings, f.name, value)
 
 
+def _unreadable_spans(a: dict, clip_id: str, review: list) -> list[list[int]]:
+    """Passages illisibles d'un clip. Un projet d'avant ce champ ne les gardait que dans `review`
+    (entrées marquées `unreadable`) : ils en sont repris, pour que l'export les reconnaisse sans
+    refaire l'analyse."""
+    if "unreadable" in a:
+        return [[int(x), int(y)] for x, y in a["unreadable"]]
+    found = [
+        (r["start_pts"], r["end_pts"]) for r in review
+        if isinstance(r, dict) and r.get("unreadable") and r.get("clip") == clip_id
+    ]
+    return [list(span) for span in intervals.normalize(found)]
+
+
 def _build(doc: dict, path: Path) -> Project:
     clips = []
     for c in doc["clips"]:
@@ -816,6 +958,7 @@ def _build(doc: dict, path: Path) -> Project:
         analysis[clip_id] = ClipAnalysis(
             a.get("signature", ""), a.get("analyzed", []), tracks, int(a.get("confirmed", 0)),
             int(a.get("reader", 0)),  # champ absent : analyse faite avec l'ancienne lecture
+            _unreadable_spans(a, clip_id, doc.get("review", [])),
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
     blur_settings = _known(BlurSettings, settings.get("blur", {}))
@@ -837,7 +980,6 @@ def _build(doc: dict, path: Path) -> Project:
         conform=doc.get("conform", ""),
         preset=doc.get("preset", "normal"),
         ignore={k: [[int(x) for x in box] for box in v] for k, v in doc.get("ignore", {}).items()},
-        sweep={"position": float(doc.get("sweep", {}).get("position", 0.0)),
-               "done": bool(doc.get("sweep", {}).get("done", False))},
+        sweep=read_sweep(doc.get("sweep")),
         path=path,
     )

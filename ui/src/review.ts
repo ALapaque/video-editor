@@ -10,12 +10,13 @@
 
 import { computed, reactive, watch } from "vue";
 import type { Mark, ReviewItem, Track, UnblurredItem } from "./api";
-import { almostBlurs, annoyingBlurs, appliedBlurs, beforeExport, blurSpan, plausibilityOf, saveSweep } from "./extras";
+import { almostBlurs, annoyingBlurs, appliedBlurs, beforeExport, blurSpan, plausibilityOf } from "./extras";
 import { displayName } from "./blurs";
 import {
   current, duration, formatTime, mapRange, patchTrack, player, project, seekTime, send,
   state, time, trackById,
 } from "./store";
+import { begun, firstGap, reading, sweepOld, unwatchedText } from "./watched";
 
 /** Un élément de la file : alerte ou signalement de relecture, placé dans le montage. */
 export interface Entry {
@@ -114,7 +115,7 @@ function count(n: number, one: string, many: string): string {
 export function remainingList(): string[] {
   const r = remaining.value;
   const out: string[] = [];
-  if (!r.swept) out.push(sweepRedo.value ? "relecture à refaire" : "relecture non faite");
+  if (!r.swept) out.push(sweepRedo.value || sweepOld.value ? "relecture à refaire" : begun.value && unwatchedText.value ? `relecture non finie (${unwatchedText.value.replace(/^Il reste /, "")})` : "relecture non faite");
   if (r.risks) out.push(count(r.risks, "alerte à regarder", "alertes à regarder"));
   if (r.marks) out.push(count(r.marks, "signalement à traiter", "signalements à traiter"));
   return out;
@@ -528,8 +529,9 @@ export async function dismiss(): Promise<void> {
 }
 
 // --- Relecture complète -----------------------------------------------------
-// Le moteur mémorise où en est la relecture (`project.sweep`) : la position est envoyée à la
-// pause, en quittant et toutes les 5 s de lecture ; `done` passe à vrai à la fin du montage.
+// Ce qui a été réellement regardé, l'envoi au moteur (à la pause, en quittant et toutes les 5 s de
+// lecture) et la règle « faite » sont dans `watched.ts`, communs aux deux modes : ici, on dit
+// seulement quand la relecture écoute.
 
 /** Demandes envoyées l'une après l'autre : une réponse ancienne n'écrase jamais un état plus récent. */
 let queue: Promise<unknown> = Promise.resolve();
@@ -539,28 +541,11 @@ function inOrder<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-let sweepPath = ""; // projet de la relecture en cours
-let sweepSaved = { position: -1, done: false };
-
-function sweepNow(): { position: number; done: boolean } | null {
-  const p = project.value;
-  if (!p || p.path !== sweepPath || !duration.value) return null;
-  const ended = time.value >= duration.value - 0.2;
-  return { position: Math.round((ended ? duration.value : time.value) * 100) / 100, done: p.sweep?.done === true || ended };
-}
-
-function rememberSweep(): void {
-  const now = sweepNow();
-  if (!now || (now.position === sweepSaved.position && now.done === sweepSaved.done)) return;
-  sweepSaved = now;
-  void inOrder(() => saveSweep(now.position, now.done));
-}
-
 /** À appeler avant de quitter la relecture : la position atteinte est mémorisée, le clic ne retire
  *  plus de flou et la vitesse d'avant est remise. */
 function endSweep(): void {
   if (review.mode !== "sweep") return;
-  rememberSweep();
+  reading.sweep = false; // `watched.ts` envoie ce qui a été regardé
   if (state.mode === "simple") return; // l'assistant règle lui-même le clic et la vitesse de sa relecture
   state.clickRemoves = false;
   state.lastRemoved = null;
@@ -571,40 +556,26 @@ function endSweep(): void {
 watch(() => review.speed, (value) => {
   if (review.mode === "sweep" && state.mode !== "simple") review.sweepSpeed = value;
 });
+// la relecture n'écoute que tant qu'elle est affichée
+watch(() => review.mode === "sweep", (on) => (reading.sweep = on));
 
-let sweepTimer = 0;
-watch(() => review.mode === "sweep", (on) => {
-  window.clearInterval(sweepTimer);
-  if (on) sweepTimer = window.setInterval(() => state.playing && review.mode === "sweep" && rememberSweep(), 5000);
-});
-watch(() => state.playing, (playing) => {
-  if (!playing && review.mode === "sweep") rememberSweep(); // pause, ou fin du montage
-});
-// fenêtre fermée ou page rechargée en pleine relecture : dernier envoi, sans attendre la réponse
-window.addEventListener("pagehide", () => {
-  const now = review.mode === "sweep" ? sweepNow() : null;
-  if (!now) return;
-  void fetch("/api/sweep", { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(now) }).catch(() => undefined);
-});
-
-/** Où reprendre la relecture complète (secondes du montage) ; null s'il n'y a rien à reprendre. */
+/** Où reprendre la relecture complète : le premier passage non regardé (secondes du montage) ;
+ *  null s'il n'y a rien à reprendre (rien de regardé encore, ou tout regardé). */
 export const sweepResume = computed<number | null>(() => {
-  const s = project.value?.sweep;
-  if (!s || s.done || s.position < 1 || s.position > duration.value - 0.5) return null;
-  return s.position;
+  const at = firstGap.value;
+  if (!begun.value || at === null || project.value?.sweep.done) return null;
+  return at;
 });
 
 /** Reprend la relecture complète là où elle s'était arrêtée (depuis le début s'il n'y a rien à reprendre). */
 export function resumeSweep(): void {
   const at = sweepResume.value;
   if (at === null) return startSweep(true);
-  seekTime(at);
+  seekTime(Math.max(0, at - 0.5)); // un peu avant : on voit d'où l'on vient
   startSweep();
 }
 
 export function startSweep(fromStart = false): void {
-  sweepPath = project.value?.path ?? "";
-  sweepSaved = { position: -1, done: false };
   if (state.mode !== "simple") {
     // relecture : en accéléré, et un clic sur un flou en trop le retire sans arrêter la lecture
     if (review.mode !== "sweep") review.savedSpeed = review.speed;
@@ -612,6 +583,7 @@ export function startSweep(fromStart = false): void {
     state.selectedTrack = null;
   }
   review.mode = "sweep";
+  reading.sweep = true;
   if (state.mode !== "simple") review.speed = review.sweepSpeed;
   review.current = "";
   review.sub = "ask";
