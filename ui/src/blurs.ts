@@ -4,6 +4,7 @@
 import { reactive } from "vue";
 import type { ReviewItem, Track } from "./api";
 import { blurName, blurSpan, confidence, confidenceInfo, type Confidence } from "./extras";
+import { getPref, setPref } from "./prefs";
 import { notify, state } from "./store";
 
 /** Dialogues propres au mode avancé dont le clavier ne doit pas atteindre le lecteur. */
@@ -19,12 +20,8 @@ const IGNORE_WARNED = "moto-blur:zone-avertie";
 /** Avertissement donné une fois, à la première zone à ne jamais flouter créée depuis la relecture :
  *  il complète le message qui vient d'annoncer la zone, et reste affiché jusqu'au clic. */
 export function warnIgnoreOnce(): void {
-  try {
-    if (localStorage.getItem(IGNORE_WARNED)) return;
-    localStorage.setItem(IGNORE_WARNED, "1");
-  } catch {
-    /* stockage indisponible : l'avertissement est simplement redonné */
-  }
+  if (getPref(IGNORE_WARNED)) return; // déjà donné, à ce lancement ou à un précédent
+  setPref(IGNORE_WARNED, 1);
   const said = state.toastKind === "info" && state.toast ? `${state.toast} ` : "";
   notify(`${said}Attention : un visage ou une plaque qui se tiendrait à cet endroit ne serait pas flouté non plus. La zone se retire dans l'onglet « Flous ».`, "info", true);
 }

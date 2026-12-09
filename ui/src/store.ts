@@ -2,6 +2,7 @@
 // source de vérité : chaque modification est envoyée au moteur, qui renvoie l'état complet.
 
 import { computed, reactive } from "vue";
+import { getPref, setPref } from "./prefs";
 import { ApiError, call, link, type Clip, type DroppedTuple, type Progress, type Range, type ReviewItem, type State, type Track, type ZoneTuple } from "./api";
 
 export interface Resolved {
@@ -55,28 +56,20 @@ export const state = reactive({
 });
 
 // --- Mode simple ou avancé ----------------------------------------------------
-// Le choix est mémorisé dans le navigateur. Il ne concerne que la présentation : le projet
-// ouvert, côté moteur, est le même dans les deux modes.
+// Le choix est gardé d'un lancement à l'autre (prefs.ts). Il ne concerne que la présentation : le
+// projet ouvert, côté moteur, est le même dans les deux modes.
 export type Mode = "" | "simple" | "advanced";
 const MODE_KEY = "moto-blur:mode";
 
 export function loadMode(): void {
-  try {
-    const saved = localStorage.getItem(MODE_KEY);
-    state.mode = saved === "simple" || saved === "advanced" ? saved : "";
-  } catch {
-    state.mode = ""; // stockage indisponible : le choix sera redemandé
-  }
+  const saved = getPref(MODE_KEY);
+  state.mode = saved === "simple" || saved === "advanced" ? saved : ""; // sinon : le choix sera demandé
 }
 
 export function setMode(mode: Mode): void {
   state.mode = mode;
   if (mode === "simple") state.jobOpen = false; // l'assistant montre la progression dans sa page
-  try {
-    localStorage.setItem(MODE_KEY, mode);
-  } catch {
-    /* stockage indisponible : le choix vaut pour cette séance seulement */
-  }
+  setPref(MODE_KEY, mode);
 }
 
 /** Commandes du lecteur, renseignées par le composant Player à son montage. */

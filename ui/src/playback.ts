@@ -2,11 +2,12 @@
 // Trois niveaux : « Rapide » (l'aperçu allégé, 540 pixels sur le petit côté), « Nette » (aperçu
 // de 1080 pixels, fabriqué à la demande, une fois par vidéo) et « Image exacte » (à l'arrêt
 // seulement : l'image en pleine résolution, floutée comme à l'export ou sans flou).
-// Le choix est mémorisé dans le navigateur. Il ne concerne que l'aperçu : la vidéo enregistrée
-// garde toujours la qualité d'origine.
+// Le choix est gardé d'un lancement à l'autre (prefs.ts). Il ne concerne que l'aperçu : la vidéo
+// enregistrée garde toujours la qualité d'origine.
 
 import { computed, reactive, watch } from "vue";
 import type { Clip, Job } from "./api";
+import { getPref, setPref, whenPrefsLoaded } from "./prefs";
 import { busy, current, job, notify, project, send, startQuiet, state } from "./store";
 
 /** "" : rapide ; "fine" : nette ; "blur" / "source" : image exacte, floutée ou sans flou. */
@@ -17,16 +18,13 @@ export const FINE_NOTE = "L'aperçu net se prépare une seule fois par vidéo, e
 
 const QUALITY_KEY = "moto-blur:qualite-apercu";
 
+const QUALITIES: Quality[] = ["", "fine", "blur", "source"];
 function stored(): { quality: Quality; video: "" | "fine" } {
-  try {
-    const saved = JSON.parse(localStorage.getItem(QUALITY_KEY) ?? "null");
-    if (saved && ["", "fine", "blur", "source"].includes(saved.quality)) {
-      return { quality: saved.quality, video: saved.video === "fine" ? "fine" : "" };
-    }
-  } catch {
-    /* stockage indisponible ou valeur illisible : aperçu rapide */
+  const saved = getPref(QUALITY_KEY) as { quality?: Quality; video?: string } | null | undefined;
+  if (saved && typeof saved === "object" && QUALITIES.some((q) => q === saved.quality)) {
+    return { quality: saved.quality as Quality, video: saved.video === "fine" ? "fine" : "" };
   }
-  return { quality: "", video: "" };
+  return { quality: "", video: "" }; // rien de gardé, ou valeur illisible : aperçu rapide
 }
 
 const initial = stored();
@@ -39,12 +37,11 @@ export const playback = reactive({
   open: false,
 });
 
+// Réglage gardé, lu auprès du moteur avant le premier affichage.
+whenPrefsLoaded(() => Object.assign(playback, stored()));
+
 function remember(): void {
-  try {
-    localStorage.setItem(QUALITY_KEY, JSON.stringify({ quality: playback.quality, video: playback.video }));
-  } catch {
-    /* stockage indisponible : le choix vaut pour cette séance seulement */
-  }
+  setPref(QUALITY_KEY, { quality: playback.quality, video: playback.video });
 }
 
 /** Le traitement en cours (ou terminé) est-il la fabrication d'un aperçu net ? */

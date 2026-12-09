@@ -6,6 +6,7 @@
 
 import { computed, reactive, watch } from "vue";
 import { call, type BatchResult, type Job, type Preset, type State } from "./api";
+import { getPref, setPref, whenPrefsLoaded } from "./prefs";
 import { apply, busy, job, refresh, state } from "./store";
 
 export type BatchPreset = Exclude<Preset, "perso">;
@@ -62,26 +63,19 @@ export function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-// --- Mémoire du navigateur ----------------------------------------------------------------
+// --- Gardé d'un lancement à l'autre (prefs.ts) -------------------------------------------
 function load(): void {
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as { last?: BatchLast | null; dismissed?: string; launched?: string[] } | null;
-    if (!saved) return;
-    batch.last = saved.last && Array.isArray(saved.last.results) ? saved.last : null;
-    batch.dismissed = saved.dismissed ?? "";
-    batch.launched = Array.isArray(saved.launched) ? saved.launched : [];
-  } catch {
-    /* stockage indisponible ou illisible : le résultat ne vaut que pour cette séance */
-  }
+  const saved = getPref(KEY) as { last?: BatchLast | null; dismissed?: string; launched?: string[] } | null | undefined;
+  if (!saved || typeof saved !== "object") return; // rien de gardé, ou valeur illisible
+  batch.last = saved.last && Array.isArray(saved.last.results) ? saved.last : null;
+  batch.dismissed = typeof saved.dismissed === "string" ? saved.dismissed : "";
+  batch.launched = Array.isArray(saved.launched) ? saved.launched : [];
 }
 function save(): void {
-  try {
-    localStorage.setItem(KEY, JSON.stringify({ last: batch.last, dismissed: batch.dismissed, launched: batch.launched }));
-  } catch {
-    /* stockage indisponible */
-  }
+  setPref(KEY, { last: batch.last, dismissed: batch.dismissed, launched: batch.launched });
 }
 load();
+whenPrefsLoaded(load); // gardé d'un lancement à l'autre : relu auprès du moteur avant le premier affichage
 
 // --- Liste en préparation -----------------------------------------------------------------
 /** Ajoute des vidéos (ou des projets) à la liste, sans doublon. Renvoie le nombre de fichiers ajoutés. */

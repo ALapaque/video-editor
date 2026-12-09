@@ -3,6 +3,7 @@
 
 import { reactive } from "vue";
 import type { ExportPreset } from "./api";
+import { getPref, setPref, whenPrefsLoaded } from "./prefs";
 
 export type Screen = "video" | "profile" | "what" | "object" | "trim" | "type" | "analyse" | "verify" | "export" | "done";
 
@@ -26,24 +27,17 @@ export const wiz = reactive({
 // est de toute façon traité comme « tout à la main ».
 const HAND_KEY = "moto-blur:a-la-main";
 function storedHands(): string[] {
-  try {
-    const saved = JSON.parse(localStorage.getItem(HAND_KEY) ?? "[]");
-    return Array.isArray(saved) ? saved.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return []; // stockage indisponible : le choix vaut pour cette séance seulement
-  }
+  const saved = getPref(HAND_KEY);
+  return Array.isArray(saved) ? saved.filter((x): x is string => typeof x === "string") : [];
 }
 /** Projets (chemins) pour lesquels « Je choisis moi-même » est coché. */
 export const hands = reactive({ paths: storedHands() });
+whenPrefsLoaded(() => (hands.paths = storedHands())); // gardé d'un lancement à l'autre
 
 export function rememberHand(path: string, on: boolean): void {
   const others = hands.paths.filter((p) => p !== path);
   hands.paths = on ? [...others, path].slice(-60) : others;
-  try {
-    localStorage.setItem(HAND_KEY, JSON.stringify(hands.paths));
-  } catch {
-    /* stockage indisponible */
-  }
+  setPref(HAND_KEY, hands.paths);
 }
 
 /** Glisser-déposer : ce que l'assistant fait des fichiers déposés tant qu'il est à l'écran

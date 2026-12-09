@@ -388,6 +388,65 @@ def reason_codes() -> dict[str, str]:
     return dict(postprocess.REASON_CODES)
 
 
+# --- Réglages de l'interface (fiche B2) ------------------------------------------------------
+#
+# Le port du moteur change à chaque lancement : ce que l'interface rangerait dans le navigateur
+# (mode simple ou avancé, qualité de lecture, volume, file d'attente, avertissements déjà vus)
+# serait perdu au lancement suivant. Ces réglages sont donc rangés ici, dans le dossier de
+# l'application (`preferences.json`). Un dictionnaire de valeurs JSON, dont le moteur ne connaît
+# pas le sens : les clés inconnues sont gardées telles quelles. Un fichier absent ou abîmé ne
+# donne jamais d'erreur : on repart de rien.
+
+PREFS_FILE = "preferences.json"
+PREFS_MAX_BYTES = 256_000  # taille maximale du fichier, une fois écrit
+PREFS_MAX_KEY = 120  # longueur maximale d'une clé
+_prefs_lock = threading.Lock()
+
+
+def prefs_path() -> Path:
+    return names.home() / PREFS_FILE
+
+
+def read_prefs() -> dict:
+    """Réglages enregistrés ({} si le fichier est absent, illisible ou n'est pas un dictionnaire)."""
+    try:
+        data = json.loads(prefs_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_prefs(changes: dict) -> dict:
+    """Ajoute ou remplace les réglages donnés (une valeur `null` retire la clé), les autres
+    restent tels quels. Écriture dans un fichier temporaire puis remplacement : un arrêt brutal
+    laisse l'ancien fichier ou le nouveau, jamais un fichier à moitié écrit. Renvoie le tout."""
+    if not isinstance(changes, dict):
+        raise ApiError("réglages attendus sous forme de dictionnaire.", 400, "invalid")
+    for key in changes:
+        if not isinstance(key, str) or not key or len(key) > PREFS_MAX_KEY:
+            raise ApiError("nom de réglage invalide.", 400, "invalid")
+    with _prefs_lock:
+        prefs = read_prefs()
+        for key, value in changes.items():
+            if value is None:
+                prefs.pop(key, None)
+            else:
+                prefs[key] = value
+        text = json.dumps(prefs, ensure_ascii=False, indent=1)
+        if len(text.encode("utf-8")) > PREFS_MAX_BYTES:
+            raise ApiError("réglages trop volumineux : ils n'ont pas été enregistrés.", 413, "too_large")
+        target = prefs_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            temp.write_text(text, encoding="utf-8")
+            os.replace(temp, target)
+        finally:
+            with contextlib.suppress(OSError):
+                temp.unlink()
+        return prefs
+
+
 class Job:
     """Traitement long en arrière-plan (proxy, analyse, suivi, rendu). Un seul à la fois."""
 
@@ -1874,6 +1933,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(engine.progress())
             elif route == "/api/state" and method == "GET":
                 self._json(engine.state())
+            elif route == "/api/prefs" and method == "GET":
+                self._json({"prefs": read_prefs()})
+            elif route == "/api/prefs" and method == "PUT":
+                self._json({"prefs": write_prefs(self._body())})
             elif route == "/api/browse" and method == "GET":
                 self._json(browse(query.get("dir"), engine))
             elif route == "/api/open" and method == "POST":
