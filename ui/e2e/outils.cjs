@@ -84,7 +84,7 @@ async function until(check, what, timeout = 15000) {
     if (last) return last;
     await new Promise((r) => setTimeout(r, 50));
   }
-  throw new Error(`délai dépassé : ${what}`);
+  throw new Error(`délai dépassé : ${typeof what === "function" ? what(last) : what}`);
 }
 
 /** Clique au centre d'une boîte de l'image source (x1, y1, x2, y2), sur le calque du lecteur. */
@@ -95,4 +95,13 @@ async function clickSource(page, engine, box, selector = ".frame canvas") {
   await page.mouse.click(b.x + (b.width * (box[0] + box[2])) / 2 / width, b.y + (b.height * (box[1] + box[3])) / 2 / height);
 }
 
-module.exports = { startEngine, openUi, disabledIds, until, clickSource };
+/** Relecture complète notée par le moteur comme l'interface l'envoie (fiche I1) : toute la vidéo
+ *  lue, sur la relecture en cours. Renvoie la réponse du moteur. */
+async function sweepWatched(engine) {
+  const sweep = (await engine.state()).project.sweep;
+  return engine.api("PUT", "/api/sweep", {
+    position: engine.info.duration, run: sweep.run ?? null, seen: { [engine.info.clip]: [[0, engine.info.duration]] },
+  });
+}
+
+module.exports = { startEngine, openUi, disabledIds, until, clickSource, sweepWatched };

@@ -318,8 +318,13 @@ def test_batch_disable_preset_sweep_and_thumbnail(api):
     track_id = api("GET", "/api/state")["project"]["tracks"]["c1"][0]["id"]
     state = api("PATCH", "/api/tracks", {"clip": "c1", "ids": [track_id], "disabled": True})
     assert state["project"]["tracks"]["c1"][0]["disabled"]
+    # « faite » n'est pas une demande de l'interface : le moteur la décide sur les passages lus
     state = api("PUT", "/api/sweep", {"position": 12.5, "done": True})
-    assert state["project"]["sweep"] == {"position": 12.5, "done": True}
+    sweep = state["project"]["sweep"]
+    assert sweep["position"] == 12.5 and sweep["done"] is False and not sweep.get("seen")
+    whole = state["project"]["clips"][0]["duration"]
+    state = api("PUT", "/api/sweep", {"position": 12.5, "run": sweep["run"], "seen": {"c1": [[0, whole]]}})
+    assert state["project"]["sweep"]["done"] is True and state["project"]["sweep"]["left"] == 0
     assert pj.load(api.project.path).sweep["done"] is True
     assert api("GET", f"/api/thumb?clip=c1&id={track_id}", raw=True)[:2] == b"\xff\xd8"
     assert api("GET", "/api/filmstrip?clip=c1&count=6&h=30", raw=True)[:2] == b"\xff\xd8"
