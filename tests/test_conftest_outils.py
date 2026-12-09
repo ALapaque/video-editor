@@ -29,12 +29,12 @@ def test_skipped_for_another_reason():
 def _run(tmp_path: Path, ci: str | None) -> str:
     shutil.copy(Path(__file__).with_name("conftest.py"), tmp_path / "conftest.py")
     (tmp_path / "test_sample.py").write_text(_SAMPLE, encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if k != "CI"}
+    env = {k: v for k, v in os.environ.items() if k != "CI"} | {"PYTHONIOENCODING": "utf-8"}
     if ci is not None:
         env["CI"] = ci
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rA", str(tmp_path)],
-        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120,
+        cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=120,
     )
     return result.stdout
 

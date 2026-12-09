@@ -1,0 +1,18 @@
+Images de référence des tests (provenance et licence)
+======================================================
+
+visage_astronaute.jpg
+  Portrait de l'astronaute Eileen Collins (NASA), recadré sur la tête et les épaules
+  (lignes 0 à 255, colonnes 120 à 375 de l'image d'origine, 512 x 512), JPEG qualité 90.
+  Source : image « astronaut » livrée avec scikit-image 0.26.0 (skimage.data.astronaut()),
+  elle-même tirée de la base NASA Great Images : https://flic.kr/p/r9qvLn
+  Licence : domaine public (œuvre de la NASA ; « No known copyright restrictions, released
+  into the public domain », documentation de scikit-image).
+  Extraction : uv run --with scikit-image --with pillow python, puis
+  skimage.data.astronaut()[0:256, 120:376] enregistré par Pillow. scikit-image n'est pas une
+  dépendance du projet.
+  SHA-256 : 32097c694bca378b4c7ec8f64dd1d90c528032b6dca9231d35e93b55f54ff03f
+
+Plaque d'immatriculation
+  Aucune image : la voiture et sa plaque (« 1-ABC-234 », caractères sombres sur fond clair)
+  sont dessinées par tests/vraie_detection.py avec OpenCV. Aucune photo de plaque réelle.

@@ -1,0 +1,3 @@
+# Images de référence : jamais converties (fins de ligne) par git, sous aucun système.
+*.jpg binary
+*.png binary
