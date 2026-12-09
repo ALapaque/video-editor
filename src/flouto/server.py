@@ -221,11 +221,12 @@ def export_folder(project: pj.Project) -> Path:
     return names.videos_folder()
 
 
-def place_notices(project: pj.Project) -> list[dict]:
-    """Avis sur l'emplacement du projet : {"code": "project_elsewhere", "message", "folder"}."""
+def place_notices(project: pj.Project, folder: Path | None = None) -> list[dict]:
+    """Avis sur l'emplacement du projet : {"code": "project_elsewhere", "message", "folder"}.
+    `folder` : `export_folder(project)` déjà calculé (il essaie d'écrire dans le dossier de la vidéo)."""
     if not names.is_elsewhere(project.path):
         return []
-    folder = export_folder(project)
+    folder = export_folder(project) if folder is None else folder
     beside = any(folder == project.clip_path(c).resolve().parent for c in project.clips)
     why = (
         "Le dossier de la vidéo était en lecture seule quand ce projet a été créé" if beside else
@@ -240,10 +241,12 @@ def place_notices(project: pj.Project) -> list[dict]:
     }]
 
 
-def default_output(project: pj.Project) -> str:
+def default_output(project: pj.Project, folder: Path | None = None) -> str:
     """Nom proposé pour la vidéo floutée, relatif au dossier d'export (`export_folder`, en général
-    celui du projet), et toujours libre : `trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…"""
-    return free_name(export_folder(project) / f"{names.project_name(project.path)}_floute.mp4").name
+    celui du projet, ou `folder` s'il est déjà calculé), et toujours libre : `trajet_floute.mp4`,
+    sinon `trajet_floute_2.mp4`… (simples essais d'existence, rien n'est écrit)."""
+    folder = export_folder(project) if folder is None else folder
+    return free_name(folder / f"{names.project_name(project.path)}_floute.mp4").name
 
 
 def remove_orphan_partials(project: pj.Project, age_s: float = 600.0) -> int:
@@ -286,8 +289,11 @@ def unblurred_summary(engine: Engine, project: pj.Project) -> dict:
     {"track", "kind", "start", "end", "plausibility", "best_score", "reason"}."""
     from . import postprocess
 
+    # Ce qui le détermine : les pistes (toute correction change `version`), les réglages de flou
+    # et les zones « à ne jamais flouter » ; pas la position de relecture ni les signalements.
+    key = (engine.version, astuple(project.blur_settings), repr(project.ignore))
     cached = getattr(engine, "_unblurred_cache", None)
-    if cached and cached[0] == engine.version and cached[1] is project:
+    if cached and cached[0] == key and cached[1] is project:
         return cached[2]
     settings = project.blur_settings
     out = {}
@@ -308,7 +314,7 @@ def unblurred_summary(engine: Engine, project: pj.Project) -> dict:
             for r in postprocess.dropped_review(clip.id, tracks, v, settings)
         ]
         out[clip.id] = summary
-    engine._unblurred_cache = (engine.version, project, out)
+    engine._unblurred_cache = (key, project, out)
     return out
 
 
@@ -332,7 +338,7 @@ def sweep_watch(engine: Engine, project: pj.Project) -> None:
         return
     sweep.pop("redo", None)
     settings = project.blur_settings
-    count = sum(1 for state in project.analysis.values() for t in state.tracks if is_blurred(t, settings))
+    count = _blurred_count(engine, project, settings)
     seen = getattr(engine, "_sweep_applied", None)
     if seen is None or seen[0] is not project or count > seen[1]:
         engine._sweep_applied = (project, count)
@@ -345,6 +351,26 @@ def sweep_watch(engine: Engine, project: pj.Project) -> None:
             # Disque plein, dossier protégé : l'état doit rester lisible. La relecture est déjà
             # « à refaire » en mémoire ; elle sera écrite au prochain enregistrement réussi.
             log.warning("Relecture à refaire : enregistrement du projet impossible (%s).", exc)
+
+
+def _blurred_count(engine: Engine, project: pj.Project, settings: pj.BlurSettings) -> int:
+    """Nombre de flous appliqués (`is_blurred`), sans relire les observations des pistes qui n'ont
+    pas changé (voir `postprocess.track_signature`) : `sweep_watch` le demande à chaque état."""
+    context = astuple(settings)
+    cached = getattr(engine, "_blurred", None)
+    known = cached[2] if cached and cached[0] is project and cached[1] == context else {}
+    fresh: dict[int, tuple] = {}
+    count = 0
+    for state in project.analysis.values():
+        for t in state.tracks:
+            sig = track_signature(t)
+            entry = known.get(id(t))
+            if entry is None or entry[0] is not t or entry[1] != sig:
+                entry = (t, sig, is_blurred(t, settings))
+            fresh[id(t)] = entry
+            count += entry[2]
+    engine._blurred = (project, context, fresh)
+    return count
 
 
 def reason_codes() -> dict[str, str]:
@@ -401,6 +427,10 @@ class Engine:
         # Résumés des pistes envoyés dans l'état, par clip : (réglages et vidéo, {id(piste):
         # (piste, empreinte, résumé)}, projet). Voir `_track_docs`.
         self._docs: dict[str, tuple] = {}
+        # Dossier d'export et avis d'emplacement (`_placement`), contre-vérification à faire par
+        # clip (`_confirm_due`) : (projet, clé, …, valeur).
+        self._place: tuple | None = None
+        self._due: dict[str, tuple] = {}
         self.last_output: Path | None = None  # dernière vidéo écrite par un export de cette session
         self.history = History()
         self._last_record = ("", 0.0)
@@ -680,6 +710,8 @@ class Engine:
             sweep_watch(self, project)  # relecture à refaire si des flous ont été retirés après elle
             clips = []
             tracks = {}
+            due = {clip.id: self._confirm_due(project, clip) for clip in project.clips}
+            folder, place = self._placement(project)
             for clip in project.clips:
                 v = clip.video
                 fps = v.fps_fraction
@@ -701,7 +733,7 @@ class Engine:
                         # images hors des bornes annoncées comprises : l'export les refuse tant
                         # qu'elles ne sont pas analysées, l'interface doit donc proposer l'analyse
                         "needs_analysis": bool(needed_intervals(project, clip, edges=True))
-                        or confirm.due(project, clip)
+                        or due[clip.id]
                         or bool(dash.missing_span(project, clip)),
                     }
                 )
@@ -754,16 +786,15 @@ class Engine:
                     "estimate": self._current_estimate(),
                     "mismatch": formats_differ(used_clips(project, resolve_segments(project))),
                     # Rien à analyser, seulement des flous douteux à revoir de plus près : court.
-                    "recheck_only": frames_to_analyze(project) == 0
-                    and any(confirm.due(project, c) for c in project.clips),
+                    "recheck_only": frames_to_analyze(project) == 0 and any(due.values()),
                     "tracks": tracks,
                     "problem": problem,
                     # Nom libre proposé pour l'export (relatif au dossier du projet).
-                    "default_output": default_output(project),
+                    "default_output": default_output(project, folder),
                     # Avis à lire une fois : {"code", "clip", "message"} (vidéo redressée…).
-                    "notices": rotation_notices(project) + place_notices(project)
+                    "notices": rotation_notices(project) + place
                     + list(getattr(self, "open_notices", [])),
-                    "export_folder": str(export_folder(project)),
+                    "export_folder": str(folder),
                     # Objets vus mais non floutés, par clip (voir `unblurred_summary`).
                     "unblurred": unblurred_summary(self, project),
                     # Codes des raisons de relecture qui en ont un (voir `reason_codes`).
@@ -785,6 +816,35 @@ class Engine:
         if self._estimate is None or self._estimate[0] != self._estimate_key():
             return None
         return self._estimate[1]
+
+    def _placement(self, project: pj.Project) -> tuple[Path, list[dict]]:
+        """Dossier d'export et avis sur l'emplacement du projet (`export_folder`, `place_notices`).
+
+        Pour un projet rangé dans le dossier de l'application, `export_folder` essaie d'écrire dans
+        le dossier de la vidéo (carte mémoire, partage réseau) : un état ne doit jamais écrire sur
+        le disque de l'utilisateur. Calculé donc une fois par projet ouvert, puis seulement quand
+        le projet ou une de ses vidéos change de place (« Enregistrer sous », vidéo rattachée)."""
+        key = (str(project.path), tuple(str(c.path) for c in project.clips))
+        cached = self._place
+        if cached is None or cached[0] is not project or cached[1] != key:
+            folder = export_folder(project)
+            cached = self._place = (project, key, folder, place_notices(project, folder))
+        return cached[2], cached[3]
+
+    def _confirm_due(self, project: pj.Project, clip: pj.Clip) -> bool:
+        """`confirm.due` (contre-vérification à faire), qui relit les scores de toutes les pistes :
+        gardé tant que les pistes du clip (voir `postprocess.track_signature`), les réglages et
+        l'avancement de la contre-vérification n'ont pas changé."""
+        state = project.analysis.get(clip.id)
+        key = (
+            None if state is None else state.confirmed,
+            astuple(project.analysis_settings), astuple(project.blur_settings),
+            None if state is None else [track_signature(t) for t in state.tracks],
+        )
+        cached = self._due.get(clip.id)
+        if cached is None or cached[0] is not project or cached[1] is not state or cached[2] != key:
+            cached = self._due[clip.id] = (project, state, key, confirm.due(project, clip))
+        return cached[3]
 
     def _track_docs(self, project: pj.Project, clip: pj.Clip, tracks: list[pj.Track]) -> list[dict]:
         """Résumés des pistes d'un clip pour l'état, chacun recalculé seulement si sa piste (voir

@@ -380,3 +380,137 @@ def test_undo_steps_share_what_did_not_change(tmp_path):
     assert sizes[1] - sizes[0] < 1_000_000
     follow.obs[0][1] += 50  # même modifiée sur place, la piste vivante n'atteint pas les copies
     assert tracked[0].obs[0][1] != follow.obs[0][1]
+
+
+# --- L'état renvoyé à l'interface -----------------------------------------------------------------
+
+
+def _spy(monkeypatch, calls: dict, owner, name: str, label: str | None = None) -> None:
+    real = getattr(owner, name)
+
+    def counted(*args, **kwargs):
+        calls[label or name] = calls.get(label or name, 0) + 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, counted)
+
+
+def test_ten_states_in_a_row_write_nothing_and_recompute_nothing(tmp_path, monkeypatch):
+    """Dix états consécutifs sans changement, sur un projet rangé dans le dossier de l'application
+    (vidéo sur une carte en lecture seule) : aucune écriture sur le disque, aucun recalcul."""
+    import io
+    import os
+    from dataclasses import replace
+
+    from conftest import make_video
+    from flouto import confirm, names, server
+    from flouto import render as rd
+    from flouto.server import Engine
+
+    card = tmp_path / "carte"
+    card.mkdir()
+    video = make_video(card / "trajet.mp4", frames=10, audio=False)
+    real_writable = names.writable
+    monkeypatch.setattr(names, "writable", lambda folder: False if folder == card else real_writable(folder))
+    videos = tmp_path / "Vidéos"
+    videos.mkdir()
+    monkeypatch.setattr(names, "videos_folder", lambda: videos)
+    engine = Engine(None)
+    engine.open_project(video)
+    # La carte est déverrouillée après coup : savoir si la vidéo floutée peut aller à côté de la
+    # vidéo demande un vrai essai d'écriture sur la carte (voir `names.writable`).
+    monkeypatch.setattr(names, "writable", real_writable)
+    project = engine.project
+    clip = project.clips[0]
+    v = clip.video
+    clip.video = replace(v, width=1920, height=1080, frames=300, end_pts=v.start_pts + 300 * int(v.frame_pts))
+    tracks = random_tracks(np.random.default_rng(4), clip.video, 60)
+    for t in tracks[:10]:  # des objets douteux pas encore revus de près : contre-vérification due
+        t.obs = [[*o[:5], 0.3] for o in t.obs]
+        t.confirm = t.context = None
+        t.disabled = t.forced = False
+    project.analysis[clip.id] = pj.ClipAnalysis(signature=project.analysis_settings.signature(),
+                                                analyzed=[[clip.video.start_pts, clip.video.end_pts]], tracks=tracks)
+    engine.set_settings({"blur": {"face_min_score": 0.25, "plate_min_score": 0.25}})
+    engine.set_sweep({"position": 3.0, "done": True})
+    first = engine.state()
+    assert first["project"]["notices"][0]["code"] == "project_elsewhere"
+    assert first["project"]["clips"][0]["needs_analysis"] is True  # contre-vérification due
+
+    calls: dict[str, int] = {}
+    writes: list = []
+    _spy(monkeypatch, calls, names, "writable")
+    _spy(monkeypatch, calls, pj, "save")
+    for owner, name in ((server, "export_folder"), (postprocess, "footprint"), (postprocess, "is_blurred"),
+                        (postprocess, "doubtful_count"), (postprocess, "dropped_review"), (confirm, "due"),
+                        (confirm, "is_doubtful"), (rd, "check_ready"), (postprocess.TrackZones, "__init__")):
+        _spy(monkeypatch, calls, owner, name)
+    _spy(monkeypatch, calls, server, "is_blurred", "server.is_blurred")
+    _spy(monkeypatch, calls, server, "check_ready", "server.check_ready")
+    real_open, real_os_open, real_io_open = open, os.open, io.open
+
+    def watched_open(file, mode="r", *args, **kwargs):
+        if any(m in mode for m in "wax+"):
+            writes.append(str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    def watched_os_open(path, flags, *args, **kwargs):
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            writes.append(str(path))
+        return real_os_open(path, flags, *args, **kwargs)
+
+    def watched_io_open(file, mode="r", *args, **kwargs):
+        if any(m in mode for m in "wax+"):
+            writes.append(str(file))
+        return real_io_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", watched_open)
+    monkeypatch.setattr(os, "open", watched_os_open)
+    monkeypatch.setattr(io, "open", watched_io_open)
+    for name in ("replace", "rename", "unlink", "remove"):
+        _spy(monkeypatch, calls, os, name, "os." + name)
+    states = [engine.state() for _ in range(10)]
+    assert writes == [] and calls == {}, (writes, calls)
+    assert all(s == first for s in states)
+    # Changer la position de relecture ou poser un signalement ne recalcule rien non plus.
+    monkeypatch.setattr("builtins.open", real_open)
+    monkeypatch.setattr(os, "open", real_os_open)
+    monkeypatch.setattr(io, "open", real_io_open)
+    engine.set_sweep({"position": 5.0})
+    engine.add_mark({"clip": clip.id, "time": 1.0})
+    calls.clear()
+    engine.state()
+    assert calls == {}, calls
+
+
+def test_export_folder_follows_the_project_when_it_moves(tmp_path, monkeypatch):
+    """Le dossier d'export n'est plus recalculé à chaque état, mais il suit le projet enregistré
+    ailleurs (« Enregistrer sous ») et la vidéo rattachée à un autre endroit."""
+    import shutil
+
+    from conftest import make_video
+    from flouto import names
+    from flouto.server import Engine
+
+    card = tmp_path / "carte"
+    card.mkdir()
+    video = make_video(card / "trajet.mp4", frames=10, audio=False)
+    real_writable = names.writable
+    monkeypatch.setattr(names, "writable", lambda folder: False if folder == card else real_writable(folder))
+    videos = tmp_path / "Vidéos"
+    videos.mkdir()
+    monkeypatch.setattr(names, "videos_folder", lambda: videos)
+    engine = Engine(None)
+    engine.open_project(video)
+    assert engine.state()["project"]["export_folder"] == str(videos)
+    # vidéo rattachée depuis un dossier inscriptible : la vidéo floutée peut aller à côté
+    moved = tmp_path / "disque"
+    moved.mkdir()
+    shutil.copy(video, moved / "trajet.mp4")
+    engine.relink({"clip": engine.project.clips[0].id, "path": str(moved / "trajet.mp4")})
+    assert engine.state()["project"]["export_folder"] == str(moved)
+    # projet enregistré à côté : il n'est plus rangé dans le dossier de l'application
+    engine.save_again({"path": str(moved / "trajet.flouto.json")})
+    state = engine.state()["project"]
+    assert state["export_folder"] == str(moved) and state["notices"] == []
+    assert state["default_output"] == "trajet_floute.mp4"
