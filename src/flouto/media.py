@@ -16,7 +16,7 @@ import numpy as np
 
 from . import project as pj
 from .proxy import proxy_dir, proxy_path
-from .video import iter_frames
+from .video import iter_frames, upright
 
 
 def _cache(project: pj.Project, name: str) -> Path:
@@ -94,7 +94,8 @@ def filmstrip(project: pj.Project, clip: pj.Clip, count: int = 40, height: int =
             if frame is None:
                 tiles.append(np.zeros((height, width, 3), dtype=np.uint8))
                 continue
-            tiles.append(frame.reformat(width=width, height=height, format="bgr24").to_ndarray())
+            # lue dans la vidéo d'origine quand l'aperçu n'existe pas encore : à redresser aussi
+            tiles.append(upright(frame).reformat(width=width, height=height, format="bgr24").to_ndarray())
     ok, data = cv2.imencode(".jpg", np.hstack(tiles), [cv2.IMWRITE_JPEG_QUALITY, 70])
     if not ok:
         raise ValueError("encodage de la bande d'images impossible.")

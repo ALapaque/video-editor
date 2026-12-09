@@ -238,13 +238,50 @@ jobs:
           $ENGINE render essai.flouto.json -o essai_hevc.mp4 --codec hevc
           $ENGINE probe essai_floute.mp4 essai_hevc.mp4
 
+      # Vraie détection (fiche Q1) : un vrai visage et une plaque passent dans le moteur
+      # empaqueté, avec les modèles par défaut et l'accélération de ce système. La scène est
+      # fabriquée puis contrôlée par tests/vraie_detection.py (portrait du domaine public,
+      # plaque dessinée). Bloquant : un moteur qui laisse net le visage ou la plaque, sur une
+      # seule image exportée, n'est pas publié.
+      - name: Essai du moteur sur un vrai visage et une plaque
+        shell: bash
+        run: |
+          ENGINE=./desktop/engine-dist/flouto-engine/flouto-engine
+          uv run python tests/vraie_detection.py fabriquer essai_vrai.mp4
+          $ENGINE run essai_vrai.mp4 -p essai_vrai.flouto.json -o essai_vrai_floute.mp4
+          set +e
+          uv run python tests/vraie_detection.py verifier essai_vrai.mp4 essai_vrai_floute.mp4 > essai_vrai.txt
+          CODE=$?
+          set -e
+          cat essai_vrai.txt
+          # Pour information, jamais bloquant : le journal du moteur dit si chaque modèle reçoit
+          # bien les images en octets sur ce système (sinon il garde l'ancien chemin, plus lent
+          # mais identique), et où passe le temps de l'analyse.
+          grep -E "entrée en octets|temps par poste|ms par image" "$HOME/.flouto/journal/moteur.log" \
+            > essai_vrai_journal.txt 2>/dev/null || true
+          tail -30 essai_vrai_journal.txt
+          {
+            echo "### Essai du moteur sur un vrai visage et une plaque (${{ runner.os }}) : $([ "$CODE" -eq 0 ] && echo réussi || echo ÉCHEC)"
+            echo
+            echo '```'
+            tail -20 essai_vrai.txt
+            echo '```'
+            echo
+            echo "Journal du moteur (entrée des modèles, temps par poste) :"
+            echo
+            echo '```'
+            tail -30 essai_vrai_journal.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$CODE"
+
       # Situation de l'application installée (fiche R1) : le moteur y est lancé sans sortie
       # d'erreur utilisable. Modèles téléchargés dans un dossier neuf pour passer aussi par le
-      # téléchargement, puis courte analyse et export.
-      # À rendre bloquant dès que la correction de R1 est fusionnée
+      # téléchargement, puis courte analyse et export. Bloquant : un moteur qui ne sait pas
+      # travailler sans sortie d'erreur ne doit pas être publié (vérifié « réussi » sous
+      # Windows et sous macOS sur la pré-version v0.0.6).
       - name: Essai du moteur sans sortie d'erreur
         shell: bash
-        continue-on-error: true
         run: |
           ENGINE=./desktop/engine-dist/flouto-engine/flouto-engine
           export FLOUTO_MODELS="$RUNNER_TEMP/modeles-sans-sortie-erreur"
@@ -264,7 +301,7 @@ jobs:
             echo "### Essai du moteur sans sortie d'erreur (${{ runner.os }}) : $VERDICT"
             echo
             echo "Reproduit l'application installée, où le moteur n'a pas de sortie d'erreur (fiche R1)."
-            echo "Informatif pour l'instant : ce résultat n'empêche pas la publication."
+            echo "Bloquant : un échec empêche la publication."
             echo
             echo '```'
             tail -20 essai_sans_stderr.txt

@@ -2,9 +2,9 @@
 // flou ajouté qui suit, relecture mémorisée, capture, vignettes, récents, ménage, profil.
 // Couche commune aux deux modes : les composants l'importent, sans la dupliquer.
 
-import { call, type ExportPreset, type Preset, type Recent, type RenderOptions, type Storage, type State, type Track, type Tune } from "./api";
+import { ApiError, call, type ExportPreset, type Preset, type Recent, type RenderOptions, type Storage, type State, type Track, type Tune } from "./api";
 import { computed } from "vue";
-import { busy, mapRange, notify, project, refresh, send, start, state, trackById } from "./store";
+import { apply, busy, mapRange, notify, project, refresh, send, start, state, trackById } from "./store";
 
 // --- Annuler / rétablir -------------------------------------------------------
 
@@ -189,12 +189,32 @@ export const exportPresets: { id: ExportPreset; label: string; text: string }[] 
   { id: "leger", label: "Fichier léger", text: "1280 pixels au plus : pour envoyer par messagerie." },
 ];
 
-export async function render(options: RenderOptions): Promise<void> {
-  await start("/api/render", options);
+/** Le moteur a refusé l'export : le fichier de sortie existe déjà (`path`). `suggested` : nom libre
+ *  proposé à la place. L'appelant demande « Ce fichier existe déjà : le remplacer ? ». */
+export interface OutputExists {
+  path: string;
+  suggested: string;
+}
+
+/** Lance l'export. Ne remplace jamais un fichier existant sans `overwrite: true` : ce refus (reconnu
+ *  par son code, `exists`) est renvoyé sans message, les autres erreurs sont affichées. */
+export async function render(options: RenderOptions): Promise<OutputExists | null> {
+  try {
+    apply(await call<State>("POST", "/api/render", options));
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "exists") {
+      return { path: String(error.data.path ?? options.output), suggested: String(error.data.suggested ?? "") };
+    }
+    // liaison perdue : l'écran « Flouto ne répond plus » le dit déjà, pas de second message
+    if (!(error instanceof ApiError && error.code === "unreachable")) notify((error as Error).message, "error");
+    return null;
+  }
+  void refresh();
+  return null;
 }
 
 /** Exporte un court extrait autour de l'instant `around` (secondes du montage) pour contrôler
- *  le résultat réel avant le rendu complet. */
+ *  le résultat réel avant le rendu complet. Un extrait remplace librement l'extrait précédent. */
 export async function renderExtract(output: string, around: number, duration = 10, options: Partial<RenderOptions> = {}): Promise<void> {
   await render({ ...options, output, window: { start: Math.max(0, around - duration / 2), duration } });
 }
@@ -352,12 +372,45 @@ export function annoyingBlurs(tracks: Track[]): Track[] {
   return appliedBlurs(tracks).filter((t) => t.nuisance >= NUISANCE_MIN).sort((a, b) => b.nuisance - a.nuisance);
 }
 
+/** Score à partir duquel le détecteur retient un objet (réglage d'analyse `conf_new` : 0,20, ou 0,12
+ *  en « conditions difficiles ») : tout ce qu'il a retenu sans le flouter est montré, rien en dessous. */
+export function detectionMin(): number {
+  const value = Number(project.value?.settings.analysis.conf_new);
+  return Number.isFinite(value) ? value : 0.2;
+}
+
 /** Objets que le logiciel a vus mais n'a PAS floutés (trop peu sûr), les plus probables d'abord.
  *  C'est là qu'un vrai visage ou une vraie plaque peut se cacher. */
 export function almostBlurs(tracks: Track[]): Track[] {
+  const min = detectionMin() - 0.005; // scores arrondis au centième par le moteur
   return tracks
-    .filter((t) => t.source === "auto" && !t.disabled && t.below_min_score && !t.forced && t.best_score >= 0.2)
+    .filter((t) => t.source === "auto" && !t.disabled && t.below_min_score && !t.forced && t.best_score >= min)
     .sort((a, b) => b.best_score - a.best_score);
+}
+
+/** Vraisemblance donnée par le moteur à un objet vu mais non flouté (0 si elle n'est pas connue). */
+export function plausibilityOf(clip: string, id: number): number {
+  return project.value?.unblurred?.[clip]?.plausible.find((p) => p.track === id)?.plausibility ?? 0;
+}
+
+/** « Flouter » un objet vu mais non flouté : il est flouté malgré le doute (annulable). */
+export async function blurAnyway(clip: string, id: number): Promise<boolean> {
+  return !!(await send("PATCH", "/api/tracks", { clip, id, forced: true }));
+}
+
+/** « Ce n'est rien » : l'objet vu mais non flouté est écarté pour de bon ; il n'est plus proposé (annulable). */
+export async function nothingThere(clip: string, id: number): Promise<boolean> {
+  return !!(await send("PATCH", "/api/tracks", { clip, id, disabled: true }));
+}
+
+/** « Tout flouter quand même » : les objets douteux que le moteur compte (détections écartées
+ *  plausibles, objets vraisemblables dans une zone à ne jamais flouter) sont floutés. Une demande
+ *  par clip, donc une seule action à annuler pour un projet d'un clip. */
+export async function blurAllDoubtful(): Promise<void> {
+  for (const [clip, info] of Object.entries(project.value?.unblurred ?? {})) {
+    const ids = [...info.dropped, ...info.ignored];
+    if (ids.length) await send("PATCH", "/api/tracks", { clip, ids, forced: true, disabled: false });
+  }
 }
 
 /** Alertes : passages où quelque chose peut rester visible, pas encore regardés. */

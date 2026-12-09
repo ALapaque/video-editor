@@ -18,6 +18,7 @@ export const wiz = reactive({
   profileSaved: "", // projet dont les réglages viennent d'être enregistrés comme réglages habituels
   format: "source" as ExportPreset, // format choisi pour la vidéo à créer
   extract: "", // chemin du dernier extrait d'essai créé
+  unchecked: [] as string[], // ce qui restait à vérifier quand la dernière vidéo a été lancée (rappel final)
 });
 
 // « Je choisis moi-même » : le choix est retenu par projet, dans le navigateur (le fichier projet

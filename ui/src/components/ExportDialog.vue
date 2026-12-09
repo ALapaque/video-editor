@@ -6,23 +6,30 @@ import type { ExportPreset } from "../api";
 
 const kept = reactive({
   path: "", output: "", preset: "source" as ExportPreset, custom: false, quality: 80, codec: "source", encoder: "auto", debug: false, details: false,
+  proposed: "", // nom proposé par le moteur ; tant que l'utilisateur ne l'a pas changé, il suit le nom libre
 });
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { RenderOptions } from "../api";
-import { exportPresets, manualOnly, render, renderExtract } from "../extras";
-import { allClear, remaining } from "../review";
+import { exportPresets, manualOnly, render, renderExtract, type OutputExists } from "../extras";
+import { allClear, openSheet, remaining, sweepRedo } from "../review";
+import ExportRecap from "./ExportRecap.vue";
 import { duration, formatTime, project, time } from "../store";
 import Icon from "./Icon.vue";
 
 const emit = defineEmits<{ close: [] }>();
 const p = project.value!;
+// Nom proposé d'emblée : un nom libre, donné par le moteur (`trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…).
+const free = p.default_output || `${p.name.replace(/\.(flouto|motoblur)\.json$/, "").replace(/\.json$/, "")}_floute.mp4`;
 if (kept.path !== p.path) {
-  const base = p.name.replace(/\.(flouto|motoblur)\.json$/, "").replace(/\.json$/, "");
-  Object.assign(kept, { path: p.path, output: `${base}_floute.mp4`, preset: "source", custom: false, quality: 80, codec: "source", encoder: "auto", debug: false, details: false });
+  Object.assign(kept, { path: p.path, output: free, proposed: free, preset: "source", custom: false, quality: 80, codec: "source", encoder: "auto", debug: false, details: false });
+} else if (kept.output === kept.proposed) {
+  Object.assign(kept, { output: free, proposed: free }); // nom pas changé à la main : il reste libre (un export a pu le prendre)
 }
+// La vidéo de contrôle n'est pas floutée : elle n'est jamais gardée cochée d'une ouverture à l'autre.
+kept.debug = false;
 const form = kept;
 const presetText = computed(() => exportPresets.find((e) => e.id === form.preset)?.text ?? "");
 
@@ -39,9 +46,23 @@ function options(): RenderOptions {
   };
 }
 
-async function run(): Promise<void> {
-  await render(options());
+/** Le fichier de sortie existe déjà : le moteur a refusé de le remplacer sans confirmation. */
+const clash = ref<OutputExists | null>(null);
+watch(() => form.output, () => (clash.value = null));
+
+async function run(overwrite = false): Promise<void> {
+  const exists = await render({ ...options(), ...(overwrite ? { overwrite: true } : {}) });
+  if (exists) {
+    clash.value = exists;
+    return;
+  }
   emit("close");
+}
+/** Autre issue : enregistrer sous le nom libre proposé par le moteur. */
+function useFree(): void {
+  if (!clash.value?.suggested) return;
+  form.output = clash.value.suggested;
+  void run();
 }
 
 /** Essai : 10 s autour de la tête de lecture, avec exactement les réglages de l'export complet.
@@ -68,12 +89,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       <div v-if="!allClear" class="unchecked">
         <p><Icon name="alert" /><span><strong>Avant d'exporter, il reste :</strong></span></p>
         <ul class="unchecked-list">
-          <li v-if="!remaining.swept" data-left="sweep"><strong>La relecture n'est pas faite.</strong> Regarder la vidéo une fois est le seul moyen de voir ce que le logiciel n'a jamais détecté.</li>
+          <li v-if="!remaining.swept && sweepRedo" data-left="sweep" data-redo><strong>La relecture est à refaire&nbsp;: des flous ont été retirés après elle.</strong> Regardez la vidéo à nouveau pour vérifier ce qui reste visible.</li>
+          <li v-else-if="!remaining.swept" data-left="sweep"><strong>La relecture n'est pas faite.</strong> Regarder la vidéo une fois est le seul moyen de voir ce que le logiciel n'a jamais détecté.</li>
           <li v-if="remaining.marks" data-left="marks"><strong>{{ remaining.marks > 1 ? `${remaining.marks} signalements ne sont pas traités` : "1 signalement n'est pas traité" }}.</strong> Vous y avez vu quelque chose de lisible.</li>
           <li v-if="remaining.risks" data-left="alerts"><strong>{{ remaining.risks > 1 ? `${remaining.risks} alertes ne sont pas regardées` : "1 alerte n'est pas regardée" }}.</strong> À ces endroits, quelque chose peut rester visible.</li>
         </ul>
         <label class="check"><input v-model="confirmed" type="checkbox" /> J'exporte quand même</label>
       </div>
+      <!-- ce qui ne sera pas flouté : flous retirés, détections non floutées, zones écartées -->
+      <ExportRecap @almost="emit('close'); openSheet(undefined, 'almost')" />
       <!-- tout à la main : la contrepartie, rappelée sobrement -->
       <p v-if="manualOnly" class="note" data-manual-note><Icon name="info" /><span>Aucun flou automatique dans ce projet : seul ce que vous avez entouré est flouté. Ce que vous n'avez pas entouré reste visible.</span></p>
       <label>Fichier de sortie (dans le dossier du projet, ou chemin complet)
@@ -109,9 +133,17 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         <button :disabled="!!p.problem" title="Exporte seulement 10 secondes, autour de la tête de lecture, avec ces réglages" @click="tryExtract"><Icon name="film" />Essayer sur un extrait de 10 s</button>
         <span>Autour de <span class="mono">{{ formatTime(around, 0) }}</span>, pour vérifier le résultat réel avant le rendu complet.</span>
       </div>
+      <!-- le moteur refuse de remplacer un fichier sans confirmation (code « exists ») -->
+      <div v-if="clash" class="unchecked" role="alert" data-exists>
+        <p><Icon name="alert" /><span><strong>Ce fichier existe déjà : le remplacer ?</strong> <span class="mono">{{ clash.path }}</span></span></p>
+        <div class="row end">
+          <button v-if="clash.suggested" data-exists-free @click="useFree">Enregistrer sous « {{ clash.suggested }} »</button>
+          <button class="danger" data-exists-replace @click="run(true)">Le remplacer</button>
+        </div>
+      </div>
       <div class="row end">
         <button @click="emit('close')">Annuler</button>
-        <button class="primary" :disabled="!!p.problem || (!allClear && !confirmed)" @click="run"><Icon name="export" />Exporter</button>
+        <button class="primary" :disabled="!!p.problem || (!allClear && !confirmed)" data-export @click="run()"><Icon name="export" />{{ form.debug ? "Créer la vidéo de contrôle (non floutée)" : "Exporter" }}</button>
       </div>
     </div>
   </div>

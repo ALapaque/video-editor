@@ -14,6 +14,7 @@ import json
 import logging
 import mimetypes
 import os
+import secrets
 import subprocess
 import sys
 import threading
@@ -65,15 +66,27 @@ from .postprocess import (
     nuisance,
     similar_tracks,
 )
-from .proxy import build_proxy, fine_is_useful, proxy_path
-from .render import RenderError, check_ready, formats_differ, render_project, used_clips
+from .proxy import build_proxy, fine_is_useful, forget_previews, proxy_path
+from .render import (
+    RenderError,
+    check_ready,
+    estimated_bytes,
+    export_space,
+    formats_differ,
+    plan_export,
+    render_project,
+    used_clips,
+)
 from .timeline import pts_to_sec, resolve_segments, sec_to_pts
-from .video import iter_frames, probe
+from .video import iter_frames, probe, rotation_notices
 
 VIDEO_EXTENSIONS = batch.VIDEO_EXTENSIONS
 UI_DIR = Path(__file__).parent / "ui"
 
 # Préréglages d'export : valeurs par défaut, que la requête peut surcharger champ par champ.
+# Place exigée avant une analyse : de quoi enregistrer le projet plusieurs fois.
+ANALYSIS_SPACE = 50_000_000
+
 EXPORT_PRESETS = {
     "source": {},
     "youtube": {"quality": 90},
@@ -89,6 +102,10 @@ log = logging.getLogger("flouto")
 # Seules adresses sous lesquelles le moteur accepte d'être appelé (en-tête `Host`) : une page web
 # qui ferait pointer son propre nom de domaine vers 127.0.0.1 (« DNS rebinding ») est refusée.
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+
+# Identifiant de ce démarrage du moteur (`/api/progress`) : l'interface reconnaît ainsi un moteur
+# relancé, qui recompte ses états depuis zéro et n'a plus le traitement d'avant.
+ENGINE_ID = secrets.token_hex(6)
 
 
 class ApiError(Exception):
@@ -130,6 +147,11 @@ def describe_error(exc: BaseException) -> ApiError:
     where = _filename(exc)
     if isinstance(exc, OSError) and (exc.errno in _DISK_FULL or getattr(exc, "winerror", None) in _WIN_DISK_FULL):
         return ApiError("Le disque est plein : libérez de la place, puis recommencez.", 507, "disk_full")
+    if isinstance(exc, OSError) and exc.errno == errno.ENAMETOOLONG:
+        return ApiError(
+            f"Le nom du fichier{where} est trop long pour ce disque : raccourcissez le nom du fichier ou"
+            " celui de ses dossiers.", 400, "name_too_long",
+        )
     if isinstance(exc, OSError) and exc.errno == errno.EROFS:
         return ApiError(
             f"Ce dossier est en lecture seule{where} (carte mémoire verrouillée, disque réseau) :"
@@ -186,10 +208,42 @@ def free_name(path: Path) -> Path:
     return candidate
 
 
+def export_folder(project: pj.Project) -> Path:
+    """Dossier où l'export est écrit quand l'interface donne un simple nom : celui du projet,
+    sauf pour un projet rangé dans le dossier de l'application (vidéo dans un dossier en lecture
+    seule) : le dossier de la vidéo s'il est devenu inscriptible, sinon le dossier « Vidéos »."""
+    if not names.is_elsewhere(project.path):
+        return project.path.parent
+    for clip in project.clips:
+        folder = project.clip_path(clip).resolve().parent
+        if folder.is_dir() and names.writable(folder):
+            return folder
+    return names.videos_folder()
+
+
+def place_notices(project: pj.Project) -> list[dict]:
+    """Avis sur l'emplacement du projet : {"code": "project_elsewhere", "message", "folder"}."""
+    if not names.is_elsewhere(project.path):
+        return []
+    folder = export_folder(project)
+    beside = any(folder == project.clip_path(c).resolve().parent for c in project.clips)
+    why = (
+        "Le dossier de la vidéo était en lecture seule quand ce projet a été créé" if beside else
+        "Le dossier de la vidéo est en lecture seule (carte mémoire verrouillée, disque réseau)"
+    )
+    return [{
+        "code": "project_elsewhere", "folder": str(folder),
+        "message": (
+            f"{why} : le projet et les aperçus sont rangés dans le dossier de Flouto, et la vidéo "
+            f"floutée sera enregistrée dans « {folder} »."
+        ),
+    }]
+
+
 def default_output(project: pj.Project) -> str:
-    """Nom proposé pour la vidéo floutée, relatif au dossier du projet, et toujours libre :
-    `trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…"""
-    return free_name(project.path.parent / f"{names.project_name(project.path)}_floute.mp4").name
+    """Nom proposé pour la vidéo floutée, relatif au dossier d'export (`export_folder`, en général
+    celui du projet), et toujours libre : `trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…"""
+    return free_name(export_folder(project) / f"{names.project_name(project.path)}_floute.mp4").name
 
 
 def remove_orphan_partials(project: pj.Project, age_s: float = 600.0) -> int:
@@ -214,6 +268,93 @@ def remove_orphan_partials(project: pj.Project, age_s: float = 600.0) -> int:
     return count
 
 
+# --- Objets vus mais non floutés (fiches Z4, Z8, I5, I2) ---------------------------------------
+#
+# Exposés dans l'état (`project.unblurred`, par clip) pour que l'interface ne dise plus « tout est
+# flouté » : les pistes écartées les plus plausibles (à proposer, avec « Flouter » ou « Ce n'est
+# rien ») et le compte des objets douteux qui ne seront pas floutés (rappel d'export). Calculé une
+# fois par numéro d'état (`Engine.version`, qui change avec les réglages et les pistes), pas à
+# chaque interrogation.
+
+
+def unblurred_summary(engine: Engine, project: pj.Project) -> dict:
+    """{clip: {"count": N, "dropped": [ids], "ignored": [ids], "plausible": [...]}}.
+
+    `count`, `dropped`, `ignored` : voir `postprocess.doubtful_count` (« tout flouter quand même »
+    = PATCH des pistes `dropped + ignored` avec `forced: true, disabled: false`). `plausible` : la
+    liste de `postprocess.dropped_review`, de la plus plausible à la moins plausible, en secondes :
+    {"track", "kind", "start", "end", "plausibility", "best_score", "reason"}."""
+    from . import postprocess
+
+    cached = getattr(engine, "_unblurred_cache", None)
+    if cached and cached[0] == engine.version and cached[1] is project:
+        return cached[2]
+    settings = project.blur_settings
+    out = {}
+    for clip in project.clips:
+        state = project.analysis.get(clip.id)
+        tracks = state.tracks if state else []
+        v = clip.video
+        summary = postprocess.doubtful_count(tracks, settings, project.ignore.get(clip.id))
+        by_id = {t.id: t for t in tracks}
+        summary["plausible"] = [
+            {
+                "track": r["tracks"][0], "kind": r["kinds"][0],
+                "start": pts_to_sec(r["start_pts"], v), "end": pts_to_sec(r["end_pts"], v),
+                "plausibility": r["plausibility"],
+                "best_score": round(max(o[5] for o in by_id[r["tracks"][0]].obs), 2),
+                "reason": r["reasons"][0],
+            }
+            for r in postprocess.dropped_review(clip.id, tracks, v, settings)
+        ]
+        out[clip.id] = summary
+    engine._unblurred_cache = (engine.version, project, out)
+    return out
+
+
+# Relecture à refaire (fiche I2) : une relecture faite ne vaut que pour les flous qu'elle a vus. Si
+# des flous sont retirés en nombre APRÈS elle (retrait groupé, réglage plus strict, catégorie
+# décochée…), elle repasse « à refaire » : `project.sweep` devient {"position": 0, "done": False,
+# "redo": N}, N étant le nombre de flous retirés depuis. "redo" disparaît quand la relecture est de
+# nouveau faite ; il n'est pas relu d'un fichier (la relecture reste alors simplement « non faite »).
+# Les anciens projets restent lisibles tels quels.
+
+SWEEP_REDO_FROM = 3  # flous retirés après la relecture à partir desquels elle est à refaire
+
+
+def sweep_watch(engine: Engine, project: pj.Project) -> None:
+    """Remet la relecture « à refaire » si des flous ont été retirés en nombre depuis qu'elle est
+    faite. Appelé à chaque état ; la référence (le plus grand nombre de flous appliqués vu depuis
+    que la relecture est faite) est gardée par le moteur, pas dans le projet."""
+    sweep = project.sweep
+    if not sweep.get("done"):
+        engine._sweep_applied = None  # « redo » reste, tant que la relecture n'est pas refaite
+        return
+    sweep.pop("redo", None)
+    settings = project.blur_settings
+    count = sum(1 for state in project.analysis.values() for t in state.tracks if is_blurred(t, settings))
+    seen = getattr(engine, "_sweep_applied", None)
+    if seen is None or seen[0] is not project or count > seen[1]:
+        engine._sweep_applied = (project, count)
+    elif seen[1] - count >= SWEEP_REDO_FROM:
+        project.sweep = {"position": 0.0, "done": False, "redo": seen[1] - count}
+        engine._sweep_applied = None
+        try:
+            pj.save(project)
+        except OSError as exc:
+            # Disque plein, dossier protégé : l'état doit rester lisible. La relecture est déjà
+            # « à refaire » en mémoire ; elle sera écrite au prochain enregistrement réussi.
+            log.warning("Relecture à refaire : enregistrement du projet impossible (%s).", exc)
+
+
+def reason_codes() -> dict[str, str]:
+    """{texte exact d'une raison de relecture: code stable} (`postprocess.REASON_CODES`), exposé
+    dans l'état pour que l'interface reconnaisse ces raisons à leur code, jamais à leur texte."""
+    from . import postprocess
+
+    return dict(postprocess.REASON_CODES)
+
+
 class Job:
     """Traitement long en arrière-plan (proxy, analyse, suivi, rendu). Un seul à la fois."""
 
@@ -231,13 +372,16 @@ class Job:
         self.item: list | None = None
         self.results: list[dict] | None = None
         self.finished: int | None = None  # heure de fin (secondes Unix), pour « terminée à 08:32 »
+        # Code stable d'un échec (« disk_full », « read_only »…, voir `describe_error`), sinon "".
+        # Après « disk_full » ou « read_only », le travail fait reste en mémoire : POST /api/save.
+        self.code = ""
 
     def to_json(self) -> dict:
         return {
             "kind": self.kind, "label": self.label, "done": self.done, "total": self.total,
             "fps": round(self.fps, 1), "state": self.state, "message": self.message,
             "created": self.created, "item": self.item, "results": self.results,
-            "finished": self.finished,
+            "finished": self.finished, "code": self.code,
         }
 
 
@@ -270,6 +414,20 @@ class Engine:
             "ok": True,
             "version": __version__,
             "job": None if job is None else {"kind": job.kind, "state": job.state, "label": job.label},
+        }
+
+    def progress(self) -> dict:
+        """Réponse légère pour l'interface pendant un traitement (et, au repos, pour vérifier que
+        le moteur répond) : l'avancement complet de la tâche, le numéro de l'état du projet
+        (`state_version`, égal au `version` de `/api/state` : l'état complet n'est à relire que
+        s'il change) et l'identifiant de ce démarrage du moteur (`engine`, qui change quand le
+        moteur est relancé). Comme `health`, aucun verrou et aucune lecture du projet."""
+        job = self.job
+        return {
+            "ok": True,
+            "job": None if job is None else job.to_json(),
+            "state_version": self.version,
+            "engine": ENGINE_ID,
         }
 
     def require(self) -> pj.Project:
@@ -346,6 +504,7 @@ class Engine:
         with self.lock:
             self._busy_check()
             recovered = None
+            self.open_notices = []
             if path.suffix.lower() == ".json":
                 project, recovered = self._load_or_recover(path, recover) if path.exists() else (None, None)
                 if project is None:
@@ -357,6 +516,8 @@ class Engine:
                 project = None
                 if project_path.exists():
                     project, recovered = self._load_or_recover(project_path, recover)
+                elif recover is None:
+                    project = self._find_moved(path)
                 if project is None:
                     self.project = pj.Project(path=project_path)
                     self.add_clip(path)
@@ -369,8 +530,77 @@ class Engine:
             self._estimate = None
             library.remember(self.project.path)
             remove_orphan_partials(self.project)
+            forget_previews(self.project, pj.redressed_clips(self.project))  # vidéo tournée : aperçus couchés
             self.version += 1
             return recovered
+
+    def _find_moved(self, video: Path) -> pj.Project | None:
+        """Vidéo ouverte sans projet : un projet de son dossier (ou du dossier de l'application)
+        a-t-il été fait sur cette même vidéo, avant qu'elle soit renommée ou déplacée ? Il est
+        alors repris, la vidéo rattachée, et l'avis « project_relinked » le dit. Une vidéo dont
+        l'ancien fichier existe toujours (une copie) n'est pas rattachée."""
+        try:
+            candidates = pj.projects_with_video(video, [video.parent, names.projects_home()])
+        except OSError:
+            return None
+        for candidate in candidates:
+            try:
+                project = pj.load(candidate)
+            except (OSError, pj.ProjectError):
+                continue
+            fp = pj.fingerprint(video)
+            lost = [c for c in project.clips if c.fingerprint == fp and not project.clip_path(c).exists()]
+            if not lost:
+                continue
+            old = Path(lost[0].path).name
+            pj.relink_clip(project, lost[0], video)
+            pj.save(project)
+            self.open_notices = [{
+                "code": "project_relinked", "clip": lost[0].id, "project": str(project.path),
+                "message": f"Projet retrouvé : « {video.name} » est la vidéo « {old} », renommée ou "
+                           "déplacée. Son analyse et vos corrections sont reprises.",
+            }]
+            return project
+        return None
+
+    def relink(self, body: dict) -> None:
+        """Rattache un clip à sa vidéo renommée ou déplacée ({"clip", "path"}). Refus (409,
+        code "fingerprint_mismatch") si ce n'est pas la même vidéo ; 404 "not_found" si le
+        fichier n'existe pas."""
+        project = self.require()
+        path = Path(str(body.get("path", ""))).expanduser()
+        if not path.is_file():
+            raise ApiError(f"fichier introuvable : {path}", 404, "not_found")
+        with self.lock:
+            self._busy_check()
+            try:
+                clip = project.clip(str(body.get("clip", "")))
+            except KeyError as exc:
+                raise ApiError("clip inconnu.", 404, "not_found") from exc
+            try:
+                pj.relink_clip(project, clip, path)
+            except ValueError as exc:
+                raise ApiError(str(exc), 409, "fingerprint_mismatch") from exc
+            self.touch()
+
+    def recreate(self) -> dict:
+        """Recrée le projet ouvert à partir de ses vidéos (une vidéo a été remplacée par une autre :
+        l'analyse ne lui correspond plus). L'ancien projet est renommé, jamais effacé. Renvoie
+        {"set_aside": chemin de l'ancien projet}."""
+        project = self.require()
+        with self.lock:
+            self._busy_check()
+            videos = [project.clip_path(c) for c in project.clips if project.clip_path(c).exists()]
+            aside = pj.set_aside(project.path, "ancien") if project.path.exists() else None
+            self.project = pj.Project(path=project.path)
+            for video in videos:
+                self.add_clip(video)
+            pj.save(self.project)
+            refresh_review(self.project)
+            self.history.clear()
+            self._estimate = None
+            self.version += 1
+        return {"set_aside": None if aside is None else str(aside)}
 
     def _load_or_recover(self, project_path: Path, recover: str | None) -> tuple[pj.Project | None, dict | None]:
         """Projet relu, ou repris selon `recover` (projet None : repartir de zéro)."""
@@ -442,6 +672,7 @@ class Engine:
                     "profile": library.profile_summary(), "features": {"contour": True},
                     "models": {"face": available("face"), "plate": available("plate")},
                 }
+            sweep_watch(self, project)  # relecture à refaire si des flous ont été retirés après elle
             clips = []
             tracks = {}
             for clip in project.clips:
@@ -462,7 +693,9 @@ class Engine:
                         "proxy_fine": proxy_path(project, clip, fine=True).exists(),
                         "fine_useful": fine_is_useful(clip.video),
                         "missing": not project.clip_path(clip).exists(),
-                        "needs_analysis": bool(needed_intervals(project, clip))
+                        # images hors des bornes annoncées comprises : l'export les refuse tant
+                        # qu'elles ne sont pas analysées, l'interface doit donc proposer l'analyse
+                        "needs_analysis": bool(needed_intervals(project, clip, edges=True))
                         or confirm.due(project, clip)
                         or bool(dash.missing_span(project, clip)),
                     }
@@ -522,6 +755,14 @@ class Engine:
                     "problem": problem,
                     # Nom libre proposé pour l'export (relatif au dossier du projet).
                     "default_output": default_output(project),
+                    # Avis à lire une fois : {"code", "clip", "message"} (vidéo redressée…).
+                    "notices": rotation_notices(project) + place_notices(project)
+                    + list(getattr(self, "open_notices", [])),
+                    "export_folder": str(export_folder(project)),
+                    # Objets vus mais non floutés, par clip (voir `unblurred_summary`).
+                    "unblurred": unblurred_summary(self, project),
+                    # Codes des raisons de relecture qui en ont un (voir `reason_codes`).
+                    "reason_codes": reason_codes(),
                 },
                 "job": job,
                 "version": self.version,
@@ -1012,9 +1253,11 @@ class Engine:
             except (OSError, av.FFmpegError) as exc:
                 # message du système (souvent en anglais) : traduit, détail dans le journal
                 log.warning("traitement « %s » : %r", job.kind, exc, exc_info=True)
-                job.state, job.message = "error", str(describe_error(exc))
+                error = describe_error(exc)
+                job.state, job.message, job.code = "error", str(error), error.code or ""
             except (RenderError, ApiError, ValueError, RuntimeError) as exc:
                 job.state, job.message = "error", str(exc)
+                job.code = "disk_full" if isinstance(exc, names.NoSpaceError) else getattr(exc, "code", None) or ""
             except Exception as exc:  # noqa: BLE001 - toute erreur doit remonter à l'interface
                 log.exception("erreur imprévue pendant le traitement « %s »", job.kind)
                 job.state, job.message = "error", str(describe_error(exc))
@@ -1048,6 +1291,7 @@ class Engine:
 
     def start_analysis(self, device: str) -> None:
         project = self.require()
+        self._require_space(project.path.parent, ANALYSIS_SPACE, "enregistrer l'analyse")
 
         def work(job: Job) -> str:
             job.label = "Chargement des modèles"
@@ -1233,30 +1477,99 @@ class Engine:
 
         self.start("profile", "Application du profil", work)
 
-    def start_render(self, body: dict) -> None:
+    def _render_options(self, body: dict) -> tuple[Path, int, str, int, tuple[float, float] | None]:
+        """Options d'export communes à `start_render` et `export_plan` : (sortie, qualité, codec,
+        plus grand côté, extrait)."""
         project = self.require()
         output = Path(str(body.get("output", "")).strip()).expanduser()
         if not output.name:
             raise ApiError("indiquez un fichier de sortie.")
         if not output.is_absolute():
-            output = project.path.parent / output
+            output = export_folder(project) / output
         if output.suffix.lower() not in (".mp4", ".mov", ".mkv"):
             output = output.with_name(output.name + ".mp4")
+        try:
+            names.check_name(output, ".partiel_extrait")
+        except names.NameTooLongError as exc:
+            raise ApiError(str(exc), 400, exc.code) from exc
         preset = body.get("preset", "source")
         if preset not in EXPORT_PRESETS:
             raise ApiError("préréglage d'export inconnu.")
         options = {"quality": 80, "codec": "source", "max_side": 0, **EXPORT_PRESETS[preset]}
         options.update({k: body[k] for k in ("quality", "codec", "max_side") if k in body})
         quality = max(0, min(int(options["quality"]), 100))
-        codec, encoder = options["codec"], body.get("encoder", "auto")
         max_side = max(0, int(options["max_side"]))
-        debug = bool(body.get("debug", False))
         window = None
         if body.get("window"):
             start = max(0.0, float(body["window"].get("start", 0.0)))
             window = (start, start + max(0.5, float(body["window"].get("duration", 10.0))))
             if "extrait" not in output.stem:
                 output = output.with_name(f"{output.stem}_extrait{output.suffix}")
+        return output, quality, options["codec"], max_side, window
+
+    def export_plan(self, body: dict) -> dict:
+        """Ce que l'export produira, à montrer avant de le lancer (mêmes champs que /api/render) :
+        {"output", "codec", "width", "height", "duration", "copy_audio", "estimated_bytes",
+        "needed_bytes", "free_bytes", "notes": [{"code", "message", "clip"?}], "removed": [{"code",
+        "message"}], "date"}. `needed_bytes` : place exigée avant l'export ; `free_bytes` : place
+        libre dans le dossier de sortie (null si inconnue) ; `removed` : ce que l'export retire des
+        sources (pistes, sous-titres, GPS, date, appareil…) ; `date` : date de tournage recopiée
+        (option `keep_date`), ou null. Lève `ApiError` (code "invalid") si le montage est vide."""
+        project = self.require()
+        output, quality, codec, max_side, window = self._render_options(body)
+        with self.lock:
+            try:
+                plan = plan_export(project, output, codec, window, max_side, bool(body.get("keep_date")))
+            except RenderError as exc:
+                raise ApiError(str(exc), 400, "invalid") from exc
+            return {
+                "output": str(output), "codec": plan.codec,
+                "width": plan.video.width, "height": plan.video.height,
+                "duration": round(float(sum(s.duration for s in plan.segments)), 3),
+                "copy_audio": plan.copy_audio,
+                "estimated_bytes": estimated_bytes(plan, quality),
+                "needed_bytes": export_space(plan, quality),
+                "free_bytes": names.free_bytes(output.parent),
+                "notes": plan.notes,
+                "removed": plan.removed,
+                "date": plan.date,
+            }
+
+    def _require_space(self, folder: Path, needed: int, what: str) -> None:
+        """Refus immédiat, avant de lancer un traitement, s'il n'y a pas la place : erreur 507,
+        code "disk_full", avec `needed_bytes` et `free_bytes`."""
+        try:
+            names.ensure_space(folder, needed, what)
+        except names.NoSpaceError as exc:
+            raise ApiError(str(exc), 507, "disk_full", needed_bytes=exc.needed, free_bytes=exc.free) from exc
+
+    def save_again(self, body: dict) -> dict:
+        """Réessaie d'enregistrer le projet en mémoire (après un disque plein, par exemple : une
+        analyse terminée n'est jamais perdue tant que Flouto reste ouvert). Avec `path`, l'enregistre
+        ailleurs (un autre disque) ; les vidéos restent référencées par leur chemin complet.
+        Renvoie {"path"}."""
+        project = self.require()
+        target = Path(str(body.get("path") or project.path)).expanduser()
+        if target.suffix.lower() != ".json":
+            target = target.with_name(target.name + names.PROJECT_SUFFIX)
+        with self.lock:
+            self._busy_check()
+            if target != project.path:
+                for clip in project.clips:
+                    clip.path = str(project.clip_path(clip).resolve())
+            pj.save(project, target)
+            self.version += 1
+        return {"path": str(project.path)}
+
+    def start_render(self, body: dict) -> None:
+        project = self.require()
+        output, quality, codec, max_side, window = self._render_options(body)
+        with contextlib.suppress(RenderError):  # montage vide : le rendu le dira lui-même
+            plan = plan_export(project, output, codec, window, max_side)
+            self._require_space(output.parent, export_space(plan, quality), "cette vidéo")
+        encoder = body.get("encoder", "auto")
+        debug = bool(body.get("debug", False))
+        keep_date = bool(body.get("keep_date", False))  # garder la date de tournage
 
         # Ne jamais remplacer un fichier sans confirmation explicite (`overwrite: true`) : une autre
         # vidéo du dossier, ou un export précédent. Un extrait d'essai (`_extrait`) remplace en
@@ -1271,7 +1584,8 @@ class Engine:
             )
 
         def work(job: Job) -> str:
-            render_project(project, output, quality, codec, encoder, debug, window=window, max_side=max_side)
+            render_project(project, output, quality, codec, encoder, debug, window=window, max_side=max_side,
+                           keep_date=keep_date)
             self.last_output = output.resolve()
             return f"{'Extrait écrit' if window else 'Vidéo écrite'} : {output}"
 
@@ -1446,6 +1760,8 @@ class Handler(BaseHTTPRequestHandler):
             self._local_only()
             if route == "/api/health" and method == "GET":
                 self._json(engine.health())
+            elif route == "/api/progress" and method == "GET":
+                self._json(engine.progress())
             elif route == "/api/state" and method == "GET":
                 self._json(engine.state())
             elif route == "/api/browse" and method == "GET":
@@ -1572,6 +1888,15 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/analyze" and method == "POST":
                 engine.start_analysis(self._body().get("device", "auto"))
                 self._json(engine.state())
+            elif route == "/api/clip/relink" and method == "POST":
+                engine.relink(self._body())
+                self._json(engine.state())
+            elif route == "/api/project/recreate" and method == "POST":
+                self._json({**engine.recreate(), "state": engine.state()})
+            elif route == "/api/save" and method == "POST":
+                self._json({**engine.save_again(self._body()), "state": engine.state()})
+            elif route == "/api/export/plan" and method == "POST":
+                self._json(engine.export_plan(self._body()))
             elif route == "/api/render" and method == "POST":
                 engine.start_render(self._body())
                 self._json(engine.state())

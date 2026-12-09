@@ -106,7 +106,9 @@ export interface Project {
    *  quand les réglages de détection ont été modifiés à la main. */
   preset: Preset;
   /** Relecture complète : position atteinte (secondes du montage) et relecture terminée ou non. */
-  sweep: { position: number; done: boolean };
+  /** `redo` : nombre de flous retirés après la relecture, qui l'ont remise « à refaire » (absent sinon) ;
+   *  `applied` : flous appliqués quand elle a été faite (usage interne du moteur). */
+  sweep: { position: number; done: boolean; redo?: number; applied?: number };
   /** « Analyser » ne fera que revoir de plus près les flous douteux (court) : rien n'est à analyser. */
   recheck_only: boolean;
   /** Zones à ne jamais flouter, par clip : rectangles [x1, y1, x2, y2] en pixels de l'image source. */
@@ -115,6 +117,39 @@ export interface Project {
   history: { undo: string | null; redo: string | null };
   /** Dernière estimation de durée d'analyse encore valable (null : pas mesurée ou périmée). */
   estimate: Estimate | null;
+  /** Nom libre proposé pour la vidéo floutée, relatif au dossier du projet (`trajet_floute.mp4`,
+   *  sinon `trajet_floute_2.mp4`…). */
+  default_output?: string;
+  /** Objets vus mais non floutés, par clip (absent d'un moteur plus ancien). */
+  unblurred?: Record<string, Unblurred>;
+  /** Code stable de certaines raisons de relecture, par texte exact de la raison
+   *  (`lost_end`, `lost_start`). Absent d'un moteur plus ancien. */
+  reason_codes?: Record<string, string>;
+}
+
+/** Objets vus mais non floutés d'un clip, calculés par le moteur (fiches Z4, Z8). */
+export interface Unblurred {
+  /** Objets douteux qui ne seront pas floutés : `dropped.length + ignored.length`. */
+  count: number;
+  /** Détections écartées (trop peu sûres) mais plausibles : de vrais visages ou plaques possibles. */
+  dropped: number[];
+  /** Objets vraisemblables retirés parce qu'ils sont dans une zone « à ne jamais flouter ». */
+  ignored: number[];
+  /** Les détections écartées les plus plausibles (20 au plus), la plus plausible d'abord. */
+  plausible: UnblurredItem[];
+}
+
+export interface UnblurredItem {
+  track: number;
+  kind: string;
+  /** Secondes de temps source du clip. */
+  start: number;
+  end: number;
+  /** Vraisemblance, de 0 à 1. */
+  plausibility: number;
+  best_score: number;
+  /** Raison technique (en infobulle seulement). */
+  reason: string;
 }
 
 /** "perso" : réglages de détection modifiés à la main, qui ne correspondent à aucun préréglage. */
@@ -160,6 +195,8 @@ export interface RenderOptions {
   debug?: boolean;
   /** Extrait de contrôle : début et durée, en secondes du montage. Le fichier prend le suffixe « _extrait ». */
   window?: { start: number; duration: number };
+  /** Remplacer le fichier de sortie s'il existe déjà (sinon le moteur refuse : code `exists`). */
+  overwrite?: boolean;
 }
 
 export interface Job {
@@ -244,13 +281,64 @@ export interface Browse {
   sep: string;
 }
 
-export async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const response = await fetch(url, {
-    method,
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await response.json().catch(() => ({ error: `réponse illisible (${response.status})` }));
-  if (!response.ok) throw new Error(data.error ?? `erreur ${response.status}`);
-  return data as T;
+/** Erreur d'un appel au moteur. `code` : code stable renvoyé par le moteur (`exists`, `busy`,
+ *  `not_found`…) pour reconnaître le cas sans lire le texte, ou `unreachable` quand la liaison
+ *  elle-même est perdue (aucune réponse) ; `status` : statut HTTP, 0 sans réponse ; `data` : le
+ *  reste de la réponse du moteur. */
+export class ApiError extends Error {
+  code: string;
+  status: number;
+  data: Record<string, unknown>;
+  constructor(message: string, code: string, status: number, data: Record<string, unknown> = {}) {
+    super(message);
+    this.code = code;
+    this.status = status;
+    this.data = data;
+  }
+}
+
+/** Réponse de `GET /api/progress` : le moteur répond-il, et où en est son traitement ?
+ *  Légère : ni verrou ni lecture du projet côté moteur. */
+export interface Progress {
+  ok: boolean;
+  /** Traitement en cours ou dernier traitement (mêmes champs que `State.job`), sinon null. */
+  job: Job | null;
+  /** Numéro de l'état du projet (`State.version`) : l'état complet n'est à redemander que s'il change. */
+  state_version: number;
+  /** Identifiant de ce démarrage du moteur : il change quand le moteur a été relancé. */
+  engine: string;
+}
+
+/** Suivi de la liaison avec le moteur et filtre des états périmés, branchés par `store.ts`.
+ *  `seq` : numéro d'ordre de la demande, attribué à son envoi. */
+export const link = {
+  reached: (): void => {},
+  lost: (): void => {},
+  filter: (data: unknown, _seq: number): unknown => data,
+};
+let sequence = 0;
+
+export async function call<T>(method: string, url: string, body?: unknown, timeoutMs = 0): Promise<T> {
+  const seq = ++sequence;
+  const abort = timeoutMs ? new AbortController() : null;
+  const timer = abort ? window.setTimeout(() => abort.abort(), timeoutMs) : 0;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: abort?.signal,
+    });
+  } catch {
+    // aucune réponse : moteur arrêté, ou trop long à répondre
+    link.lost();
+    throw new ApiError("La liaison avec le moteur de Flouto est perdue.", "unreachable", 0);
+  } finally {
+    if (timer) window.clearTimeout(timer);
+  }
+  link.reached();
+  const data = await response.json().catch(() => ({ error: `Réponse illisible du moteur (erreur ${response.status}).` }));
+  if (!response.ok) throw new ApiError(data.error ?? `Erreur ${response.status} du moteur.`, data.code ?? "", response.status, data);
+  return link.filter(data, seq) as T;
 }

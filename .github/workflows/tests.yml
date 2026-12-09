@@ -35,8 +35,35 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.flouto/models
-          key: modeles-${{ hashFiles('src/flouto/models.py', 'src/flouto/contour.py') }}
+          key: modeles-${{ hashFiles('src/flouto/models.py', 'src/flouto/contour.py', 'tests/test_vraie_detection.py') }}
       - run: uv run ruff check src tests
+      - run: uv run pytest -q
+
+  # La même suite sous Windows et macOS, les deux systèmes des utilisateurs : chemins, fichiers
+  # ouverts qu'on remplace, encodage de la console, vraie détection avec ONNX Runtime de chaque
+  # système. Mêmes règles que sous Linux : modèles gardés en cache, et un modèle qu'on ne peut
+  # pas télécharger fait échouer la suite (variable CI), jamais sauter.
+  moteur-systemes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      # Chemin natif du système (sous Windows, « $HOME » de bash donnerait /c/Users/…, que
+      # Python ne comprend pas) : le même dossier que « ~/.flouto/models » du cache.
+      - name: Dossier des modèles
+        run: echo "FLOUTO_MODELS=$(uv run python -c 'import pathlib; print(pathlib.Path.home() / ".flouto" / "models")')" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.flouto/models
+          key: modeles-${{ runner.os }}-${{ hashFiles('src/flouto/models.py', 'src/flouto/contour.py', 'tests/test_vraie_detection.py') }}
       - run: uv run pytest -q
 
   interface:
@@ -62,6 +89,29 @@ jobs:
             exit 1
           fi
           echo "Interface compilée identique aux sources."
+
+  # Parcours de l'interface dans un vrai navigateur, contre un vrai moteur (projet fabriqué, sans
+  # modèle ni réseau) : les règles « zéro fuite » de la relecture et de l'export, geste par geste.
+  parcours:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: ui
+      # Le navigateur d'essai n'est pas une dépendance de l'interface : il est installé à part,
+      # et NODE_PATH indique aux tests où le trouver.
+      - name: Navigateur d'essai
+        run: |
+          npm install -g playwright@1.63.0
+          playwright install --with-deps chromium
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+      - run: npm run e2e
+        working-directory: ui
 
   # L'application de bureau compile-t-elle sur les trois systèmes ? Attrape avant la fusion ce
   # qui ferait échouer la fabrication des installeurs, en particulier le code propre à Windows

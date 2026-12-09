@@ -387,6 +387,46 @@ def test_health_is_light_and_describes_the_running_job(api, monkeypatch):
     assert result["job"] == {"kind": "analyze", "state": "running", "label": "Analyse"}
 
 
+def test_progress_is_light_and_gives_job_and_state_number(api, monkeypatch):
+    """Pendant un traitement, l'interface n'interroge que `/api/progress` (fiche V3) : avancement
+    complet, numéro de l'état du projet et identifiant du démarrage du moteur, sans verrou ni
+    lecture du projet ; l'état complet n'est relu que si ce numéro change."""
+    from flouto import server
+
+    idle = api("GET", "/api/progress")
+    assert idle == {"ok": True, "job": None, "state_version": api("GET", "/api/state")["version"],
+                    "engine": server.ENGINE_ID}
+    started, release = threading.Event(), threading.Event()
+
+    def work(job):
+        job.done, job.total, job.fps, job.message = 40, 100, 12.5, "en cours"
+        started.set()
+        release.wait(5)
+        return "fini"
+
+    api.engine.start("analyze", "Analyse", work)
+    started.wait(5)
+    monkeypatch.setattr(api.engine, "state", lambda: 1 / 0)  # l'état complet n'est jamais construit
+    result = {}
+    with api.engine.lock:  # un autre fil tient le verrou du projet (long enregistrement)
+        t = threading.Thread(target=lambda: result.update(api("GET", "/api/progress")))
+        t.start()
+        t.join(5)
+    release.set()
+    job = result["job"]
+    assert (job["kind"], job["state"], job["done"], job["total"], job["fps"], job["message"]) == (
+        "analyze", "running", 40, 100, 12.5, "en cours")
+    assert result["state_version"] == idle["state_version"]
+    monkeypatch.undo()
+    for _ in range(100):  # la fin du traitement change le numéro : l'interface relira l'état
+        if api.engine.job.state != "running":
+            break
+        threading.Event().wait(0.05)
+    after = api("GET", "/api/progress")
+    assert after["job"]["state"] == "done" and after["state_version"] > idle["state_version"]
+    assert after["state_version"] == api("GET", "/api/state")["version"]
+
+
 def _error(call, method, path, body=None):
     with pytest.raises(urllib.error.HTTPError) as error:
         call(method, path, body)

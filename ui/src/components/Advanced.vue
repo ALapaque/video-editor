@@ -17,7 +17,8 @@ import WelcomeArt from "./WelcomeArt.vue";
 import { batch, batchItemText, batchJob, batchRunning, openBatch } from "../batch";
 import { followBlur, formatDuration, manualOnly, MANUAL_WARNING, measureEstimate, redo, undo } from "../extras";
 import { panels } from "../blurs";
-import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepResume, validate } from "../review";
+import { openProject } from "../recovery";
+import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepRedo, sweepResume, validate } from "../review";
 import {
   addMute, busy, current, deleteSegment, duration, formatTime, job, moveSegment, needsAnalysis, notify, player, project, refresh, saveManual, segments, send,
   setMode, splitAtPlayhead, start, state, time,
@@ -154,7 +155,8 @@ const guide = computed(() => {
 function todoText(plural: (n: number, one: string, many: string) => string): string {
   const r = remaining.value;
   const parts: string[] = [];
-  if (!r.swept) parts.push(sweepResume.value !== null ? "Finissez de regarder la vidéo avant d'exporter." : "Regardez la vidéo une fois avant d'exporter.");
+  if (!r.swept && sweepRedo.value) parts.push("Des flous ont été retirés après votre relecture : regardez la vidéo à nouveau.");
+  else if (!r.swept) parts.push(sweepResume.value !== null ? "Finissez de regarder la vidéo avant d'exporter." : "Regardez la vidéo une fois avant d'exporter.");
   if (r.marks) parts.push(`${plural(r.marks, "signalement", "signalements")} à traiter.`);
   if (r.risks) parts.push(`${plural(r.risks, "alerte", "alertes")} à regarder.`);
   return parts.length ? parts.join(" ") : "Relecture faite : vous pouvez exporter.";
@@ -163,7 +165,7 @@ function todoText(plural: (n: number, one: string, many: string) => string): str
 async function picked(path: string): Promise<void> {
   const mode = picker.value;
   picker.value = "";
-  if (mode === "open") await send("POST", "/api/open", { path });
+  if (mode === "open") await openProject(path);
   else await send("POST", "/api/clips", { path });
   void refresh();
 }
@@ -293,7 +295,7 @@ function openJob(): void {
 }
 /** Ouvre une vidéo analysée par la file, depuis la liste des résultats. */
 async function openAnalysed(path: string): Promise<void> {
-  if (await send("POST", "/api/open", { path })) void refresh();
+  if (await openProject(path)) void refresh();
 }
 
 /** « Annuler » de l'indicateur réduit : l'analyse et l'export demandent une confirmation, dans le dialogue. */
@@ -337,6 +339,12 @@ function onKey(event: KeyboardEvent): void {
   if (event.key === "?" && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
     panels.shortcuts = true;
+    return;
+  }
+  // S pose un signalement pendant la relecture, même pendant un traitement (aperçu net en préparation…) :
+  // le moteur l'accepte, il ne touche pas aux flous
+  if ((event.key === "s" || event.key === "S") && review.mode === "sweep" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    void addMark();
     return;
   }
   if (busy.value) return;

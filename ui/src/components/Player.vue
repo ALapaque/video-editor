@@ -12,7 +12,7 @@ import type { ZoneTuple } from "../api";
 import Icon from "./Icon.vue";
 import { addIgnoreZone, confidence, confidenceInfo, removeBlur, snapshot } from "../extras";
 import { displayName, panels } from "../blurs";
-import { loop, objectHere, outline, rate, removeZone, resume, review, speeds } from "../review";
+import { appliedIds, loop, objectHere, outline, rate, removalText, REMOVE_CONFIRM_FROM, removeZone, resume, review, speeds } from "../review";
 import { cancelFine, fineNow, finePercent, mediaUrl, playback, preparingFine, QUALITY_NOTE, setQuality, shownQuality, type Quality } from "../playback";
 import {
   start,
@@ -333,6 +333,67 @@ function shapePath(ctx: CanvasRenderingContext2D, z: ZoneTuple, k: number, begin
   else ctx.rect(x1 * k, y1 * k, (x2 - x1) * k, (y2 - y1) * k);
 }
 
+/** Réglages du flou de la vidéo enregistrée, repris par l'aperçu. */
+function blurLook(): { solid: boolean; cells: number; feather: number } {
+  const b = project.value?.settings.blur ?? {};
+  const cells = Math.round(Number(b.cells ?? 5));
+  const feather = Number(b.feather ?? 0.12);
+  return {
+    solid: b.style === "solid",
+    cells: Number.isFinite(cells) && cells >= 1 ? cells : 5,
+    feather: Number.isFinite(feather) && feather > 0 ? feather : 0,
+  };
+}
+
+/** Couleur moyenne d'une petite image (aperçu du flou en aplat). */
+function meanColor(sc: CanvasRenderingContext2D, w: number, h: number): string {
+  try {
+    const d = sc.getImageData(0, 0, w, h).data;
+    let r = 0, g = 0, b = 0;
+    const n = d.length / 4 || 1;
+    for (let i = 0; i < d.length; i += 4) {
+      r += d[i];
+      g += d[i + 1];
+      b += d[i + 2];
+    }
+    return `rgb(${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)})`;
+  } catch {
+    return "rgb(128, 128, 128)";
+  }
+}
+
+const soft = document.createElement("canvas");
+/**
+ * Dessine `scratch` dans la forme `z` avec un bord adouci (flou gaussien de rayon `sigma`, en
+ * pixels du dessin), limité à la boîte de la zone comme à l'enregistrement. Faux si impossible.
+ */
+function softDraw(ctx: CanvasRenderingContext2D, z: ZoneTuple, k: number, sigma: number): boolean {
+  const [x1, y1, x2, y2] = z;
+  const t = ctx.getTransform();
+  const scale = Math.hypot(t.a, t.b) || 1; // pixels de l'écran par unité du dessin
+  const w = Math.ceil((x2 - x1) * k * scale);
+  const h = Math.ceil((y2 - y1) * k * scale);
+  if (w < 2 || h < 2 || w * h > 4096 * 4096) return false;
+  soft.width = w;
+  soft.height = h;
+  const sx = soft.getContext("2d");
+  if (!sx || typeof sx.filter !== "string") return false;
+  // masque : la forme, floutée (le bord passe progressivement de couvert à net)
+  sx.setTransform(scale, 0, 0, scale, -x1 * k * scale, -y1 * k * scale);
+  sx.filter = `blur(${sigma * scale}px)`;
+  sx.fillStyle = "#000";
+  shapePath(sx, z, k);
+  sx.fill();
+  sx.filter = "none";
+  // puis l'image floutée, gardée là où le masque couvre
+  sx.globalCompositeOperation = "source-in";
+  sx.imageSmoothingEnabled = true;
+  sx.drawImage(scratch, x1 * k, y1 * k, (x2 - x1) * k, (y2 - y1) * k);
+  sx.globalCompositeOperation = "source-over";
+  ctx.drawImage(soft, x1 * k, y1 * k, (x2 - x1) * k, (y2 - y1) * k);
+  return true;
+}
+
 /** Le flou de la zone fait-il partie de `ids` (zone d'un seul flou, ou flous réunis en une zone) ? */
 function zoneIn(z: ZoneTuple, ids: Set<number>): boolean {
   return ids.has(z[7]) || (z[9]?.some((id) => ids.has(id)) ?? false);
@@ -390,6 +451,38 @@ function focusIds(clipId: string): Set<number> | null {
   return f && f.clip === clipId && f.ids.length ? new Set(f.ids) : null;
 }
 
+// Flous de l'image affichée pas encore connus (chargement, ou moteur injoignable) : l'aperçu le dit
+// sur l'image au lieu de laisser croire qu'il n'y a aucun flou. Rien pendant la première demi-seconde,
+// pour ne pas clignoter à chaque nouveau morceau pendant une lecture normale.
+const NOTE_AFTER_MS = 500;
+const NOTE_UNAVAILABLE_MS = 4000; // attente au-delà de laquelle on parle d'aperçu indisponible
+let pendingSince = 0;
+let noteTimer = 0;
+const noteClock = ref(0);
+function zonesPending(pending: boolean): void {
+  if (pending && !pendingSince) pendingSince = performance.now();
+  if (!pending) pendingSince = 0;
+  noteClock.value = performance.now();
+  const waiting = pendingSince > 0 || state.zonesUnavailable;
+  if (waiting && !noteTimer) noteTimer = window.setInterval(() => (noteClock.value = performance.now()), 250);
+  if (!waiting && noteTimer) {
+    window.clearInterval(noteTimer);
+    noteTimer = 0;
+  }
+}
+/** "" : rien à dire ; "loading" : flous en cours de chargement ; "unavailable" : aperçu indisponible. */
+const zonesNote = computed<"" | "loading" | "unavailable">(() => {
+  const now = noteClock.value;
+  if (state.preview === "off") return "";
+  if (state.zonesUnavailable) return "unavailable";
+  if (!pendingSince) return "";
+  const waited = now - pendingSince;
+  if (waited >= NOTE_UNAVAILABLE_MS) return "unavailable";
+  return waited >= NOTE_AFTER_MS ? "loading" : "";
+});
+// échec ou reprise du chargement des flous, sans nouvelle image dessinée : la mention suit
+watch(() => state.zonesUnavailable, () => zonesPending(pendingSince > 0));
+
 function draw(): void {
   const el = video.value;
   const cv = canvas.value;
@@ -414,7 +507,9 @@ function draw(): void {
   const u = 1 / view.s;
   const k = rect.width / s.clip.width;
   const top = -view.y / view.s; // haut de la partie visible, dans le repère du dessin
-  let zones = state.preview === "off" ? [] : (zonesSteady(s.clip.id, state.frame, draw) ?? []);
+  const known = state.preview === "off" ? [] : zonesSteady(s.clip.id, state.frame, draw);
+  zonesPending(known === undefined);
+  let zones = known ?? [];
   if (hiding.size) zones = zones.filter((z) => !hiding.has(`${s.clip.id}:${z[7]}`));
   // relecture : le flou qui passe sous la souris immobile ressort, lui aussi
   if (state.clickRemoves && state.playing && pointer) hoverAt(pointer.x, pointer.y);
@@ -430,12 +525,14 @@ function draw(): void {
   const picture = swapping && held.width ? held : el;
   const pictureWidth = picture === el ? el.videoWidth : held.width;
   if (state.preview === "blur" && pictureWidth) {
-    // Aperçu du flou : la zone de la vidéo est réduite à quelques pixels puis ré-agrandie.
+    // Aperçu du flou, avec les réglages de la vidéo enregistrée (style, cellules, bord adouci) :
+    // mosaïque = la zone réduite à quelques pixels puis ré-agrandie ; aplat = sa couleur moyenne.
     const px = pictureWidth / s.clip.width;
-    const sc = scratch.getContext("2d");
+    const sc = scratch.getContext("2d", { willReadFrequently: true });
+    const look = blurLook();
     for (const z of zones) {
       const [x1, y1, x2, y2] = z;
-      const cells = 5;
+      const cells = look.solid ? 8 : look.cells;
       const cw = x2 - x1 >= y2 - y1 ? cells : Math.max(1, Math.round((cells * (x2 - x1)) / (y2 - y1)));
       const ch = x2 - x1 >= y2 - y1 ? Math.max(1, Math.round((cells * (y2 - y1)) / (x2 - x1))) : cells;
       scratch.width = cw;
@@ -443,10 +540,24 @@ function draw(): void {
       if (!sc) break;
       sc.imageSmoothingEnabled = true;
       sc.drawImage(picture, x1 * px, y1 * px, (x2 - x1) * px, (y2 - y1) * px, 0, 0, cw, ch);
+      if (look.solid) {
+        // aplat : moyenne des cellules, comme la moyenne de la zone faite à l'enregistrement
+        const fill = meanColor(sc, cw, ch);
+        scratch.width = 1;
+        scratch.height = 1;
+        sc.fillStyle = fill;
+        sc.fillRect(0, 0, 1, 1);
+      }
+      // bord adouci des ellipses, comme à l'enregistrement : même largeur, rapportée à l'écran
+      const sigma = z[4] === "ellipse" ? ((look.feather * Math.min(x2 - x1, y2 - y1)) / 2 / 2.5) * k : 0;
+      ctx.imageSmoothingEnabled = true;
+      if (sigma >= 0.6 && softDraw(ctx, z, k, sigma)) {
+        seen.add("blur");
+        continue;
+      }
       ctx.save();
       shapePath(ctx, z, k);
       ctx.clip();
-      ctx.imageSmoothingEnabled = true;
       ctx.drawImage(scratch, x1 * k, y1 * k, (x2 - x1) * k, (y2 - y1) * k);
       ctx.restore();
       seen.add("blur");
@@ -642,7 +753,8 @@ function clickRemovable(clipId: string, id: number): boolean {
 function hoverAt(clientX: number, clientY: number): void {
   const s = current.value;
   if (!s || !canvas.value) return;
-  const hit = hitsNear(toSource({ clientX, clientY })).find((z) => clickRemovable(s.clip.id, z[7]));
+  // flous masqués : rien ne ressort, un clic ne retire rien
+  const hit = state.preview === "off" ? undefined : hitsNear(toSource({ clientX, clientY })).find((z) => clickRemovable(s.clip.id, z[7]));
   const id = hit ? hit[7] : null;
   if (id !== hoverId) {
     hoverId = id;
@@ -650,11 +762,51 @@ function hoverAt(clientX: number, clientY: number): void {
   }
 }
 
+/** Retire d'un clic le flou touché et ceux réunis avec lui. La tache quitte l'image tout de suite
+ *  si elle ne contient que des flous automatiques. */
+function removeHit(clipId: string, hit: ZoneTuple): void {
+  const key = `${clipId}:${hit[7]}`;
+  const group = hit[9] ?? [];
+  const allAuto = group.length > 1 && group.every((g) => clickRemovable(clipId, g));
+  if (clickRemovable(clipId, hit[7]) && (group.length <= 1 || allAuto)) hiding.add(key);
+  hoverId = null;
+  setCursor();
+  if (!state.playing) draw();
+  void removeBlur(clipId, hit[7], group).finally(() => {
+    hiding.delete(key);
+    if (!state.playing) draw();
+  });
+}
+
+/** Retrait de nombreux flous d'un seul clic, en attente de confirmation (lecture en pause). */
+const asking = ref<{ clip: string; hit: ZoneTuple; playing: boolean; count: number; note: string } | null>(null);
+function confirmRemove(): void {
+  const a = asking.value;
+  asking.value = null;
+  if (!a) return;
+  removeHit(a.clip, a.hit);
+  if (a.playing) void player.play();
+}
+function keepGroup(): void {
+  const a = asking.value;
+  asking.value = null;
+  if (a?.playing) void player.play();
+}
+// relecture quittée : la question n'a plus d'objet
+watch(() => state.clickRemoves, (on) => {
+  if (!on) asking.value = null;
+});
+
 /** Clic simple sans outil : sélectionne le flou sous le pointeur, ou le retire (« Un flou est en trop »). */
 function clickAt(p: { x: number; y: number }): void {
   const s = current.value;
   if (!s) return;
   const hits = hitsAt(p);
+  if ((review.sub === "extra" || state.clickRemoves) && state.preview === "off") {
+    // flous masqués : on ne voit pas ce qu'on toucherait, un clic (souvent pour mettre en pause) ne retire rien
+    notify("Les flous sont masqués : un clic ne retire rien. Remontrez-les pour retirer un flou en trop.");
+    return;
+  }
   if (review.sub === "extra") {
     if (hits.length) void removeZone(s.clip.id, hits[0][7]);
     else notify("Cliquez directement sur un flou entouré dans l'image.");
@@ -665,21 +817,20 @@ function clickAt(p: { x: number; y: number }): void {
     const near = hitsNear(p);
     const hit = near.find((z) => clickRemovable(s.clip.id, z[7])) ?? near[0];
     if (!hit) return;
-    const key = `${s.clip.id}:${hit[7]}`;
-    // il quitte l'image tout de suite (sauf s'il est réuni à d'autres flous, qui restent)
-    // Mode avancé : les flous réunis dans la même tache partent ensemble (l'assistant fait de
-    // même de son côté). La tache quitte l'image tout de suite si elle ne contient que des
-    // flous automatiques.
-    const group = state.mode === "simple" ? [] : (hit[9] ?? []);
-    const allAuto = group.length > 1 && group.every((g) => clickRemovable(s.clip.id, g));
-    if (clickRemovable(s.clip.id, hit[7]) && ((hit[9]?.length ?? 0) <= 1 || allAuto)) hiding.add(key);
-    hoverId = null;
-    setCursor();
-    if (!state.playing) draw();
-    void removeBlur(s.clip.id, hit[7], group).finally(() => {
-      hiding.delete(key);
-      if (!state.playing) draw();
-    });
+    // Les flous réunis dans la même tache partent ensemble, en une seule demande (donc une seule
+    // entrée dans l'historique, dans les deux modes : « Annuler » les remet tous). Au-delà d'un
+    // seuil, on demande d'abord confirmation, lecture en pause.
+    const group = hit[9] ?? [];
+    const ids = [hit[7], ...group.filter((g) => g !== hit[7] && clickRemovable(s.clip.id, g) && !trackById(s.clip.id, g)?.disabled)];
+    if (clickRemovable(s.clip.id, hit[7]) && appliedIds(s.clip.id, ids).length >= REMOVE_CONFIRM_FROM) {
+      const playing = state.playing;
+      pause();
+      hoverId = null;
+      setCursor();
+      asking.value = { clip: s.clip.id, hit, playing, ...removalText(s.clip.id, ids, "") };
+      return;
+    }
+    removeHit(s.clip.id, hit);
     return;
   }
   if (state.mode === "simple") return; // pas de sélection de flou dans l'assistant
@@ -850,6 +1001,11 @@ function onKey(event: KeyboardEvent): void {
   if (state.jobOpen || state.pendingBlur || review.sheet || panels.shortcuts || playback.open) return; // un dialogue est ouvert : le clavier lui appartient
   const s = current.value;
   if (!s) return;
+  if (asking.value) {
+    // confirmation d'un retrait groupé à l'écran : Échap garde les flous, le reste attend la réponse
+    if (event.code === "Escape") keepGroup();
+    return;
+  }
   const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
   if (event.code === "Space") toggle();
   else if (event.code === "ArrowLeft") step(event.shiftKey ? -Math.round(s.fps) : -1);
@@ -956,6 +1112,7 @@ onBeforeUnmount(() => {
   if (props.simple) playback.open = false;
   observer.disconnect();
   window.cancelAnimationFrame(pulseFrame);
+  window.clearInterval(noteTimer);
   const el = video.value as (HTMLVideoElement & { cancelVideoFrameCallback?: (id: number) => void }) | undefined;
   el?.cancelVideoFrameCallback?.(frameCallback);
 });
@@ -1032,6 +1189,11 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
             ref="canvas" :data-dropped="state.showDropped ? droppedCount : undefined"
             @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp" @pointerleave="pointerLeave" @auxclick.prevent
           ></canvas>
+          <!-- flous de cette image pas encore connus : ne pas laisser croire qu'il n'y en a aucun -->
+          <div v-if="clip.proxy && zonesNote" class="zones-note" role="status" :data-zones-note="zonesNote">
+            <template v-if="zonesNote === 'loading'"><span class="spinner small"></span>Flous en cours de chargement…</template>
+            <template v-else><Icon name="alert" :size="14" />Aperçu des flous indisponible</template>
+          </div>
           <div v-if="!clip.proxy" class="veil"><span class="spinner"></span>Préparation de l'aperçu de ce clip…</div>
           <!-- assistant : pas de barre de commandes, la capture apparaît au survol dans le coin de l'image -->
           <button
@@ -1044,6 +1206,20 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
             aria-haspopup="dialog" :aria-expanded="playback.open" aria-label="Réglages de lecture"
             title="Réglages de lecture : qualité de l'image, affichage, son" @click="togglePanel"
           ><Icon name="gear" /></button>
+          <!-- assistant : flous masqués dans l'aperçu, rappelé en permanence (la légende n'existe qu'en mode avancé) -->
+          <div v-if="simple && clip.proxy && state.preview === 'off'" class="hidden-chip" role="status" data-hidden-chip>
+            <Icon name="eyeOff" :size="14" />Flous masqués
+            <button class="small" @click="state.preview = 'blur'">Les montrer</button>
+          </div>
+          <!-- retrait de nombreux flous d'un seul clic : confirmation, lecture en pause -->
+          <div v-if="asking" class="remove-ask" role="alertdialog" aria-modal="false" aria-labelledby="remove-ask-title" data-remove-ask @pointerdown.stop>
+            <strong id="remove-ask-title">Retirer {{ asking.count }} flous d'un coup ?</strong>
+            <span>Ces flous se touchent à l'image : un clic les retire tous ensemble. {{ asking.note }}</span>
+            <span class="row end">
+              <button data-remove-keep @click="keepGroup">Les garder</button>
+              <button class="danger" data-remove-confirm @click="confirmRemove">Retirer les {{ asking.count }} flous</button>
+            </span>
+          </div>
           <!-- aperçu net en préparation : visible même panneau fermé, puisque les modifications attendent -->
           <div v-if="simple && preparingFine && !playback.open" class="fine-chip" role="status" data-fine-chip>
             <span class="spinner small"></span>Aperçu net&nbsp;: {{ finePercent }}&nbsp;%
@@ -1233,6 +1409,24 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
 }
 .fine-chip button.small { height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12.5px; }
 .stage.zoomed .fine-chip { bottom: 46px; }
+.hidden-chip {
+  position: absolute; z-index: 2; left: 10px; top: 10px; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 5px 0 11px;
+  background: rgba(13, 14, 16, .88); border: 1px solid var(--accent-line); border-radius: 999px; font-size: 13.5px; white-space: nowrap;
+}
+.hidden-chip .icon { color: var(--accent); }
+.zones-note {
+  position: absolute; z-index: 2; left: 50%; top: 10px; transform: translateX(-50%); display: flex; align-items: center; gap: 7px;
+  height: 28px; padding: 0 11px; max-width: calc(100% - 20px); pointer-events: none;
+  background: rgba(13, 14, 16, .82); border: 1px solid var(--line-strong); border-radius: 999px; font-size: 12.5px; white-space: nowrap;
+}
+.zones-note .icon { color: var(--accent); }
+.hidden-chip button.small { height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12.5px; }
+.remove-ask {
+  position: absolute; z-index: 3; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(380px, calc(100% - 24px));
+  display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; line-height: 1.4;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: 0 18px 50px rgba(0, 0, 0, .6);
+}
+.remove-ask > span:not(.row) { color: var(--dim); font-size: 13.5px; }
 .play-panel {
   position: fixed; z-index: 25; display: flex; flex-direction: column; gap: 14px; padding: 12px 14px 14px; overflow-y: auto;
   background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: 0 18px 50px rgba(0, 0, 0, .6);

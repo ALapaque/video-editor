@@ -6,6 +6,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { neverBlurHere, removeSimilar, restoreRemoved } from "../extras";
 import { warnIgnoreOnce } from "../blurs";
+import { removalText } from "../review";
 import { busy, state, trackById } from "../store";
 import Icon from "./Icon.vue";
 
@@ -34,12 +35,8 @@ function shown(clip: string, ids: number[]): number {
     return !t || !t.below_min_score || t.forced;
   }).length;
 }
-const text = computed(() => {
-  const l = last.value;
-  if (!l) return "";
-  const n = Math.max(1, shown(l.clip, l.ids));
-  return n > 1 ? `${n} flous retirés` : `Flou retiré · ${l.name}`;
-});
+// le vrai nombre de flous retirés et leur durée (« 7 flous retirés, dont un présent sur toute la vidéo »)
+const text = computed(() => (last.value ? removalText(last.value.clip, last.value.ids, last.value.name).text : ""));
 const similar = computed(() => (last.value ? shown(last.value.clip, last.value.similar) : 0));
 /** « Ne plus jamais flouter cet endroit » n'a de sens que si le même faux flou revient au même endroit. */
 const recurring = computed(() => (last.value?.similar.length ?? 0) > 0 || (last.value?.ids.length ?? 0) > 1);
