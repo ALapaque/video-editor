@@ -42,6 +42,10 @@ web ou d'une autre adresse.
    question : variable d'environnement `FLOUTO_NO_UPDATE=1`.
 3. **La commande `flouto train`** (code source seulement) télécharge l'outil d'entraînement
    Ultralytics et ses dépendances.
+4. **L'installeur Windows**, si le composant WebView2 de Microsoft manque (il est présent
+   d'origine sur Windows 11 et sur la plupart des Windows 10 à jour), le télécharge chez
+   Microsoft : c'est le comportement par défaut des installeurs faits avec Tauri, à vérifier
+   sur une machine sans WebView2.
 
 Rien d'autre : aucun appel réseau pendant une analyse ou un enregistrement, en dehors du
 téléchargement d'un modèle qui manquerait.

@@ -38,7 +38,9 @@ de confirmer. L'avertissement n'apparaît qu'au premier lancement.
 1. Téléchargez le fichier qui finit par `_x64-setup.exe` et lancez-le.
 2. Si Windows affiche « Windows a protégé votre ordinateur », cliquez « Informations
    complémentaires », puis « Exécuter quand même ».
-3. Suivez l'installation. Flouto s'ouvre ensuite depuis le menu Démarrer.
+3. Suivez l'installation. Flouto s'ouvre ensuite depuis le menu Démarrer. Si votre Windows
+   n'a pas le composant WebView2 de Microsoft (il est présent d'origine sur Windows 11 et sur
+   la plupart des Windows 10 à jour), l'installeur le télécharge : il faut alors Internet.
 
 > [Capture à ajouter : `guide/windows-protection.png` — l'écran « Windows a protégé votre
 > ordinateur », avec « Informations complémentaires » entouré.]
