@@ -19,6 +19,7 @@ import { followBlur, formatDuration, manualOnly, MANUAL_WARNING, measureEstimate
 import { panels } from "../blurs";
 import { openProject } from "../recovery";
 import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepRedo, sweepResume, validate } from "../review";
+import { begun, OLD_TEXT, sweepOld, unwatchedText } from "../watched";
 import {
   addMute, busy, current, deleteSegment, duration, formatTime, job, moveSegment, needsAnalysis, notify, player, project, refresh, saveManual, segments, send,
   setMode, splitAtPlayhead, start, state, time,
@@ -156,7 +157,8 @@ function todoText(plural: (n: number, one: string, many: string) => string): str
   const r = remaining.value;
   const parts: string[] = [];
   if (!r.swept && sweepRedo.value) parts.push("Des flous ont été retirés après votre relecture : regardez la vidéo à nouveau.");
-  else if (!r.swept) parts.push(sweepResume.value !== null ? "Finissez de regarder la vidéo avant d'exporter." : "Regardez la vidéo une fois avant d'exporter.");
+  else if (!r.swept && sweepOld.value) parts.push(OLD_TEXT);
+  else if (!r.swept) parts.push(begun.value && unwatchedText.value ? `${unwatchedText.value} à regarder avant d'exporter.` : "Regardez la vidéo une fois avant d'exporter.");
   if (r.marks) parts.push(`${plural(r.marks, "signalement", "signalements")} à traiter.`);
   if (r.risks) parts.push(`${plural(r.risks, "alerte", "alertes")} à regarder.`);
   return parts.length ? parts.join(" ") : "Relecture faite : vous pouvez exporter.";

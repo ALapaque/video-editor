@@ -132,18 +132,6 @@ export function thumbUrl(clip: string, id: number, width = 220): string {
   return `/api/thumb?clip=${encodeURIComponent(clip)}&id=${id}&w=${width}&v=${state.data.version}`;
 }
 
-// --- Relecture complète mémorisée --------------------------------------------------
-
-/** Mémorise où en est la relecture complète (secondes du montage) et si elle est terminée.
- *  N'entre pas dans l'historique d'annulation. */
-export async function saveSweep(position: number, done: boolean): Promise<void> {
-  try {
-    state.data = { ...state.data, ...(await call<State>("PUT", "/api/sweep", { position, done })) };
-  } catch {
-    /* sans gravité : la position sera renvoyée au prochain arrêt */
-  }
-}
-
 // --- Timeline : bande d'images et forme d'onde --------------------------------------
 
 /** Bande de `count` vignettes du clip, côte à côte dans une seule image (hauteur `height`). */

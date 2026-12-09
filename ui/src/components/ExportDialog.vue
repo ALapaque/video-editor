@@ -15,6 +15,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { RenderOptions } from "../api";
 import { exportPresets, manualOnly, render, renderExtract, type OutputExists } from "../extras";
 import { allClear, openSheet, remaining, sweepRedo } from "../review";
+import { begun, OLD_TEXT, sweepOld, unwatchedText } from "../watched";
 import ExportRecap from "./ExportRecap.vue";
 import { duration, formatTime, project, time } from "../store";
 import Icon from "./Icon.vue";
@@ -90,6 +91,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         <p><Icon name="alert" /><span><strong>Avant d'exporter, il reste :</strong></span></p>
         <ul class="unchecked-list">
           <li v-if="!remaining.swept && sweepRedo" data-left="sweep" data-redo><strong>La relecture est à refaire&nbsp;: des flous ont été retirés après elle.</strong> Regardez la vidéo à nouveau pour vérifier ce qui reste visible.</li>
+          <li v-else-if="!remaining.swept && sweepOld" data-left="sweep" data-old>{{ OLD_TEXT }}</li>
+          <li v-else-if="!remaining.swept && begun && unwatchedText" data-left="sweep" data-gaps><strong>La relecture n'est pas finie&nbsp;: {{ unwatchedText.charAt(0).toLowerCase() + unwatchedText.slice(1) }}.</strong> Regarder toute la vidéo est le seul moyen de voir ce que le logiciel n'a jamais détecté.</li>
           <li v-else-if="!remaining.swept" data-left="sweep"><strong>La relecture n'est pas faite.</strong> Regarder la vidéo une fois est le seul moyen de voir ce que le logiciel n'a jamais détecté.</li>
           <li v-if="remaining.marks" data-left="marks"><strong>{{ remaining.marks > 1 ? `${remaining.marks} signalements ne sont pas traités` : "1 signalement n'est pas traité" }}.</strong> Vous y avez vu quelque chose de lisible.</li>
           <li v-if="remaining.risks" data-left="alerts"><strong>{{ remaining.risks > 1 ? `${remaining.risks} alertes ne sont pas regardées` : "1 alerte n'est pas regardée" }}.</strong> À ces endroits, quelque chose peut rester visible.</li>
