@@ -246,6 +246,10 @@ class ClipAnalysis:
     # Version de la contre-vérification des objets douteux déjà faite pour ce clip (0 : jamais ;
     # 1 : gros plan seul ; 2 : gros plan et contexte).
     confirmed: int = 0
+    # Version de la lecture des images avec laquelle l'analyse a été faite. 0 : avant le saut
+    # exact dans le fichier (projet ancien, champ absent), inexact sur certains conteneurs ;
+    # 1 : saut vérifié. Voir `analyze.stale_reading`.
+    reader: int = 1
 
 
 @dataclass
@@ -397,6 +401,7 @@ def dumps(project: Project) -> str:
             f'      "signature": {json.dumps(a.signature)},\n'
             f'      "analyzed": {json.dumps(a.analyzed)},\n'
             f'      "confirmed": {json.dumps(a.confirmed)},\n'
+            f'      "reader": {json.dumps(a.reader)},\n'
             f'      "tracks": [\n{tracks}\n      ]\n'
             "    }"
         )
@@ -754,7 +759,8 @@ def _build(doc: dict, path: Path) -> Project:
             for t in a.get("tracks", [])
         ]
         analysis[clip_id] = ClipAnalysis(
-            a.get("signature", ""), a.get("analyzed", []), tracks, int(a.get("confirmed", 0))
+            a.get("signature", ""), a.get("analyzed", []), tracks, int(a.get("confirmed", 0)),
+            int(a.get("reader", 0)),  # champ absent : analyse faite avec l'ancienne lecture
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
     blur_settings = _known(BlurSettings, settings.get("blur", {}))

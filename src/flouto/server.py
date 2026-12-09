@@ -481,7 +481,9 @@ class Engine:
                         "proxy_fine": proxy_path(project, clip, fine=True).exists(),
                         "fine_useful": fine_is_useful(clip.video),
                         "missing": not project.clip_path(clip).exists(),
-                        "needs_analysis": bool(needed_intervals(project, clip))
+                        # images hors des bornes annoncées comprises : l'export les refuse tant
+                        # qu'elles ne sont pas analysées, l'interface doit donc proposer l'analyse
+                        "needs_analysis": bool(needed_intervals(project, clip, edges=True))
                         or confirm.due(project, clip)
                         or bool(dash.missing_span(project, clip)),
                     }
