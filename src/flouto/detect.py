@@ -197,12 +197,46 @@ def _coreml_cache(model_path: Path | None = None) -> Path:
     return cache
 
 
-def _providers(device: str, model_path: Path | None = None) -> list:
+def _coreml_compiled(model_path: Path | None, shape: tuple[int, int]) -> Path:
+    """Dossier des compilations de CoreML pour ce modèle et cette forme d'entrée (lot, côté).
+
+    CoreML retrouve une compilation d'après le seul chemin du fichier du modèle (ou la clé que
+    le modèle porte), alors qu'elle est figée pour un nombre de zones par image (`_options`).
+    Rangée sans cette forme, la compilation faite pour une vidéo de 9 zones par image était
+    reprise pour une vidéo de 3 zones, et chaque calcul échouait (« MultiArray shape (3 x 3 x
+    640 x 640) does not match the shape (9 x 3 x 640 x 640) ») : sur un Mac, la deuxième vidéo
+    d'une autre taille ne pouvait plus être analysée. Chaque forme a donc son dossier.
+
+    Il porte aussi la version d'ONNX Runtime, qui fabrique ce que CoreML compile : rien ne
+    garantit qu'une autre version découpe le modèle de la même façon. Les dossiers d'une autre
+    version, et les compilations que les versions précédentes de Flouto rangeaient sans la
+    forme, ne peuvent plus servir : ils sont supprimés.
+    """
+    import onnxruntime as ort
+
+    home = _coreml_cache(model_path)
+    ours = f"ort{ort.__version__}-"
+    batch, size = shape
+    cache = home / f"{ours}lot{batch}x{size}"
+    try:
+        stale = [d for d in home.iterdir() if d.is_dir() and not d.name.startswith(("perso-", ours))]
+    except OSError:
+        stale = []
+    for old in stale:
+        shutil.rmtree(old, ignore_errors=True)
+    cache.mkdir(parents=True, exist_ok=True)
+    return cache
+
+
+def _providers(device: str, model_path: Path | None = None, shape: tuple[int, int] = (1, 0)) -> list:
     """Fournisseurs d'exécution par ordre de préférence, selon la machine.
 
     - macOS : CoreML (GPU et Neural Engine d'Apple Silicon).
     - Windows : DirectML (tout GPU DirectX 12, dont les Radeon).
     - Sinon, ou en repli : processeur.
+
+    `shape` : (zones par lot, côté de l'entrée) de la session à ouvrir, dont dépend le modèle
+    compilé par CoreML (voir `_coreml_compiled`).
     """
     import onnxruntime as ort
 
@@ -210,7 +244,7 @@ def _providers(device: str, model_path: Path | None = None) -> list:
     chosen: list = []
     if device != "cpu":
         if "CoreMLExecutionProvider" in available and platform.system() == "Darwin":
-            cache = _coreml_cache(model_path)
+            cache = _coreml_compiled(model_path, shape)
             chosen.append(
                 (
                     "CoreMLExecutionProvider",
@@ -259,8 +293,8 @@ class Detector:
         self.crops = make_crops(width, height, spec.input_size, tile_size, tile_overlap, full_pass)
         self.batch = len(self.crops) if spec.dynamic else 1
 
-        providers = _providers(device, model_path)
-        self._providers = providers
+        self.device = device
+        providers = _providers(device, model_path, (self.batch, spec.input_size))
         accelerated = "DmlExecutionProvider" in providers
         try:
             self.session = ort.InferenceSession(
@@ -304,10 +338,7 @@ class Detector:
         whole = self.crops[-1]
         if light and len(self.crops) > 1 and (whole.w, whole.h) == (width, height):
             try:
-                self.light_session = ort.InferenceSession(
-                    str(model_path), self._options(self.provider == "DmlExecutionProvider", batch=1),
-                    providers=self.session.get_providers(),
-                )
+                self.light_session = self._session(model_path, self.provider, 1)
             except Exception as exc:  # noqa: BLE001
                 print(f"Passe allégée indisponible pour {spec.name} ({exc}).", file=sys.stderr)
             if self.light_session is not None and bytes_input:
@@ -317,7 +348,10 @@ class Detector:
         """Nouvelle session pour `path`, sur le même moteur de calcul (`provider`) qu'une autre."""
         import onnxruntime as ort
 
-        providers = ["CPUExecutionProvider"] if provider == "CPUExecutionProvider" else self._providers
+        # Fournisseurs demandés pour CE lot : sur Mac, le dossier des compilations en dépend.
+        providers = ["CPUExecutionProvider"] if provider == "CPUExecutionProvider" else _providers(
+            self.device, self.model_path, (batch, self.spec.input_size)
+        )
         return ort.InferenceSession(
             str(path), self._options(provider == "DmlExecutionProvider", batch=batch), providers=providers
         )
