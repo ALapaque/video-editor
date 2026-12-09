@@ -1589,7 +1589,13 @@ class Engine:
         if not output.name:
             raise ApiError("indiquez un fichier de sortie.")
         if not output.is_absolute():
-            output = export_folder(project) / output
+            folder = export_folder(project)
+            # Le dossier montré dans l'état est gardé d'un état à l'autre (`_placement`). L'export,
+            # lui, le redemande à chaque fois : s'il a changé entre-temps (carte déverrouillée,
+            # dossier devenu protégé), l'état suivant le relit et montre le bon.
+            if self._place is not None and self._place[2] != folder:
+                self._place = None
+            output = folder / output
         if output.suffix.lower() not in (".mp4", ".mov", ".mkv"):
             output = output.with_name(output.name + ".mp4")
         try:

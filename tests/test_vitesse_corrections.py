@@ -577,3 +577,33 @@ def test_export_folder_follows_the_project_when_it_moves(tmp_path, monkeypatch):
     state = engine.state()["project"]
     assert state["export_folder"] == str(moved) and state["notices"] == []
     assert state["default_output"] == "trajet_floute.mp4"
+
+
+def test_export_folder_shown_follows_the_one_the_export_uses(tmp_path, monkeypatch):
+    """Le dossier d'export montré dans l'état est gardé d'un état à l'autre, alors que l'export le
+    redemande à chaque fois : si la carte est déverrouillée entre-temps, préparer l'export suffit
+    pour que l'état suivant montre le dossier où la vidéo floutée ira vraiment."""
+    from pathlib import Path
+
+    from conftest import make_video
+    from flouto import names
+    from flouto.server import Engine
+
+    card = tmp_path / "carte"
+    card.mkdir()
+    video = make_video(card / "trajet.mp4", frames=10, audio=False)
+    real_writable = names.writable
+    monkeypatch.setattr(names, "writable", lambda folder: False if folder == card else real_writable(folder))
+    videos = tmp_path / "Vidéos"
+    videos.mkdir()
+    monkeypatch.setattr(names, "videos_folder", lambda: videos)
+    engine = Engine(None)
+    engine.open_project(video)
+    assert engine.state()["project"]["export_folder"] == str(videos)
+    monkeypatch.setattr(names, "writable", real_writable)  # carte déverrouillée
+    assert engine.state()["project"]["export_folder"] == str(videos)  # pas d'essai d'écriture par état
+    plan = engine.export_plan({"output": "trajet_floute.mp4"})
+    assert Path(plan["output"]).parent == card  # l'export, lui, va à côté de la vidéo
+    project = engine.state()["project"]
+    assert project["export_folder"] == str(card)
+    assert all(n["folder"] == str(card) for n in project["notices"] if n["code"] == "project_elsewhere")
