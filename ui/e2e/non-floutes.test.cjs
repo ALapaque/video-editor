@@ -65,6 +65,51 @@ test("I5 (simple) : après la relecture, les objets plausibles sont proposés av
     assert.match(await page.locator("[data-doubts-done]").innerText(), /Continuer sans les flouter/);
   }));
 
+test("I5 (simple) : un second clic sur « Oui, c'est bon » avant la réponse du moteur ne fait pas sauter la liste", () =>
+  session("simple", async ({ page }) => {
+    // Les réponses du moteur à « Oui, c'est bon » sont retenues dans la page : le second clic
+    // arrive toujours avant la réponse au premier, comme sur une machine lente.
+    await page.evaluate(() => {
+      const real = window.fetch.bind(window);
+      const held = (window.__review = { sent: 0, done: 0, waiting: [] });
+      window.fetch = (input, init) => {
+        if (init?.method !== "PUT" || !/\/api\/review(\?|$)/.test(String(input))) return real(input, init);
+        held.sent++;
+        return new Promise((resolve, reject) => {
+          held.waiting.push(() => real(input, init).then(resolve, reject).finally(() => held.done++));
+        });
+      };
+    });
+    await page.locator("[data-primary]", { hasText: "Regarder la vidéo" }).click();
+    await page.locator("[data-next]").click(); // « Passer à la suite »
+    const ok = page.locator("[data-count=risks] ~ .wiz-actions [data-primary], .wiz-panel [data-primary]", { hasText: "Oui, c'est bon" });
+    const doubts = page.locator("[data-doubt]");
+    const saving = page.locator(".wiz-panel h1", { hasText: "Enregistrer la vidéo" });
+    let alerts = 0;
+    for (;;) {
+      const shown = await until(
+        async () => ((await doubts.count()) === 2 ? "list" : (await saving.count()) ? "saving" : (await ok.count()) ? "alert" : ""),
+        "une alerte, la liste ou l'enregistrement",
+      );
+      assert.notEqual(shown, "saving", "la liste des objets plausibles est proposée avant l'enregistrement");
+      if (shown === "list") break;
+      alerts++;
+      await ok.first().click();
+      await ok.first().click(); // le moteur n'a pas encore répondu au premier clic
+      await page.evaluate(() => window.__review.waiting.splice(0).forEach((go) => go()));
+      await until(() => page.evaluate(() => window.__review.done === window.__review.sent), "le moteur a répondu");
+    }
+    assert.ok(alerts > 0, "le parcours passe bien par au moins une alerte");
+    // la liste reste affichée une fois toutes les réponses arrivées : elle n'est pas remplacée
+    // par l'écran d'enregistrement
+    for (let i = 0; i < 12; i++) {
+      assert.equal(await page.locator("[data-doubts-done]").count(), 1, "la liste des objets plausibles reste proposée");
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 50)));
+    }
+    assert.match(await page.locator("[data-doubts-done]").innerText(), /Continuer sans les flouter/);
+    assert.equal(await page.evaluate(() => window.__review.sent), alerts, "un clic de trop n'envoie pas une seconde demande");
+  }));
+
 test("I5 (avancé) : la phrase dit ce qui n'est pas flouté, la planche des non floutés met les plausibles d'abord", () =>
   session("advanced", async ({ page }) => {
     const note = page.locator("[data-sure-note]");

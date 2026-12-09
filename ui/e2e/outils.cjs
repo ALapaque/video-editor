@@ -84,7 +84,7 @@ async function until(check, what, timeout = 15000) {
     if (last) return last;
     await new Promise((r) => setTimeout(r, 50));
   }
-  throw new Error(`délai dépassé : ${what}`);
+  throw new Error(`délai dépassé : ${typeof what === "function" ? what(last) : what}`);
 }
 
 /** Clique au centre d'une boîte de l'image source (x1, y1, x2, y2), sur le calque du lecteur. */
