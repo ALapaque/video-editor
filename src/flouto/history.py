@@ -100,7 +100,15 @@ def restore(project: pj.Project, snap: dict) -> None:
         for t in auto:
             if t.id in edits:
                 t.disabled, t.forced, t.extend_before_s, t.extend_after_s = edits[t.id]
-        state.tracks = auto + [copy.deepcopy(t) for t in snap["extra"].get(clip_id, [])]
+        # Une piste dessinée ou suivie que l'action annulée n'a pas touchée (contenu exactement
+        # identique) reste telle quelle, sans être recopiée : les zones déjà calculées pour elle
+        # restent valables. Les autres sont des copies neuves de l'instantané, comme avant.
+        live = {t.id: t for t in state.tracks if t.source != "auto"}
+        extra = []
+        for saved in snap["extra"].get(clip_id, []):
+            same = live.pop(saved.id, None)  # chaque piste vivante sert une fois au plus
+            extra.append(same if same is not None and _exact(same) == _exact(saved) else copy.deepcopy(saved))
+        state.tracks = auto + extra
 
 
 class History:

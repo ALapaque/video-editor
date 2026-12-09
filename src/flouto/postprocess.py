@@ -660,15 +660,29 @@ class ZoneIndex:
     rien n'a changé (même objet piste, même contenu exact : observations, contour, prolongations,
     catégorie, numéro) en sont reprises au lieu d'être recalculées, pourvu que les réglages de
     flou et la vidéo soient les mêmes ; sinon tout est recalculé. Le choix des pistes floutées,
-    les couloirs entre pistes et le rangement par seconde sont toujours refaits en entier. L'index
-    obtenu est identique à celui qu'on construirait sans `previous`."""
+    les couloirs entre pistes et le rangement par seconde sont toujours refaits en entier (un
+    couloir au contenu identique reprend lui aussi ses zones). L'index obtenu est identique à
+    celui qu'on construirait sans `previous`.
+
+    `remember` : garder les zones de chaque image demandée (`shaped`) et les reprendre, d'un index
+    au suivant, pour une image dont les zones en jeu sont exactement les mêmes objets (rien n'y a
+    changé). Pour l'aperçu, qui redemande les mêmes images après chaque correction ; l'export,
+    qui lit chaque image une fois, s'en passe."""
+
+    MEMO_MAX = 20_000  # images gardées au plus (`remember`) : quelques dizaines de Mo au pire
 
     def __init__(self, tracks: list[Track], settings: BlurSettings, video: VideoInfo,
-                 previous: ZoneIndex | None = None):
+                 previous: ZoneIndex | None = None, remember: bool = False):
         self.merge = settings.merge_overlaps
         self.context = (astuple(settings), astuple(video))
-        known = previous.known if previous is not None and previous.context == self.context else {}
+        same = previous is not None and previous.context == self.context
+        known = previous.known if same else {}
+        corridors = previous.corridors if same else {}
+        self.memo: dict[float, tuple[tuple[TrackZones, ...], list[Zone]]] | None = None
+        if remember:
+            self.memo = previous.memo if same and previous.memo is not None else {}
         self.known: dict[int, tuple[Track, tuple, TrackZones]] = {}
+        self.corridors: dict[tuple, TrackZones] = {}
         self.items = []
         for t in tracks:
             if not is_blurred(t, settings):
@@ -680,7 +694,12 @@ class ZoneIndex:
             self.known[id(t)] = entry
             self.items.append(entry[2])
         # Couloirs entre une piste perdue et celle qui la reprend (fiche Z2).
-        self.items += [TrackZones(corridor(a, b), settings, video) for a, b in bridges(tracks, settings, video)]
+        for a, b in bridges(tracks, settings, video):
+            way = corridor(a, b)
+            key = _zones_key(way)
+            item = corridors.get(key) or TrackZones(way, settings, video)
+            self.corridors[key] = item
+            self.items.append(item)
         self.bucket = max(1.0, float(1 / video.tb))  # une case par seconde
         self.buckets: dict[int, list[TrackZones]] = {}
         for item in self.items:
@@ -701,8 +720,20 @@ class ZoneIndex:
 
     def shaped(self, pts: float) -> list[Zone]:
         """Zones à flouter à l'instant `pts`, avec leur forme, flous superposés réunis."""
-        zones = [z for item in self.active(pts) if (z := item.shaped(pts)) is not None]
-        return merge_zones(zones) if self.merge and len(zones) > 1 else zones
+        active = self.active(pts)
+        if self.memo is not None:
+            seen = self.memo.get(pts)
+            if seen is not None and len(seen[0]) == len(active) and all(
+                a is b for a, b in zip(seen[0], active, strict=True)
+            ):
+                return list(seen[1])  # mêmes zones en jeu, dans le même ordre : même résultat
+        zones = [z for item in active if (z := item.shaped(pts)) is not None]
+        out = merge_zones(zones) if self.merge and len(zones) > 1 else zones
+        if self.memo is not None:
+            if len(self.memo) >= self.MEMO_MAX:
+                self.memo.clear()
+            self.memo[pts] = (tuple(active), list(out))
+        return out
 
 
 # --- Gêne, flous semblables, zones à ne jamais flouter ----------------------
@@ -938,7 +969,7 @@ def lost_alerts(
             if min(w, h) < SHARP_MIN_PX:
                 continue  # objet déjà trop petit pour être lisible
             lo, hi = next(((a, b) for a, b in spans if a <= at < b), (video.start_pts, video.end_pts))
-            covered = extend[at_end] / float(video.tb) + frame  # flou prolongé, plus une image
+            covered = extend[at_end] / index.tb + frame  # flou prolongé, plus une image
             if (at + covered >= hi - frame) if at_end else (at - covered <= lo):
                 continue  # bord de la zone analysée : le flou va jusqu'au bout
             # Boîte prolongée par le mouvement pendant la prolongation du flou : si elle touche le

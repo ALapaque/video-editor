@@ -675,8 +675,10 @@ class Engine:
             return cached[1]
         project = self.require()
         state = project.analysis.get(clip.id) or pj.ClipAnalysis()
-        # Index d'avant la correction : seules les zones des pistes modifiées sont recalculées.
-        index = ZoneIndex(state.tracks, project.blur_settings, clip.video, cached[1] if cached else None)
+        # Index d'avant la correction : seules les zones des pistes modifiées sont recalculées, et
+        # seules les images où elles jouent sont refaites quand l'aperçu les redemande.
+        index = ZoneIndex(state.tracks, project.blur_settings, clip.video, cached[1] if cached else None,
+                          remember=True)
         self._indexes[clip.id] = (self.version, index)
         return index
 

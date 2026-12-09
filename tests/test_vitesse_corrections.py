@@ -313,11 +313,12 @@ def test_one_correction_recomputes_only_the_changed_track(tmp_path, monkeypatch)
     engine.settle(size)
     engine.state()
     engine.zone_index(clip)
-    # la piste retirée n'a plus de zone ; seuls les couloirs (deux images chacun) sont refaits
+    # la piste retirée n'a plus de zone ; rien d'autre n'est recalculé, sauf un éventuel couloir
+    # nouveau entre ses voisines (les couloirs inchangés reprennent leurs zones)
     assert target.id not in built
+    assert len(built) <= 2
     corridors = len(postprocess.bridges(engine.project.analysis[clip.id].tracks, engine.project.blur_settings,
                                         clip.video))
-    assert len(built) == corridors
     assert summaries == [target.id]
     # un réglage de flou change tout : tout est recalculé
     built.clear()
@@ -326,6 +327,42 @@ def test_one_correction_recomputes_only_the_changed_track(tmp_path, monkeypatch)
     blurred = [t for t in engine.project.analysis[clip.id].tracks
                if postprocess.is_blurred(t, engine.project.blur_settings)]
     assert len(built) == len(blurred) + corridors
+
+
+def test_preview_recomputes_only_the_images_where_the_correction_plays(tmp_path, monkeypatch):
+    """L'aperçu redemande les zones de l'endroit affiché après chaque correction : seules les
+    images où la piste corrigée était en jeu sont refaites, et le résultat est celui d'un calcul
+    complet (voir aussi le test de propriété ci-dessus)."""
+    engine, clip, _ = long_engine(tmp_path, 12)
+    last = clip.video.frames - 1
+    calls = []
+    real = postprocess.TrackZones.shaped
+
+    def counted(self, pts):
+        calls.append((self.track.id, pts))
+        return real(self, pts)
+
+    monkeypatch.setattr(postprocess.TrackZones, "shaped", counted)
+    first = engine.zones(clip.id, 0, last)
+    full = len(calls)
+    calls.clear()
+    assert engine.zones(clip.id, 0, last) == first and calls == []  # rien n'a changé
+    index = engine.zone_index(clip)
+    autos = sorted((i for i in index.items if i.track.source == "auto"), key=lambda i: i.end - i.start)
+    target = autos[len(autos) // 2]  # un flou de durée moyenne
+    played = {k for k in range(last + 1) if target in index.active(clip.video.start_pts + k * int(clip.video.frame_pts))}
+    size = engine.begin("flou retiré")
+    engine.delete_track(clip.id, target.track.id)
+    engine.settle(size)
+    after = engine.zones(clip.id, 0, last)
+    frame = int(clip.video.frame_pts)
+    redone = {(pts - clip.video.start_pts) // frame for _, pts in calls}
+    assert played and played <= redone  # les images de la piste retirée sont bien refaites
+    assert len(calls) < full / 3  # et presque rien d'autre (un couloir peut naître entre ses voisines)
+    fresh = postprocess.ZoneIndex(engine.project.analysis[clip.id].tracks, engine.project.blur_settings, clip.video)
+    for k in range(last + 1):
+        expected = [[*z.box, z.shape, z.radius, z.kind, z.track_id] for z in fresh.shaped(clip.video.start_pts + k * frame)]
+        assert [e[:8] for e in after["frames"].get(k, [])] == expected, k
 
 
 # --- Annuler / rétablir (étape d) --------------------------------------------------------------
@@ -348,6 +385,32 @@ def test_undo_then_redo_gives_back_exactly_the_same_project(tmp_path, seed):
         assert pj.dumps(engine.project) == after, label
         checked += 1
     assert checked >= 10
+
+
+def test_undo_keeps_the_drawn_tracks_it_did_not_touch(tmp_path):
+    """Annuler un retrait ne recopie pas l'objet suivi resté identique : ses zones déjà calculées
+    servent encore. Une piste dessinée que l'action avait modifiée est, elle, remise depuis
+    l'instantané."""
+    engine, clip, _ = long_engine(tmp_path, 6)
+    tracks = engine.project.analysis[clip.id].tracks
+    follow = next(t for t in tracks if t.source == "tracker")
+    manual = next(t for t in tracks if t.source == "manual")
+    auto = next(t for t in tracks if t.source == "auto" and not t.disabled)
+    for body in ({"clip": clip.id, "id": auto.id, "disabled": True},
+                 {"clip": clip.id, "id": manual.id, "span": [0.5, 1.0]}):
+        size = engine.begin("correction")
+        engine.patch_track(body)
+        engine.settle(size)
+    moved = pj.dumps(engine.project)
+    engine.step(False)  # remet le flou dessiné
+    engine.step(False)  # remet le flou retiré
+    tracks = engine.project.analysis[clip.id].tracks
+    assert next(t for t in tracks if t.source == "tracker") is follow
+    restored = next(t for t in tracks if t.source == "manual")
+    assert restored is not manual and restored.obs != manual.obs
+    engine.step(True)
+    engine.step(True)
+    assert pj.dumps(engine.project) == moved
 
 
 def test_undo_steps_share_what_did_not_change(tmp_path):
