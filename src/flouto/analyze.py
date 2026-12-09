@@ -281,8 +281,9 @@ def make_detect_fn(project: pj.Project, clip: pj.Clip, device: str) -> tuple[Det
 CHECKPOINT_S = 60.0
 # Erreurs de lecture tolérées dans un même passage (vidéo abîmée) avant d'abandonner.
 MAX_UNREADABLE = 2000
-NEAR_MISSING_NOTE = ("Le contrôle « personne ou véhicule proche sans flou » n'a pas tourné : son modèle n'est "
-                     "pas encore sur cet ordinateur (il se télécharge avec les autres modèles).")
+NEAR_MISSING_NOTE = ("Le contrôle « personne ou véhicule proche sans flou » n'a pas tourné : son modèle n'a pas "
+                     "pu être téléchargé sur cet ordinateur. Il le sera à la prochaine analyse, avec une "
+                     "connexion à Internet.")
 UNREADABLE_REASON = ("images illisibles (vidéo abîmée) : sautées par l'analyse, vérifiez les images "
                      "autour de ce passage")
 
@@ -823,6 +824,21 @@ def _confirm_clip(project: pj.Project, clip: pj.Clip, device: str, detect: Detec
     return True
 
 
+def fetch_near_model() -> None:
+    """Fait venir le modèle du filet « personne ou véhicule proche » (fiche Z5) avec ceux de la
+    détection, au début de l'analyse. Sans cela il n'arrivait qu'après la première analyse (avec
+    la contre-vérification, et seulement s'il y avait des objets douteux) : sur une installation
+    neuve, le filet ne tournait pas pour la première vidéo, voire jamais. Sans réseau, l'analyse
+    continue sans ce filet et le dit (`NEAR_MISSING_NOTE`)."""
+    if context.near_model_ready():
+        return
+    try:
+        ensure_model(get_spec("yolox-s", "context"))
+    except (OSError, RuntimeError) as exc:
+        print(f"Modèle des personnes et des véhicules indisponible ({exc}) : le filet « proche sans "
+              "flou » ne tournera pas pendant cette analyse.", file=sys.stderr)
+
+
 def analyze_project(project: pj.Project, device: str = "auto", detect_fn: DetectFn | None = None) -> bool:
     """Analyse tout ce qui manque dans le projet. Renvoie False si l'analyse a été interrompue."""
     settings = project.analysis_settings
@@ -868,6 +884,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
         detect = detect_fn
         if detect is None:
             detect, notes = make_detect_fn(project, clip, device)
+            fetch_near_model()  # avec les modèles de la détection, jamais au milieu d'une passe
             print(f"{clip.id} ({clip.path}) : {video.width}x{video.height}, {float(video.fps_fraction):.2f} i/s")
             print("\n".join(notes))
         total = round(intervals.total(todo) * video.tb * video.fps_fraction)
@@ -933,7 +950,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             for line in lines:
                 _log.info("Analyse %s : %s", clip.id, line.strip())
         if progress.done and detect_fn is None and not context.near_model_ready() and NEAR_MISSING_NOTE not in later_notes:
-            later_notes.append(NEAR_MISSING_NOTE)  # filet Z5 pas lancé : on le dit, sans télécharger
+            later_notes.append(NEAR_MISSING_NOTE)  # filet Z5 pas lancé (modèle resté introuvable) : on le dit
         if not complete:
             break
         if detect_fn is None and not _confirm_clip(project, clip, device, detect):

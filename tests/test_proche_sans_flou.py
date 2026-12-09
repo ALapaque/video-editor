@@ -163,3 +163,33 @@ def test_near_objects_maps_the_whole_image_back(monkeypatch):
     # Vue carrée de 1920 px centrée sur l'image : 420 px de bande au-dessus de l'image.
     assert abs(row[2] - (200 / k - 420)) < 1.0 and abs(row[4] - (350 / k - 420)) < 1.0
     assert abs(row[1] - 270 / k) < 1.0
+
+
+def test_the_net_model_comes_with_the_detection_models_before_the_first_frame(tmp_path, monkeypatch):
+    """Installation neuve : le modèle du filet est demandé au début de l'analyse, avant toute image.
+    Avant, il n'arrivait qu'après la première analyse (avec la contre-vérification, et seulement
+    s'il y avait des objets douteux) : le filet ne tournait pas pour la première vidéo."""
+    from flouto import analyze
+    from flouto.models import DownloadError
+
+    detector = FakeDetector()
+    asked = []
+    monkeypatch.setattr(context, "near_model_ready", lambda: False)
+    monkeypatch.setattr(analyze, "make_detect_fn", lambda project, clip, device: (detector, ["essai"]))
+    monkeypatch.setattr(analyze, "ensure_model", lambda spec: asked.append((spec.name, detector.calls)))
+    first = tmp_path / "a"
+    first.mkdir()
+    project = make_project(first, make_video(first / "v.mp4", frames=30, audio=False))
+    assert analyze_project(project)
+    assert asked == [("yolox-s", 0)]  # demandé une fois, avant la première image
+
+    # Sans réseau : l'analyse se fait quand même, sans ce filet, et le dit.
+    def offline(spec):
+        raise DownloadError("pas de réseau")
+
+    monkeypatch.setattr(analyze, "ensure_model", offline)
+    second = tmp_path / "b"
+    second.mkdir()
+    project = make_project(second, make_video(second / "v.mp4", frames=30, audio=False))
+    assert analyze_project(project)
+    assert project.analysis["c1"].tracks and analyze.NEAR_MISSING_NOTE in project.notes

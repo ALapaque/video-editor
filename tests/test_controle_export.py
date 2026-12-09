@@ -202,6 +202,30 @@ def test_a_failed_check_never_fails_the_export(analysed, tmp_path, monkeypatch):
     assert result["code"] == "check_failed" and "relu" in result["message"]
 
 
+def test_a_check_cut_short_never_says_that_nothing_was_found(analysed, tmp_path):
+    """Lecture ou détection qui casse en route (carte graphique, fichier) : seules les premières
+    images ont été regardées. Avant, le contrôle concluait « aucun visage ni plaque net retrouvé »."""
+
+    class Breaks(FakeDetector):
+        def __call__(self, rgb):
+            if self.calls == 2:
+                raise RuntimeError("panne")
+            return super().__call__(rgb)
+
+    out = tmp_path / "floute.mp4"
+    render_project(analysed, out, encoder="software")
+    result = verify.check_export(analysed, out, export_seconds=1.0, detect=Breaks())
+    assert result["code"] == "check_failed" and result["looked"] == 2, result
+    assert "interrompu avant la fin" in result["message"] and "aucun visage" not in result["message"]
+    # Ce qui a été trouvé avant la panne reste signalé, et la phrase dit que le contrôle est incomplet.
+    _shift(analysed, 200)
+    out = tmp_path / "decale.mp4"
+    render_project(analysed, out, encoder="software")
+    result = verify.check_export(analysed, out, export_seconds=1.0, detect=Breaks())
+    assert result["code"] == "check_found" and result["found"], result
+    assert "arrêté avant la fin" in result["message"]
+
+
 def test_fully_blurred_images_of_a_damaged_video_are_not_a_defect(tmp_path):
     # Image entièrement floutée (passage illisible d'une vidéo abîmée) : rien n'y est détecté.
     project = make_project(tmp_path, make_video(tmp_path / "v.mp4", audio=False))

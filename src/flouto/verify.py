@@ -250,6 +250,7 @@ def check_export(
     looked = 0
     step = CHECK_MIN_STEP_S
     bar: Progress | None = None
+    cut = False  # lecture ou détection interrompue avant la fin de la vidéo
     try:
         with av.open(str(output)) as container:
             stream = container.streams.video[0]
@@ -293,6 +294,7 @@ def check_export(
                                    stream=stream, backward=True)
                     frames = container.decode(stream)
     except Exception:  # noqa: BLE001 - lecture interrompue : on dit ce qui a été regardé
+        cut = True
         if bar is not None:
             bar.clear()
         if not looked:
@@ -309,7 +311,16 @@ def check_export(
         shown = ", ".join(f"{t:.1f} s".replace(".", ",") for t in times[:5]) + (" …" if len(times) > 5 else "")
         message = (f"Attention : dans la vidéo exportée, {len(found)} visage(s) ou plaque(s) restent "
                    f"nettement reconnaissables (à {shown}){besides}. Vérifiez ces instants avant de publier{cost}.")
+        if cut:
+            message += " Le contrôle s'est arrêté avant la fin de la vidéo : le reste n'a pas été regardé."
         code = "check_found"
+    elif cut:
+        # Rien trouvé, mais la vidéo n'a pas été regardée jusqu'au bout : ce n'est pas « rien à
+        # signaler » (panne de la détection ou de la lecture en cours de route).
+        result = failed(f"Contrôle de la vidéo exportée interrompu avant la fin{cost} : rien de net n'a été "
+                        "trouvé jusque-là, mais le reste de la vidéo n'a pas été regardé.", export_seconds, started)
+        result.update(chosen=len(kept), looked=looked, step_s=round(step, 2))
+        return result
     else:
         message = f"Vidéo exportée contrôlée : aucun visage ni plaque net retrouvé{besides}{cost}."
         code = "check_clean"
