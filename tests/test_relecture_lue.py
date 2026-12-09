@@ -118,8 +118,11 @@ def test_redo_forgets_what_was_seen_and_a_late_done_is_refused(tmp_path):
     sweep = _send(engine, project, clip, (0, 2.0), run=old_run)
     assert sweep["done"] is False and sweep["redo"] == 3
     assert "seen" not in pj.load(project.path).sweep
+    # relecture refaite à moitié : toujours « à refaire »
+    sweep = _send(engine, project, clip, (0, 1.0))
+    assert sweep["done"] is False and sweep["redo"] == 3
     # la relecture refaite avec la nouvelle règle : faite, « à refaire » disparaît
-    sweep = _send(engine, project, clip, (0, 2.0))
+    sweep = _send(engine, project, clip, (1.0, 2.0))
     assert sweep["done"] is True and "redo" not in sweep
 
 
