@@ -451,6 +451,38 @@ function focusIds(clipId: string): Set<number> | null {
   return f && f.clip === clipId && f.ids.length ? new Set(f.ids) : null;
 }
 
+// Flous de l'image affichée pas encore connus (chargement, ou moteur injoignable) : l'aperçu le dit
+// sur l'image au lieu de laisser croire qu'il n'y a aucun flou. Rien pendant la première demi-seconde,
+// pour ne pas clignoter à chaque nouveau morceau pendant une lecture normale.
+const NOTE_AFTER_MS = 500;
+const NOTE_UNAVAILABLE_MS = 4000; // attente au-delà de laquelle on parle d'aperçu indisponible
+let pendingSince = 0;
+let noteTimer = 0;
+const noteClock = ref(0);
+function zonesPending(pending: boolean): void {
+  if (pending && !pendingSince) pendingSince = performance.now();
+  if (!pending) pendingSince = 0;
+  noteClock.value = performance.now();
+  const waiting = pendingSince > 0 || state.zonesUnavailable;
+  if (waiting && !noteTimer) noteTimer = window.setInterval(() => (noteClock.value = performance.now()), 250);
+  if (!waiting && noteTimer) {
+    window.clearInterval(noteTimer);
+    noteTimer = 0;
+  }
+}
+/** "" : rien à dire ; "loading" : flous en cours de chargement ; "unavailable" : aperçu indisponible. */
+const zonesNote = computed<"" | "loading" | "unavailable">(() => {
+  const now = noteClock.value;
+  if (state.preview === "off") return "";
+  if (state.zonesUnavailable) return "unavailable";
+  if (!pendingSince) return "";
+  const waited = now - pendingSince;
+  if (waited >= NOTE_UNAVAILABLE_MS) return "unavailable";
+  return waited >= NOTE_AFTER_MS ? "loading" : "";
+});
+// échec ou reprise du chargement des flous, sans nouvelle image dessinée : la mention suit
+watch(() => state.zonesUnavailable, () => zonesPending(pendingSince > 0));
+
 function draw(): void {
   const el = video.value;
   const cv = canvas.value;
@@ -475,7 +507,9 @@ function draw(): void {
   const u = 1 / view.s;
   const k = rect.width / s.clip.width;
   const top = -view.y / view.s; // haut de la partie visible, dans le repère du dessin
-  let zones = state.preview === "off" ? [] : (zonesSteady(s.clip.id, state.frame, draw) ?? []);
+  const known = state.preview === "off" ? [] : zonesSteady(s.clip.id, state.frame, draw);
+  zonesPending(known === undefined);
+  let zones = known ?? [];
   if (hiding.size) zones = zones.filter((z) => !hiding.has(`${s.clip.id}:${z[7]}`));
   // relecture : le flou qui passe sous la souris immobile ressort, lui aussi
   if (state.clickRemoves && state.playing && pointer) hoverAt(pointer.x, pointer.y);
@@ -1078,6 +1112,7 @@ onBeforeUnmount(() => {
   if (props.simple) playback.open = false;
   observer.disconnect();
   window.cancelAnimationFrame(pulseFrame);
+  window.clearInterval(noteTimer);
   const el = video.value as (HTMLVideoElement & { cancelVideoFrameCallback?: (id: number) => void }) | undefined;
   el?.cancelVideoFrameCallback?.(frameCallback);
 });
@@ -1154,6 +1189,11 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
             ref="canvas" :data-dropped="state.showDropped ? droppedCount : undefined"
             @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp" @pointerleave="pointerLeave" @auxclick.prevent
           ></canvas>
+          <!-- flous de cette image pas encore connus : ne pas laisser croire qu'il n'y en a aucun -->
+          <div v-if="clip.proxy && zonesNote" class="zones-note" role="status" :data-zones-note="zonesNote">
+            <template v-if="zonesNote === 'loading'"><span class="spinner small"></span>Flous en cours de chargement…</template>
+            <template v-else><Icon name="alert" :size="14" />Aperçu des flous indisponible</template>
+          </div>
           <div v-if="!clip.proxy" class="veil"><span class="spinner"></span>Préparation de l'aperçu de ce clip…</div>
           <!-- assistant : pas de barre de commandes, la capture apparaît au survol dans le coin de l'image -->
           <button
@@ -1374,6 +1414,12 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
   background: rgba(13, 14, 16, .88); border: 1px solid var(--accent-line); border-radius: 999px; font-size: 13.5px; white-space: nowrap;
 }
 .hidden-chip .icon { color: var(--accent); }
+.zones-note {
+  position: absolute; z-index: 2; left: 50%; top: 10px; transform: translateX(-50%); display: flex; align-items: center; gap: 7px;
+  height: 28px; padding: 0 11px; max-width: calc(100% - 20px); pointer-events: none;
+  background: rgba(13, 14, 16, .82); border: 1px solid var(--line-strong); border-radius: 999px; font-size: 12.5px; white-space: nowrap;
+}
+.zones-note .icon { color: var(--accent); }
 .hidden-chip button.small { height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12.5px; }
 .remove-ask {
   position: absolute; z-index: 3; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(380px, calc(100% - 24px));
