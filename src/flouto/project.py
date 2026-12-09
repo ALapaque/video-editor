@@ -365,7 +365,11 @@ def _spans(value: object) -> list[list[float]]:
 def read_sweep(value: object) -> dict:
     """`sweep` d'un fichier projet, de n'importe quelle version (jamais d'erreur)."""
     doc = value if isinstance(value, dict) else {}
-    out: dict = {"position": float(doc.get("position", 0.0)), "done": bool(doc.get("done", False))}
+    try:
+        position = float(doc.get("position", 0.0))
+    except (TypeError, ValueError):
+        position = 0.0
+    out: dict = {"position": position if math.isfinite(position) else 0.0, "done": bool(doc.get("done", False))}
     if isinstance(doc.get("seen"), dict):
         out["seen"] = {str(k): _spans(v)[:SWEEP_MAX_SPANS] for k, v in doc["seen"].items()}
     if isinstance(doc.get("run"), str):

@@ -154,3 +154,23 @@ def test_bad_sweep_values_never_break_reading(tmp_path):
     again = pj.load(project.path)
     assert again.sweep == {"position": 1.0, "done": True, "seen": {clip.id: [], "c9": []}}
     assert Engine(again).state()["project"]["sweep"]["done"] is False
+    # position illisible : le projet s'ouvre quand même, la relecture repart du début
+    for bad in (None, "plus loin", [3], float("nan")):
+        assert pj.read_sweep({"position": bad, "done": True}) == {"position": 0.0, "done": True}
+
+
+def test_removed_blurs_do_not_reset_a_sweep_that_is_no_longer_complete(tmp_path):
+    """Relecture faite, puis montage rallongé : elle n'est plus faite, il reste le passage ajouté.
+    Des flous retirés en nombre à ce moment-là ne l'effacent pas : ce qui a été regardé reste
+    acquis, et seul le passage ajouté reste à regarder."""
+    project, clip = _project(tmp_path, blurs=4)
+    project.timeline = [pj.Segment(clip.id, 0.0, 1.0)]
+    engine = Engine(project)
+    assert _send(engine, project, clip, (0, 1.0))["done"] is True
+    project.timeline = [pj.Segment(clip.id, 0.0, 2.0)]
+    assert engine.state()["project"]["sweep"]["done"] is False
+    engine.patch_track({"clip": clip.id, "ids": [1, 2, 3], "disabled": True})
+    sweep = engine.state()["project"]["sweep"]
+    assert sweep["done"] is False and "redo" not in sweep
+    assert sweep["seen"] == {clip.id: [[0.0, 1.0]]} and abs(sweep["left"] - 1.0) < 1e-6
+    assert _send(engine, project, clip, (1.0, 2.0))["done"] is True

@@ -331,7 +331,10 @@ def sweep_watch(engine: Engine, project: pj.Project) -> None:
     faite. Appelé à chaque état ; la référence (le plus grand nombre de flous appliqués vu depuis
     que la relecture est faite) est gardée par le moteur, pas dans le projet."""
     sweep = project.sweep
-    if not sweep.get("done"):
+    # Faite sur le montage actuel (et non d'après le « done » enregistré, qui date du dernier envoi
+    # de l'interface) : après un montage rallongé, la relecture n'est plus faite, et des retraits ne
+    # doivent pas effacer ce qui a déjà été regardé.
+    if not pj.sweep_covered(project):
         engine._sweep_applied = None  # « redo » reste, tant que la relecture n'est pas refaite
         return
     sweep.pop("redo", None)
