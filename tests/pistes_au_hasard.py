@@ -9,8 +9,6 @@ import numpy as np
 
 from flouto import project as pj
 
-STEP = 512  # PTS par image du clip fictif (`video_info` : 1/15360, 30 i/s)
-
 
 def _box(rng, w, h, cx, cy, size):
     return [round(cx - size, 1), round(cy - size * 0.8, 1), round(cx + size, 1), round(cy + size * 0.8, 1)]
@@ -18,7 +16,7 @@ def _box(rng, w, h, cx, cy, size):
 
 def random_track(rng: np.random.Generator, tid: int, video: pj.VideoInfo, start: int | None = None,
                  near: list[float] | None = None, length: int | None = None) -> pj.Track:
-    frames = video.frames
+    frames, step = video.frames, int(video.frame_pts)
     length = length or int(rng.choice([1, 2, 3, int(rng.integers(4, 80))]))
     start = int(rng.integers(0, max(1, frames - length))) if start is None else start
     if near is None:
@@ -32,7 +30,7 @@ def random_track(rng: np.random.Generator, tid: int, video: pj.VideoInfo, start:
     obs = []
     k = start
     while len(obs) < length and k < frames:
-        obs.append([video.start_pts + k * STEP, *_box(rng, video.width, video.height, cx, cy, size),
+        obs.append([video.start_pts + k * step, *_box(rng, video.width, video.height, cx, cy, size),
                     round(float(np.clip(base + rng.normal(0, 0.1), 0.01, 0.99)), 3)])
         cx, cy = cx + vx + rng.normal(0, 1.5), cy + vy + rng.normal(0, 1.5)
         k += int(rng.choice([1, 1, 1, 2, 3]))  # trous de détection, comblés par interpolation
@@ -54,7 +52,7 @@ def random_track(rng: np.random.Generator, tid: int, video: pj.VideoInfo, start:
 
 def random_tracks(rng: np.random.Generator, video: pj.VideoInfo, count: int = 40) -> list[pj.Track]:
     tracks: list[pj.Track] = []
-    tid = 1
+    tid, step = 1, int(video.frame_pts)
     while len(tracks) < count:
         t = random_track(rng, tid, video)
         tracks.append(t)
@@ -63,7 +61,7 @@ def random_tracks(rng: np.random.Generator, video: pj.VideoInfo, count: int = 40
         if rng.random() < 0.3 and t.obs:
             last = t.obs[-1]
             gap = int(rng.integers(4, 70))
-            start = int((last[0] - video.start_pts) // STEP) + gap
+            start = int((last[0] - video.start_pts) // step) + gap
             if start < video.frames - 2:
                 b = random_track(rng, tid, video, start=start, near=last[1:5], length=int(rng.integers(2, 40)))
                 b.kind, b.disabled, b.forced = t.kind, False, False
@@ -73,7 +71,7 @@ def random_tracks(rng: np.random.Generator, video: pj.VideoInfo, count: int = 40
                 tid += 1
     # Un objet suivi (avec, parfois, un contour précis) et une zone tracée à la main.
     span = [video.start_pts, video.end_pts]
-    follow = [[video.start_pts + k * STEP, 400.0 + (k % 7), 300.0 + (k % 5), 700.0 + (k % 7), 520.0 + (k % 5), 0.8]
+    follow = [[video.start_pts + k * step, 400.0 + (k % 7), 300.0 + (k % 5), 700.0 + (k % 7), 520.0 + (k % 5), 0.8]
               for k in range(0, video.frames, int(rng.integers(1, 4)))]
     outline = None
     if rng.random() < 0.6:
@@ -81,7 +79,7 @@ def random_tracks(rng: np.random.Generator, video: pj.VideoInfo, count: int = 40
     tracks.append(pj.Track(tid, "dash", follow, source="tracker", label="compteur", span=span, outline=outline))
     tid += 1
     t0 = int(rng.integers(0, video.frames // 2))
-    tracks.append(pj.Track(tid, "manual", [[video.start_pts + t0 * STEP, 10.0, 10.0, 90.0, 60.0, 1.0],
-                                           [video.start_pts + (t0 + 40) * STEP, 30.0, 20.0, 120.0, 90.0, 1.0]],
+    tracks.append(pj.Track(tid, "manual", [[video.start_pts + t0 * step, 10.0, 10.0, 90.0, 60.0, 1.0],
+                                           [video.start_pts + (t0 + 40) * step, 30.0, 20.0, 120.0, 90.0, 1.0]],
                            source="manual"))
     return tracks

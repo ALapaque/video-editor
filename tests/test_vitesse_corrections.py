@@ -6,6 +6,8 @@ périmé ou un calcul « presque pareil », c'est un flou absent de la vidéo ex
 
 from __future__ import annotations
 
+import contextlib
+
 import numpy as np
 import pytest
 
@@ -56,8 +58,18 @@ def test_smoothing_gives_exactly_the_same_boxes_as_before():
 def _all_zones(index: postprocess.ZoneIndex, video: pj.VideoInfo) -> list:
     out = []
     for k in range(video.frames):
-        pts = video.start_pts + k * 512
+        pts = video.start_pts + k * int(video.frame_pts)
         out.append((index.zones(pts), index.shaped(pts)))
+    return out
+
+
+def _raw_boxes(index: postprocess.ZoneIndex, video: pj.VideoInfo) -> list:
+    """Ce que montre l'index des objets non floutés : boîtes brutes interpolées, image par image."""
+    out = []
+    for k in range(video.frames):
+        pts = video.start_pts + k * int(video.frame_pts)
+        out.append([(item.track.id, item.track.kind, item.raw_box(pts), item.observation(pts))
+                    for item in index.active(pts)])
     return out
 
 
@@ -110,3 +122,167 @@ def test_lost_alerts_are_the_same_as_with_the_full_scan(video_info, seed, monkey
     monkeypatch.setattr(postprocess, "_continued", _old_continued)
     assert postprocess.lost_alerts(tracks, video_info, settings) == new
     assert postprocess.build_review("c1", tracks, video_info, settings=settings) == review
+
+
+# --- Corrections tirées au hasard sur un projet ouvert dans le moteur -------------------------
+
+
+def long_engine(tmp_path, seed: int, count: int = 40):
+    """Moteur ouvert sur un projet de 300 images (1920 × 1080) aux pistes tirées au hasard."""
+    from dataclasses import replace
+
+    from conftest import make_project, make_video
+    from flouto.analyze import refresh_review
+    from flouto.server import Engine
+
+    video = make_video(tmp_path / "clip.mp4", frames=10, audio=False)
+    project = make_project(tmp_path, video)
+    clip = project.clips[0]
+    v = clip.video
+    clip.video = replace(v, width=1920, height=1080, frames=300, end_pts=v.start_pts + 300 * int(v.frame_pts))
+    rng = np.random.default_rng(seed)
+    project.analysis[clip.id] = pj.ClipAnalysis(
+        signature=project.analysis_settings.signature(), analyzed=[[clip.video.start_pts, clip.video.end_pts]],
+        tracks=random_tracks(rng, clip.video, count),
+    )
+    refresh_review(project)
+    pj.save(project)
+    return Engine(project), clip, rng
+
+
+def random_correction(engine, clip, rng) -> str:
+    """Une correction tirée au hasard, faite comme la fait l'interface (mémorisée pour Annuler)."""
+    from flouto.server import ApiError
+
+    project = engine.project
+    tracks = project.analysis[clip.id].tracks
+    v = clip.video
+    pick = lambda items: items[int(rng.integers(len(items)))]  # noqa: E731
+    autos = [t for t in tracks if t.source == "auto"]
+    drawn = [t for t in tracks if t.source != "auto"]
+    roll = rng.random()
+    if roll < 0.2:
+        action = ("retirer", lambda: engine.delete_track(clip.id, pick(tracks).id))
+    elif roll < 0.32:
+        off = [t for t in autos if t.disabled] or autos
+        action = ("remettre", lambda: engine.patch_track({"clip": clip.id, "id": pick(off).id, "disabled": False}))
+    elif roll < 0.4:
+        action = ("forcer", lambda: engine.patch_track(
+            {"clip": clip.id, "ids": [pick(autos).id, pick(autos).id], "forced": bool(rng.random() < 0.7)}))
+    elif roll < 0.47:
+        action = ("prolonger", lambda: engine.patch_track(
+            {"clip": clip.id, "id": pick(tracks).id, "extend_after_s": float(rng.choice([0.0, 0.8, 2.0]))}))
+    elif roll < 0.57 and drawn:
+        t = pick(drawn)
+        a = float(rng.uniform(0, v.duration_s * 0.6))
+        action = ("déplacer", lambda: engine.patch_track(
+            {"clip": clip.id, "id": t.id, "span": [a, a + float(rng.uniform(0.3, 4.0))]}))
+    elif roll < 0.65:
+        a = float(rng.uniform(0, v.duration_s * 0.8))
+        x, y = float(rng.uniform(0, 1700)), float(rng.uniform(0, 900))
+        manual = [t for t in tracks if t.source == "manual"]
+        body = {"clip": clip.id, "keyframes": [[a, x, y, x + 120, y + 80], [a + 1.5, x + 40, y + 10, x + 160, y + 90]]}
+        if manual and rng.random() < 0.5:
+            body["id"] = pick(manual).id
+        action = ("dessiner", lambda: engine.save_manual(body))
+    elif roll < 0.75:
+        key, value = pick([("margin", float(rng.choice([0.1, 0.2, 0.35]))),
+                           ("face_min_score", float(rng.choice([0.3, 0.45, 0.6]))),
+                           ("plate_min_score", float(rng.choice([0.3, 0.5]))),
+                           ("smooth", bool(rng.random() < 0.5)), ("merge_overlaps", bool(rng.random() < 0.5)),
+                           ("extend_s", float(rng.choice([0.3, 0.6]))), ("min_hits", int(rng.choice([1, 2, 3]))),
+                           ("face_shape", str(rng.choice(["ellipse", "rect", "rounded"])))])
+        action = ("réglage", lambda: engine.set_settings({"blur": {key: value}}))
+    elif roll < 0.8:
+        x, y = float(rng.uniform(0, 1500)), float(rng.uniform(0, 800))
+        action = ("zone ignorée", lambda: engine.add_ignore_zone(
+            {"clip": clip.id, "box": [x, y, x + float(rng.uniform(100, 500)), y + float(rng.uniform(100, 400))]}))
+    elif roll < 0.84 and project.ignore.get(clip.id):
+        action = ("zone rendue", lambda: engine.remove_ignore_zone(clip.id, 0))
+    elif roll < 0.94:
+        action = ("annuler", lambda: engine.step(False))
+    else:
+        action = ("rétablir", lambda: engine.step(True))
+    label, work = action
+    if label in ("annuler", "rétablir"):
+        with contextlib.suppress(ApiError):  # rien à annuler ou à rétablir
+            work()
+        return label
+    size = engine.begin(label)
+    try:
+        work()
+    except ApiError:
+        engine.settle(size, failed=True)
+        return label + " (refusé)"
+    engine.settle(size)
+    return label
+
+
+def fresh_indexes(engine, clip):
+    """Index reconstruits de zéro, comme le fait l'export (`render.py`)."""
+    from dataclasses import replace
+
+    project = engine.project
+    tracks = project.analysis[clip.id].tracks
+    settings = project.blur_settings
+    dropped = [t for t in tracks if not t.disabled and postprocess.below_min_score(t, settings)]
+    return (postprocess.ZoneIndex(tracks, settings, clip.video),
+            postprocess.ZoneIndex(dropped, replace(settings, face_min_score=0.0, plate_min_score=0.0), clip.video))
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_incremental_indexes_equal_indexes_rebuilt_from_scratch(tmp_path, seed):
+    """Après toute suite de corrections (retirer, remettre, déplacer, annuler, rétablir, changer un
+    réglage…), les zones du moteur, construites pas à pas, sont exactement celles d'un index
+    reconstruit de zéro, couloirs entre pistes compris, image par image."""
+    engine, clip, rng = long_engine(tmp_path, seed)
+    done, corridors = [], 0
+    for _ in range(30):
+        done.append(random_correction(engine, clip, rng))
+        engine.state()
+        index, dropped = engine.zone_index(clip), engine.dropped_index(clip)
+        fresh, fresh_dropped = fresh_indexes(engine, clip)
+        assert _all_zones(index, clip.video) == _all_zones(fresh, clip.video), done
+        assert _raw_boxes(dropped, clip.video) == _raw_boxes(fresh_dropped, clip.video), done
+        tracks = engine.project.analysis[clip.id].tracks
+        corridors += len(postprocess.bridges(tracks, engine.project.blur_settings, clip.video))
+        # résumés des pistes de l'état : ceux d'un calcul complet
+        docs = engine.state()["project"]["tracks"][clip.id]
+        assert docs == [engine._track_json(t, clip) for t in tracks], done
+    assert corridors > 0  # des pistes reliées par un couloir étaient bien en jeu
+    assert {"retirer", "annuler", "réglage"} <= {d.split(" (")[0] for d in done}
+
+
+def test_one_correction_recomputes_only_the_changed_track(tmp_path, monkeypatch):
+    engine, clip, _ = long_engine(tmp_path, 11)
+    engine.state()
+    engine.zone_index(clip)
+    built, summaries = [], []
+    real_init, real_json = postprocess.TrackZones.__init__, engine._track_json
+
+    def counting_init(self, track, *args, **kwargs):
+        built.append(track.id)
+        real_init(self, track, *args, **kwargs)
+
+    monkeypatch.setattr(postprocess.TrackZones, "__init__", counting_init)
+    monkeypatch.setattr(engine, "_track_json", lambda t, c: summaries.append(t.id) or real_json(t, c))
+    target = next(t for t in engine.project.analysis[clip.id].tracks
+                  if t.source == "auto" and postprocess.is_blurred(t, engine.project.blur_settings))
+    size = engine.begin("flou retiré")
+    engine.delete_track(clip.id, target.id)
+    engine.settle(size)
+    engine.state()
+    engine.zone_index(clip)
+    # la piste retirée n'a plus de zone ; seuls les couloirs (deux images chacun) sont refaits
+    assert target.id not in built
+    corridors = len(postprocess.bridges(engine.project.analysis[clip.id].tracks, engine.project.blur_settings,
+                                        clip.video))
+    assert len(built) == corridors
+    assert summaries == [target.id]
+    # un réglage de flou change tout : tout est recalculé
+    built.clear()
+    engine.set_settings({"blur": {"margin": 0.3}})
+    engine.zone_index(clip)
+    blurred = [t for t in engine.project.analysis[clip.id].tracks
+               if postprocess.is_blurred(t, engine.project.blur_settings)]
+    assert len(built) == len(blurred) + corridors

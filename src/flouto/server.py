@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from dataclasses import asdict, replace
+from dataclasses import asdict, astuple, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -63,8 +63,8 @@ from .postprocess import (
     in_ignore_zone,
     is_blurred,
     median_box,
-    nuisance,
     similar_tracks,
+    track_signature,
 )
 from .proxy import build_proxy, fine_is_useful, forget_previews, proxy_path
 from .render import (
@@ -398,6 +398,9 @@ class Engine:
         self._indexes: dict[str, tuple[int, ZoneIndex]] = {}
         self._dropped: dict[str, tuple[int, ZoneIndex]] = {}
         self._problem: tuple[int, str | None] = (-1, None)
+        # Résumés des pistes envoyés dans l'état, par clip : (réglages et vidéo, {id(piste):
+        # (piste, empreinte, résumé)}, projet). Voir `_track_docs`.
+        self._docs: dict[str, tuple] = {}
         self.last_output: Path | None = None  # dernière vidéo écrite par un export de cette session
         self.history = History()
         self._last_record = ("", 0.0)
@@ -642,7 +645,8 @@ class Engine:
             return cached[1]
         project = self.require()
         state = project.analysis.get(clip.id) or pj.ClipAnalysis()
-        index = ZoneIndex(state.tracks, project.blur_settings, clip.video)
+        # Index d'avant la correction : seules les zones des pistes modifiées sont recalculées.
+        index = ZoneIndex(state.tracks, project.blur_settings, clip.video, cached[1] if cached else None)
         self._indexes[clip.id] = (self.version, index)
         return index
 
@@ -656,7 +660,8 @@ class Engine:
         settings = project.blur_settings
         tracks = [t for t in state.tracks if not t.disabled and below_min_score(t, settings)]
         # mêmes durées que si elles étaient floutées, mais sans le filtre qui les écarte
-        index = ZoneIndex(tracks, replace(settings, face_min_score=0.0, plate_min_score=0.0), clip.video)
+        index = ZoneIndex(tracks, replace(settings, face_min_score=0.0, plate_min_score=0.0), clip.video,
+                          cached[1] if cached else None)
         self._dropped[clip.id] = (self.version, index)
         return index
 
@@ -701,7 +706,7 @@ class Engine:
                     }
                 )
                 state = project.analysis.get(clip.id)
-                tracks[clip.id] = [self._track_json(t, clip) for t in (state.tracks if state else [])]
+                tracks[clip.id] = self._track_docs(project, clip, state.tracks if state else [])
             done = set(project.review_done)
             review = [
                 {
@@ -781,9 +786,30 @@ class Engine:
             return None
         return self._estimate[1]
 
+    def _track_docs(self, project: pj.Project, clip: pj.Clip, tracks: list[pj.Track]) -> list[dict]:
+        """Résumés des pistes d'un clip pour l'état, chacun recalculé seulement si sa piste (voir
+        `track_signature`), les réglages de flou ou la vidéo ont changé depuis le dernier état."""
+        context = (astuple(project.blur_settings), astuple(clip.video))
+        cached = self._docs.get(clip.id)
+        if cached is None or cached[2] is not project or cached[0] != context:
+            cached = (context, {}, project)
+        known = cached[1]
+        fresh: dict[int, tuple] = {}
+        out = []
+        for t in tracks:
+            sig = track_signature(t)
+            entry = known.get(id(t))
+            if entry is None or entry[0] is not t or entry[1] != sig:
+                entry = (t, sig, self._track_json(t, clip))
+            fresh[id(t)] = entry
+            out.append(entry[2])
+        self._docs[clip.id] = (context, fresh, project)
+        return out
+
     def _track_json(self, t: pj.Track, clip: pj.Clip) -> dict:
         v = clip.video
         scores = sorted(o[5] for o in t.obs)
+        area, seconds = footprint(t, v)  # la boîte médiane n'est calculée qu'une fois
         doc = {
             "id": t.id, "kind": t.kind, "name": t.name, "source": t.source, "disabled": t.disabled,
             "forced": t.forced, "below_min_score": below_min_score(t, self.require().blur_settings),
@@ -791,8 +817,9 @@ class Engine:
             "start": pts_to_sec(int(t.obs[0][0]), v), "end": pts_to_sec(int(t.obs[-1][0]), v),
             "extend_before_s": t.extend_before_s, "extend_after_s": t.extend_after_s,
             "score": round(scores[len(scores) // 2], 2), "count": len(t.obs),
-            # Place à l'écran (% de l'image) et gêne si le flou est inutile (taille × durée).
-            "area": round(footprint(t, v)[0], 3), "nuisance": round(nuisance(t, v), 3),
+            # Place à l'écran (% de l'image) et gêne si le flou est inutile (taille × durée) :
+            # même calcul que `postprocess.nuisance`.
+            "area": round(area, 3), "nuisance": round(area * min(seconds, 5.0), 3),
         }
         if t.source == "tracker":
             doc["contour"] = bool(t.outline)

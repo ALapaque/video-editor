@@ -19,7 +19,9 @@ Tout est exprimé en PTS source : rien ne dépend du montage.
 from __future__ import annotations
 
 import bisect
-from dataclasses import dataclass, replace
+import marshal
+import pickle
+from dataclasses import astuple, dataclass, replace
 from fractions import Fraction
 
 import cv2
@@ -45,6 +47,23 @@ def _shift(box: Box, dx: float, dy: float) -> Box:
 
 
 STRONG_MARGIN = 0.25  # au-dessus de (score minimal + cette marge), une seule image suffit
+
+
+def track_signature(track: Track) -> tuple:
+    """Empreinte rapide d'une piste, pour les résumés mis en cache (liste des flous, comptes) :
+    tous ses réglages, et ses observations par leur liste elle-même (comparée d'abord par identité,
+    puis élément par élément si c'est une autre liste), leur nombre et leurs deux bouts. Toute
+    modification faite par le moteur la change : une piste corrigée reçoit une nouvelle liste
+    d'observations, ou des observations ajoutées (analyse reprise) ; seule une observation du
+    milieu réécrite sur place lui échapperait, ce que rien ne fait sur un projet ouvert.
+    Les zones de flou, elles, sont gardées sur une empreinte exacte (`ZoneIndex`)."""
+    obs = track.obs
+    return (
+        track.id, track.kind, track.source, track.label, track.disabled, track.forced,
+        track.extend_before_s, track.extend_after_s, track.reacquired_at, track.confirm, track.context,
+        obs, len(obs), tuple(obs[0]) if obs else None, tuple(obs[-1]) if obs else None,
+        track.outline, len(track.outline or ()),
+    )
 
 
 def below_min_score(track: Track, settings: BlurSettings) -> bool:
@@ -576,10 +595,13 @@ def bridges(tracks: list[Track], settings: BlurSettings | None, video: VideoInfo
     max_pts = BRIDGE_MAX_S / float(video.tb)
     out: list[tuple[Track, Track]] = []
     for kind in DETECTED_KINDS:
-        pool = sorted((t for t in tracks if t.kind == kind and _eligible(t, settings)), key=lambda t: _ordered(t)[0][0])
-        firsts = [int(_ordered(t)[0][0]) for t in pool]
+        # Observations triées une seule fois par piste (et non à chaque comparaison).
+        ordered = {id(t): _ordered(t) for t in tracks if t.kind == kind and _eligible(t, settings)}
+        pool = sorted((t for t in tracks if id(t) in ordered), key=lambda t: ordered[id(t)][0][0])
+        firsts = [int(ordered[id(t)][0][0]) for t in pool]
+        starts = [_tip(t, at_end=False) for t in pool]
         taken: set[int] = set()
-        for a in sorted(pool, key=lambda t: _ordered(t)[-1][0]):
+        for a in sorted(pool, key=lambda t: ordered[id(t)][-1][0]):
             at, box, v = _tip(a, at_end=True)
             lo = bisect.bisect_right(firsts, at)
             hi = bisect.bisect_right(firsts, at + max_pts)
@@ -587,7 +609,7 @@ def bridges(tracks: list[Track], settings: BlurSettings | None, video: VideoInfo
                 b = pool[j]
                 if b is a or id(b) in taken:
                     continue
-                bt, bbox, _ = _tip(b, at_end=False)
+                bt, bbox, _ = starts[j]
                 if _compatible(box, v, bt - at, bbox, video):
                     taken.add(id(b))
                     out.append((a, b))
@@ -609,12 +631,49 @@ def corridor(a: Track, b: Track) -> Track:
     )
 
 
-class ZoneIndex:
-    """Toutes les zones de flou d'un clip, avec recherche rapide par instant."""
+def _content(values) -> bytes:
+    """Contenu exact d'une liste d'observations (ou d'un contour), sous forme d'octets : deux
+    contenus égaux donnent les mêmes octets, et des octets égaux un contenu égal. Format 2 de
+    `marshal` : les suivants notent les objets partagés, et les octets varieraient alors d'un appel
+    à l'autre pour un même contenu (ce qui ne ferait que tout recalculer, mais pour rien)."""
+    try:
+        return b"m" + marshal.dumps(values, 2)
+    except ValueError:  # nombre d'un autre type (numpy) : encodage plus lent, tout aussi exact
+        return b"p" + pickle.dumps(values, protocol=5)
 
-    def __init__(self, tracks: list[Track], settings: BlurSettings, video: VideoInfo):
+
+def _zones_key(track: Track) -> tuple:
+    """Tout ce dont dépendent les zones d'une piste (`TrackZones`), réglages et vidéo mis à part."""
+    return (track.id, track.kind, track.source, track.extend_before_s, track.extend_after_s,
+            _content(track.obs), _content(track.outline))
+
+
+class ZoneIndex:
+    """Toutes les zones de flou d'un clip, avec recherche rapide par instant.
+
+    `previous` : index du même clip construit avant une correction. Les zones d'une piste dont
+    rien n'a changé (même objet piste, même contenu exact : observations, contour, prolongations,
+    catégorie, numéro) en sont reprises au lieu d'être recalculées, pourvu que les réglages de
+    flou et la vidéo soient les mêmes ; sinon tout est recalculé. Le choix des pistes floutées,
+    les couloirs entre pistes et le rangement par seconde sont toujours refaits en entier. L'index
+    obtenu est identique à celui qu'on construirait sans `previous`."""
+
+    def __init__(self, tracks: list[Track], settings: BlurSettings, video: VideoInfo,
+                 previous: ZoneIndex | None = None):
         self.merge = settings.merge_overlaps
-        self.items = [TrackZones(t, settings, video) for t in tracks if is_blurred(t, settings)]
+        self.context = (astuple(settings), astuple(video))
+        known = previous.known if previous is not None and previous.context == self.context else {}
+        self.known: dict[int, tuple[Track, tuple, TrackZones]] = {}
+        self.items = []
+        for t in tracks:
+            if not is_blurred(t, settings):
+                continue
+            key = _zones_key(t)
+            entry = known.get(id(t))
+            if entry is None or entry[0] is not t or entry[1] != key:
+                entry = (t, key, TrackZones(t, settings, video))
+            self.known[id(t)] = entry
+            self.items.append(entry[2])
         # Couloirs entre une piste perdue et celle qui la reprend (fiche Z2).
         self.items += [TrackZones(corridor(a, b), settings, video) for a, b in bridges(tracks, settings, video)]
         self.bucket = max(1.0, float(1 / video.tb))  # une case par seconde
