@@ -2,7 +2,8 @@
 // modes. Reprend les scripts de l'analyse t1-relecture-fin.js (mode simple, touche Fin),
 // t3b-saut-timeline.js (mode avancé, clic plus loin dans la bande de montage) et t3-avance.js
 // (pause, touche Fin, « Terminer »), plus la relecture en deux séances, les flous masqués, l'ancien
-// projet « relecture faite » et le départ en fin de montage suivi d'une pause immédiate.
+// projet « relecture faite » et le départ en fin de montage suivi d'une pause immédiate. En fin de
+// fichier : l'image affichée avant un saut, que le navigateur signale encore en plein saut.
 "use strict";
 
 const { test } = require("node:test");
@@ -15,8 +16,8 @@ const { startEngineFrom, screen, previewsReady } = require("./outils_parcours.cj
 async function session(mode, work, start = startEngine) {
   const engine = await start();
   const opened = [];
-  const open = async () => {
-    const ui = await openUi(engine, { mode });
+  const open = async (init = null) => {
+    const ui = await openUi(engine, { mode, init });
     opened.push(ui);
     const sweeps = [];
     ui.page.on("request", (r) => r.method() === "PUT" && r.url().endsWith("/api/sweep") && sweeps.push(r.postDataJSON()));
@@ -211,4 +212,106 @@ test("I1 (advanced) : relecture lancée en fin de montage puis mise en pause aus
     assert.equal(sweep.done, false, JSON.stringify(sweep));
     assert.equal(await page.locator(".review-pane .why-text", { hasText: "Relecture faite." }).count(), 0);
     assert.ok(sweeps.every((b) => !("done" in b)), "l'interface ne décide plus « faite »");
+  }));
+
+// --- Image d'avant un saut, signalée en plein saut ------------------------------------------------
+// Relevé sur Chromium, machine chargée, pendant ces parcours (une fois sur trois à une fois sur
+// huit) : touche Fin en pleine lecture, saut de 0,40 s à 9,98 s ; 4 ms plus tard la vidéo signale
+// encore l'image 0,43 s (`seeking` vrai) ; la vidéo finit 10 ms après, avant que la dernière image
+// soit signalée. Le lecteur prenait l'image 0,43 s pour l'avancée de la lecture : la tête de
+// lecture revenait d'où elle venait et l'écran restait sur « Regardez la vidéo », vidéo arrêtée.
+// Les deux parcours qui suivent rejouent cet ordre à coup sûr, sans dépendre de la charge.
+
+/** À poser avant le chargement de l'interface (`open(staleFrames)`). Fait signaler une fois, juste
+ *  après le prochain saut demandé à la vidéo (donc en plein saut), la dernière image déjà
+ *  signalée. Armé par `window.__stale.armed = true`. Avec `hold`, les images suivantes n'arrivent
+ *  qu'une fois la vidéo finie, comme dans le relevé. `last` : instant de la dernière image signalée. */
+function staleFrames() {
+  const shim = (window.__stale = { armed: false, hold: false, sent: 0, last: -1 });
+  let pending = null; // demande d'image du lecteur, pas encore servie
+  let shown = null; // dernière image signalée par la vidéo
+  let holding = false;
+  const held = [];
+  const request = HTMLVideoElement.prototype.requestVideoFrameCallback;
+  HTMLVideoElement.prototype.requestVideoFrameCallback = function (cb) {
+    const entry = { done: false, run: null };
+    entry.run = (now, meta) => {
+      if (entry.done) return;
+      entry.done = true;
+      cb(now, meta);
+    };
+    pending = entry;
+    return request.call(this, (now, meta) => {
+      if (entry.done) return; // déjà servie par l'image d'avant le saut
+      shown = meta;
+      shim.last = meta.mediaTime;
+      if (holding) held.push(() => entry.run(now, meta));
+      else entry.run(now, meta);
+    });
+  };
+  const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime");
+  Object.defineProperty(HTMLMediaElement.prototype, "currentTime", {
+    configurable: true, enumerable: time.enumerable, get: time.get,
+    set(value) {
+      time.set.call(this, value);
+      if (!shim.armed || !pending || pending.done || !shown) return;
+      shim.armed = false; // une seule fois
+      const entry = pending;
+      const meta = shown;
+      // après le code qui a demandé le saut, avant que la vidéo ait pu le faire
+      queueMicrotask(() => {
+        if (entry.done) return;
+        shim.sent++;
+        holding = shim.hold;
+        entry.run(performance.now(), meta);
+      });
+    },
+  });
+  document.addEventListener("ended", () => setTimeout(() => {
+    holding = false;
+    for (const run of held.splice(0)) run();
+  }, 0), true);
+}
+const stale = (page) => page.evaluate(() => window.__stale);
+
+test("I1 (simple) : touche Fin en pleine lecture, image d'avant le saut encore signalée : la fin est atteinte", { timeout: 60000 }, () =>
+  session("simple", async ({ engine, open }) => {
+    const { page } = await open(staleFrames);
+    await startSweep(page, "simple");
+    await until(async () => (await stale(page)).last > 0.2, "la vidéo signale ses images");
+    await page.evaluate(() => Object.assign(window.__stale, { armed: true, hold: true }));
+    await page.keyboard.press("End");
+    await ended(page, engine);
+    assert.equal((await stale(page)).sent, 1, "l'image d'avant le saut a été signalée en plein saut");
+    // la tête de lecture est restée à la fin : l'écran dit que la vidéo est finie, pas regardée
+    await gapsNote(page, "simple").waitFor({ timeout: 10000 });
+    await until(async () => (await sweepOf(engine)).position > engine.info.duration - 0.5, "la position de fin est envoyée");
+    assert.equal((await sweepOf(engine)).done, false, "relecture non faite pour le moteur");
+  }));
+
+// Même image trompeuse, cette fois plus loin que la fin du passage où la lecture démarre : le
+// lecteur croyait ce passage fini et lançait le suivant sans l'avoir montré (et le comptait comme
+// regardé s'il durait moins d'une seconde). Ici le premier passage dure 3 s : sauté, il manquerait.
+test("I1 (advanced) : relecture lancée, image d'un passage plus loin encore signalée : le premier passage est montré", { timeout: 60000 }, () =>
+  session("advanced", async ({ engine, open }) => {
+    const clip = engine.info.clip;
+    const cut = await engine.api("PUT", "/api/montage", { timeline: [{ clip, start: 0, end: 3 }, { clip, start: 6, end: 10 }], mutes: [] });
+    assert.equal(cut.status, 200, JSON.stringify(cut.body));
+    const { page } = await open(staleFrames);
+    await previewsReady(page, engine);
+    await page.locator('[data-entry="sweep"]').waitFor({ timeout: 30000 });
+    // tête de lecture dans le second passage, à l'arrêt : la vidéo y affiche (et signale) une image
+    const track = await page.locator(".timeline .track").boundingBox();
+    const ruler = await page.locator(".timeline .ruler").boundingBox();
+    await page.mouse.click(track.x + track.width * 0.75, ruler.y + ruler.height / 2);
+    await until(async () => (await stale(page)).last > 7, "la vidéo signale une image du second passage");
+    await page.evaluate(() => (window.__stale.armed = true));
+    await page.locator('[data-entry="sweep"]').click();
+    await ended(page, engine);
+    assert.equal((await stale(page)).sent, 1, "l'image du second passage a été signalée en plein saut");
+    // les deux passages ont été lus d'un bout à l'autre : relecture faite, rien ne manque
+    await until(async () => (await sweepOf(engine)).position > 6.5, "la position de fin est envoyée");
+    const sweep = await sweepOf(engine);
+    assert.equal(sweep.done, true, `le premier passage n'a pas été montré : ${JSON.stringify(sweep)}`);
+    await finished(page, "advanced", engine);
   }));
