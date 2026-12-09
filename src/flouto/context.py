@@ -105,3 +105,41 @@ def score(detector: ContextDetector, rgb: np.ndarray, kind: str, box) -> float:
             if int(c) in VEHICLES and b[0] <= px <= b[2] and b[1] <= py <= b[3] and b[2] - b[0] >= 1.3 * pw:
                 best = max(best, float(s))
     return best
+
+
+# --- Filets posés pendant l'analyse, après la détection de chaque image -------------------------
+#
+# `analyze.analyze_range` appelle `Nets.after` une fois par image lue, juste après la détection
+# (un seul appel, hors de la lecture). Ce que les filets notent est rangé tout de suite dans
+# l'analyse du clip (sous `pj.LOCK`) : un point de reprise l'enregistre avec le reste.
+#
+# Cadence réelle (fiche F11) : sur une vidéo à cadence variable, une image peut durer bien plus
+# qu'une image nominale (gel de l'appareil). Ces « images longues » sont notées
+# (`ClipAnalysis.holds`) pour que le calcul d'un trou de suivi compte les images réellement
+# présentes, et non la durée divisée par la cadence nominale.
+
+HOLD_FRAMES = 2.0  # une image qui dure au moins ce nombre d'images nominales est notée
+
+
+class Nets:
+    """Filets d'une passe d'analyse sur un clip (voir ci-dessus)."""
+
+    def __init__(self, project, clip):
+        from . import project as pj
+
+        self.pj = pj
+        self.project, self.clip = project, clip
+        self.hold_pts = HOLD_FRAMES * float(clip.video.frame_pts)
+        self.prev: int | None = None
+
+    def _state(self):
+        return self.project.analysis.setdefault(self.clip.id, self.pj.ClipAnalysis())
+
+    def after(self, pts: int, rgb: np.ndarray | None) -> None:
+        """Image `pts` lue et détectée (`rgb` : l'image, si le détecteur l'a regardée)."""
+        prev, self.prev = self.prev, int(pts)
+        if prev is not None and pts - prev >= self.hold_pts:
+            with self.pj.LOCK:
+                state = self._state()
+                if [prev, int(pts)] not in state.holds[-4:]:
+                    state.holds.append([prev, int(pts)])

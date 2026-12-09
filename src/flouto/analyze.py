@@ -358,6 +358,7 @@ def analyze_range(
     # WATCH_S) est donc noté comme passage illisible.
     watch = 0
     jump = 1.5 * float(video.frame_pts)
+    nets = context.Nets(project, clip)  # filets posés après la détection (voir `context.Nets`)
 
     def begin() -> int | None:
         """Début garanti de la partie analysée : jamais avant la première image reçue sans preuve
@@ -406,6 +407,7 @@ def analyze_range(
                         trackers[kind].update(frame.pts, dets)
                     timings["track"] += time.perf_counter() - t2
                 last_done = frame.pts
+                nets.after(frame.pts, rgb)
                 timings["rgb"] += t1 - t_rgb
                 timings["decode"] += t1 - t0
                 timings["detect"] += time.perf_counter() - t1
@@ -900,6 +902,8 @@ def refresh_review(project: pj.Project) -> None:
                     settings=project.blur_settings,
                     # un flou qui s'arrête au bord de la zone analysée n'est pas une perte
                     analyzed=state.analyzed,
+                    # cadence variable : un trou se compte en images réellement présentes
+                    holds=state.holds, unreadable=state.unreadable,
                 )
             )
             review.extend(dash.build_dash_review(clip, state.tracks))

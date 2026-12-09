@@ -259,6 +259,12 @@ class ClipAnalysis:
     # jamais été montrées au détecteur : l'export les floute en entier (voir `render`). Vidé
     # quand l'analyse du clip repart de zéro.
     unreadable: list[list[int]] = field(default_factory=list)
+    # Images longues d'une vidéo à cadence variable (gel de l'appareil, téléphone) : couples
+    # [a, b] de PTS de deux images lues l'une après l'autre, séparées d'au moins
+    # `context.HOLD_FRAMES` durées d'image nominales. Aucune image n'existe entre les deux : un
+    # suivi qui saute de a à b n'a rien perdu (voir `postprocess.track_reasons`). Absent des
+    # anciens projets (liste vide : calcul d'avant, prudent). Vidé avec l'analyse.
+    holds: list[list[int]] = field(default_factory=list)
 
 
 @dataclass
@@ -568,6 +574,7 @@ def dumps(project: Project) -> str:
             f'      "confirmed": {json.dumps(a.confirmed)},\n'
             f'      "reader": {json.dumps(a.reader)},\n'
             f'      "unreadable": {json.dumps(a.unreadable)},\n'
+            f'      "holds": {json.dumps(a.holds)},\n'
             f'      "tracks": [\n{tracks}\n      ]\n'
             "    }"
         )
@@ -959,6 +966,7 @@ def _build(doc: dict, path: Path) -> Project:
             a.get("signature", ""), a.get("analyzed", []), tracks, int(a.get("confirmed", 0)),
             int(a.get("reader", 0)),  # champ absent : analyse faite avec l'ancienne lecture
             _unreadable_spans(a, clip_id, doc.get("review", [])),
+            [[int(x), int(y)] for x, y in a.get("holds", [])],
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
     blur_settings = _known(BlurSettings, settings.get("blur", {}))

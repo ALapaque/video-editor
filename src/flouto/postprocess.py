@@ -833,10 +833,44 @@ class ReviewThresholds:
     border_px: int = 4
 
 
+class Holds:
+    """Images longues d'une vidéo à cadence variable (`ClipAnalysis.holds`) : retranche d'un
+    écart de PTS la durée où aucune image n'existait (fiche F11). Une image longue qui touche un
+    passage illisible (vidéo abîmée) n'est pas retenue : des images y existaient peut-être."""
+
+    def __init__(self, holds=None, video: VideoInfo | None = None, unreadable=None):
+        frame = float(video.frame_pts) if video is not None else 0.0
+        bad = [(int(a), int(b)) for a, b in (unreadable or [])]
+        kept = sorted(
+            (int(a), int(b)) for a, b in (holds or [])
+            if not any(a < y and x < b for x, y in bad) and b - a > frame
+        )
+        self.starts = [a for a, _ in kept]
+        self.ends = [b for _, b in kept]
+        # excès de chaque image longue (au-delà d'une image nominale), cumulé
+        self.sums = [0.0]
+        for a, b in kept:
+            self.sums.append(self.sums[-1] + (b - a) - frame)
+
+    def present(self, a: float, b: float) -> float:
+        """Écart de PTS entre `a` et `b`, sans la durée des images longues comprises entre eux :
+        ce qu'il serait à cadence régulière, avec les mêmes images."""
+        if not self.starts:
+            return b - a
+        i = bisect.bisect_left(self.starts, a)
+        j = bisect.bisect_right(self.ends, b)
+        return b - a - (self.sums[j] - self.sums[i]) if j > i else b - a
+
+
 def track_reasons(
-    track: Track, video: VideoInfo, detect_every: int = 1, thr: ReviewThresholds | None = None
+    track: Track, video: VideoInfo, detect_every: int = 1, thr: ReviewThresholds | None = None,
+    holds: Holds | None = None,
 ) -> list[str]:
-    """Raisons pour lesquelles une piste mérite une vérification humaine (liste vide si aucune)."""
+    """Raisons pour lesquelles une piste mérite une vérification humaine (liste vide si aucune).
+
+    `holds` : images longues du clip (cadence variable) ; un trou de suivi se mesure en images
+    réellement présentes entre deux observations, pas en durée divisée par la cadence nominale.
+    """
     thr = thr or ReviewThresholds()
     obs = sorted(track.obs, key=lambda o: o[0])
     reasons = []
@@ -845,8 +879,11 @@ def track_reasons(
     if median_score < thr.low_conf:
         reasons.append(f"confiance faible ({median_score:.2f})")
     step = float(video.frame_pts) * max(1, detect_every)
+    limit = thr.gap_frames * step
     gaps = [obs[i + 1][0] - obs[i][0] for i in range(len(obs) - 1)]
-    big = [g for g in gaps if g > thr.gap_frames * step]
+    big = [g for g in gaps if g > limit]
+    if big and holds is not None:  # cadence variable : sans le temps où aucune image n'existait
+        big = [g for i, g in enumerate(gaps) if g > limit and holds.present(obs[i][0], obs[i + 1][0]) > limit]
     if big:
         longest = float(Fraction(max(big)) * video.tb)
         reasons.append(f"suivi perdu puis retrouvé (trou de {longest:.2f} s comblé)")
@@ -1065,21 +1102,26 @@ def build_review(
     merge_s: float = 1.0,
     settings: BlurSettings | None = None,
     analyzed: list[list[int]] | None = None,
+    holds: list[list[int]] | None = None,
+    unreadable: list[list[int]] | None = None,
 ) -> list[dict]:
     """Regroupe les pistes douteuses d'un clip en passages à vérifier (PTS source).
 
     Avec `settings` s'ajoutent les trous comblés par un couloir (pont entre deux pistes) et les
     alertes « le flou commence ou s'arrête en pleine image » (`risk` vrai, voir `lost_alerts`).
     `analyzed` : intervalles analysés du clip (`ClipAnalysis.analyzed`), pour ne pas prendre le
-    bord de la zone analysée pour une perte.
+    bord de la zone analysée pour une perte. `holds`, `unreadable` : images longues (cadence
+    variable) et passages illisibles du clip, pour mesurer un trou en images réellement présentes
+    (voir `Holds`).
     """
+    known = Holds(holds, video, unreadable) if holds else None
     flagged = []
     for t in tracks:
         if not t.obs or t.disabled or t.source != "auto":
             continue
         if settings is not None and below_min_score(t, settings):
             continue  # piste écartée : rien à vérifier, elle n'est pas floutée
-        reasons = track_reasons(t, video, detect_every)
+        reasons = track_reasons(t, video, detect_every, holds=known)
         if reasons:
             pts = [o[0] for o in t.obs]
             flagged.append((int(min(pts)), int(max(pts)), t.kind, reasons, t.id))
@@ -1088,7 +1130,8 @@ def build_review(
         step = float(video.frame_pts) * max(1, detect_every)
         for a, b in bridges(tracks, settings, video):
             at, bt = _tip(a, True)[0], _tip(b, False)[0]
-            if bt - at > ReviewThresholds().gap_frames * step:
+            gap = known.present(at, bt) if known else bt - at
+            if gap > ReviewThresholds().gap_frames * step:
                 reason = [f"suivi perdu puis retrouvé (trou de {float((bt - at) * video.tb):.2f} s comblé)"]
                 flagged += [(at, bt, a.kind, reason, a.id), (at, bt, b.kind, reason, b.id)]
         alerts = lost_alerts(tracks, video, settings, analyzed)
