@@ -185,6 +185,83 @@ for (const mode of ["simple", "advanced"]) {
     }));
 }
 
+// Vidéo écrite, détecteur en cours de chargement (quelques secondes sur une vraie machine) : la
+// tâche porte encore les nombres de l'écriture (300 images sur 300). L'écran ne les montre pas : il
+// dit que le contrôle se prépare, à 0 %, et l'arrêt ne fait déjà que passer le contrôle.
+for (const mode of ["simple", "advanced"]) {
+  test(`L2 (${mode}) : avant la première image regardée : « Préparation du contrôle… », 0 %, sans les nombres de l'écriture`, { timeout: 120000 }, () =>
+    session(mode, "rien,preparer", async ({ engine, page }) => {
+      const create = await openExport(page, mode);
+      await create.click();
+      const waiting = await until(async () => {
+        const job = (await engine.state()).job;
+        return job?.kind === "render" && job.state === "running" && job.export?.pending ? job : null;
+      }, "vidéo écrite, contrôle en préparation", 60000);
+      assert.notEqual(waiting.stage, "check", "le détecteur n'est pas encore chargé");
+      assert.ok(waiting.total > 100 && waiting.done > 100, `nombres de l'écriture (${waiting.done} / ${waiting.total})`);
+      assert.ok(fs.existsSync(waiting.export.output), "la vidéo est déjà écrite");
+      const box = where(page, mode);
+      const phase = box.locator(mode === "simple" ? ".wiz-phase" : ".job-phase");
+      await until(async () => (await text(phase)) === "Vidéo écrite. Contrôle de la vidéo exportée…", "phrase du contrôle");
+      if (mode === "simple") {
+        assert.equal(await text(page.locator(".wiz-left")), "Préparation du contrôle…");
+        assert.equal(await text(page.locator(".wiz-percent")), "0 %");
+      } else {
+        assert.equal(await text(box.locator(".job-percent")), "0 %");
+        assert.equal(await text(box.locator(".job-facts")), "Images regardées …");
+      }
+      assert.doesNotMatch(await text(box), /Calcul du temps restant|Temps restant|i\/s|300/);
+      assert.equal(await text(box.locator("[data-cancel]")), "Passer le contrôle");
+      fs.writeFileSync(path.join(engine.info.dir, "pret"), "");
+      const job = await exportDone(engine);
+      assert.equal(job.state, "done", job.message);
+      assert.equal(job.export.check.code, "check_clean");
+      await where(page, mode).locator('[data-check="check_clean"]').waitFor({ timeout: 30000 });
+    }));
+}
+
+// Les instants relevés se comptent dans le montage qui a donné la vidéo. Le montage change (ici,
+// la fin est retirée) : ils ne tombent plus au même endroit, et un instant faux ferait croire qu'il
+// n'y a rien à voir. La liste ne les propose donc plus et dit d'exporter de nouveau ; le montage
+// remis comme il était, ils reviennent.
+for (const mode of ["simple", "advanced"]) {
+  test(`L2 (${mode}) : le montage change après l'export : les instants relevés ne sont plus proposés, une phrase dit d'exporter de nouveau`, { timeout: 120000 }, () =>
+    session(mode, "trouve", async ({ engine, page }) => {
+      const create = await openExport(page, mode);
+      await create.click();
+      const job = await exportDone(engine);
+      assert.equal(job.export.check.code, "check_found");
+      await page.locator("[data-see-found]").click({ timeout: 30000 });
+      const bar = page.locator("[data-found-bar]");
+      await until(async () => (await bar.locator("[data-found]").count()) === 10, "instants gardés pendant la correction");
+      assert.equal(await page.locator("[data-found-moved]").count(), 0);
+
+      const before = (await engine.state()).project.timeline;
+      const { clip } = engine.info;
+      const cut = await engine.api("PUT", "/api/montage", { timeline: [{ clip, start: 0, end: 6 }], mutes: [] });
+      assert.equal(cut.status, 200, JSON.stringify(cut.body));
+      const moved = page.locator("[data-found-bar][data-found-moved]");
+      await moved.waitFor({ timeout: 20000 }); // l'interface relit l'état du moteur toutes les 5 s
+      assert.equal(await page.locator("[data-found]").count(), 0, "plus aucun instant proposé");
+      assert.equal(await text(moved.locator("strong")), "Quelque chose restait net dans la dernière vidéo exportée.");
+      assert.equal(await text(moved.locator("small")), mode === "simple"
+        ? "Le montage a changé depuis : les instants relevés ne tombent plus au même endroit. Créez de nouveau la vidéo : elle sera contrôlée."
+        : "Le montage a changé depuis : les instants relevés ne tombent plus au même endroit. Exportez de nouveau : la nouvelle vidéo sera contrôlée.");
+
+      // le montage remis comme il était : les mêmes instants, de nouveau
+      const back = await engine.api("PUT", "/api/montage", { timeline: before.map((s) => ({ clip: s.clip, start: s.start, end: s.end })), mutes: [] });
+      assert.equal(back.status, 200, JSON.stringify(back.body));
+      await until(async () => (await bar.locator("[data-found]").count()) === 10, "les instants reviennent", 20000);
+      assert.equal(await page.locator("[data-found-moved]").count(), 0);
+      // le rappel se ferme comme la liste
+      const again = await engine.api("PUT", "/api/montage", { timeline: [{ clip, start: 0, end: 6 }], mutes: [] });
+      assert.equal(again.status, 200, JSON.stringify(again.body));
+      await moved.waitFor({ timeout: 20000 });
+      await moved.locator("[data-found-close]").click();
+      await bar.waitFor({ state: "detached" });
+    }));
+}
+
 test("L2 (simple) : rien de net : ligne rassurante, compte rendu nommé, « Ouvrir le dossier » reste le bouton principal", { timeout: 90000 }, () =>
   session("simple", "rien", async ({ engine, page }) => {
     const create = await openExport(page, "simple");

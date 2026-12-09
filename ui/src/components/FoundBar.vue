@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // Pendant la correction, dans les deux modes : les instants où le contrôle de la dernière vidéo
 // exportée a trouvé un visage ou une plaque nets. Un clic place la tête de lecture à l'instant ;
-// la liste reste jusqu'au prochain export complet, ou jusqu'à ce qu'on la ferme.
+// la liste reste jusqu'au prochain export complet, ou jusqu'à ce qu'on la ferme. Si le montage a
+// changé depuis l'export, ses instants ne tombent plus au même endroit : une phrase les remplace.
 import { computed } from "vue";
-import { dropFound, FOUND_SHOWN, foundNow } from "../exported";
+import { dropFound, FOUND_SHOWN, foundMoved, foundNow } from "../exported";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ simple?: boolean }>();
@@ -22,6 +23,13 @@ const more = computed(() => foundNow.value.length - shown.value.length);
       <li v-if="more > 0" class="dim">et {{ more }} {{ more > 1 ? "autres" : "autre" }}</li>
     </ul>
     <small>Ajoutez un flou là où quelque chose reste reconnaissable, puis {{ props.simple ? "créez de nouveau la vidéo" : "exportez de nouveau" }}.</small>
+  </div>
+  <!-- le montage a changé depuis l'export : ses instants ne sont plus les bons, on ne les propose plus -->
+  <div v-else-if="foundMoved" class="found-bar" :class="{ simple: props.simple }" data-found-bar data-found-moved>
+    <p><Icon name="alert" /><span class="grow"><strong>Quelque chose restait net dans la dernière vidéo exportée.</strong></span>
+      <button class="icon-btn bare" title="Ne plus afficher ce rappel" aria-label="Ne plus afficher ce rappel" data-found-close @click="dropFound"><Icon name="close" :size="14" /></button>
+    </p>
+    <small>Le montage a changé depuis : les instants relevés ne tombent plus au même endroit. {{ props.simple ? "Créez de nouveau la vidéo : elle sera contrôlée." : "Exportez de nouveau : la nouvelle vidéo sera contrôlée." }}</small>
   </div>
 </template>
 
