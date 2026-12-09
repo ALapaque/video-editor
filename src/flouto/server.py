@@ -15,6 +15,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -517,10 +518,21 @@ _ENCODERS = ("h264_videotoolbox", "hevc_videotoolbox", "h264_amf", "hevc_amf", "
              "libx264", "libx265")
 
 
+def abbreviate(text: str, home: str, windows: bool) -> str:
+    """`text` où le dossier `home` est remplacé par « ~ ». Sous Windows, un journal écrit le même
+    dossier de plusieurs façons, toutes reconnues ici : barres « \\ » ou « / », barres doublées
+    d'un message d'erreur (`'C:\\\\Users\\\\…'`), majuscules ou minuscules."""
+    if not home or home in ("/", "\\"):
+        return text
+    if not windows:
+        return text.replace(home, "~")
+    parts = [re.escape(part) for part in re.split(r"[\\/]+", home) if part]
+    return re.sub(r"[\\/]{1,2}".join(parts), "~", text, flags=re.IGNORECASE) if parts else text
+
+
 def _short(text: str) -> str:
     """`text` avec le dossier personnel abrégé en « ~ » (le nom de l'utilisateur n'y paraît pas)."""
-    home = str(Path.home())
-    return text.replace(home, "~") if home and home != os.sep else text
+    return abbreviate(text, str(Path.home()), os.name == "nt")
 
 
 def offline_needs() -> dict:
