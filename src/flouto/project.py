@@ -251,14 +251,22 @@ class ClipAnalysis:
     confirmed: int = 0
     # Version de la lecture des images avec laquelle l'analyse a été faite. 0 : avant le saut
     # exact dans le fichier (projet ancien, champ absent), inexact sur certains conteneurs ;
-    # 1 : saut vérifié ; 2 : après une image illisible, la suite est lue redressée comme le reste.
-    # Voir `analyze.stale_reading`.
-    reader: int = 2
-    # Passages illisibles (vidéo abîmée) sautés par l'analyse : couples [a, b] de PTS, la dernière
-    # image lue avant et la première image lue après. Les images strictement entre les deux n'ont
+    # 1 : saut vérifié ; 2 : après une image illisible, la suite est lue redressée comme le reste ;
+    # 3 : les images réparées par le décodeur après un endroit abîmé, jusqu'à l'image clé suivante,
+    # font partie du passage illisible. Voir `analyze.stale_reading`.
+    reader: int = 3
+    # Passages illisibles (vidéo abîmée) sautés par l'analyse : couples [a, b] de PTS. a : la
+    # dernière image lue (fiable) avant l'endroit abîmé, ou l'instant juste avant le début de la
+    # partie lue si l'endroit abîmé est au tout début (anciens projets : ce début lui-même, voir
+    # `render.Damage.open_at`) ; b : la première image fiable après, une image clé (voir
+    # `video.Repairs`), ou la fin de la partie lue. Les images strictement entre les deux n'ont
     # jamais été montrées au détecteur : l'export les floute en entier (voir `render`). Vidé
     # quand l'analyse du clip repart de zéro.
     unreadable: list[list[int]] = field(default_factory=list)
+    # Analyse à refaire : l'export a trouvé la vidéo abîmée à un endroit que cette analyse avait
+    # lu sans rien noter (voir `render.Damage`). L'analyse suivante repart de zéro pour ce clip
+    # (`analyze.stale_reading`). Écrit dans le projet seulement quand il est vrai.
+    redo: bool = False
 
 
 @dataclass
@@ -561,6 +569,7 @@ def dumps(project: Project) -> str:
     parts = []
     for clip_id, a in project.analysis.items():
         tracks = ",\n".join("        " + _track_to_json(t) for t in a.tracks)
+        redo = '      "redo": true,\n' if a.redo else ""  # écrit seulement quand il est vrai
         parts.append(
             f"    {json.dumps(clip_id)}: {{\n"
             f'      "signature": {json.dumps(a.signature)},\n'
@@ -568,6 +577,7 @@ def dumps(project: Project) -> str:
             f'      "confirmed": {json.dumps(a.confirmed)},\n'
             f'      "reader": {json.dumps(a.reader)},\n'
             f'      "unreadable": {json.dumps(a.unreadable)},\n'
+            f"{redo}"
             f'      "tracks": [\n{tracks}\n      ]\n'
             "    }"
         )
@@ -959,6 +969,7 @@ def _build(doc: dict, path: Path) -> Project:
             a.get("signature", ""), a.get("analyzed", []), tracks, int(a.get("confirmed", 0)),
             int(a.get("reader", 0)),  # champ absent : analyse faite avec l'ancienne lecture
             _unreadable_spans(a, clip_id, doc.get("review", [])),
+            redo=a.get("redo") is True,
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
     blur_settings = _known(BlurSettings, settings.get("blur", {}))
