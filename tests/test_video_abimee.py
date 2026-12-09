@@ -212,3 +212,24 @@ def test_damaged_and_turned_video_is_refused(tmp_path):
     project.analysis["c1"].unreadable = []
     render_project(project, tmp_path / "out.mp4", encoder="software")  # saine : exportée
 
+
+
+# --- Point 5 : le dire avant l'export ----------------------------------------------------------
+
+
+def test_the_export_plan_says_what_will_be_frozen_or_blurred(tmp_path):
+    from flouto.render import plan_export
+
+    project = analyzed(tmp_path, damaged(tmp_path))
+    spans = project.analysis["c1"].unreadable
+    notes = [n for n in plan_export(project, tmp_path / "out.mp4").notes if n["code"] == "unreadable_skipped"]
+    seconds = sum(b - a for a, b in spans) / STEP / FPS
+    assert len(notes) == 1 and notes[0]["clip"] == "c1"
+    message = notes[0]["message"]
+    assert "abime.mp4" in message and "figé" in message and f"{seconds:.1f}".replace(".", ",") in message
+    assert ("un passage" in message) is (len(spans) == 1)
+    project.timeline[0] = pj.Segment("c1", 0.0, 3.0)  # passage illisible coupé du montage
+    assert not [n for n in plan_export(project, tmp_path / "out.mp4").notes if n["code"] == "unreadable_skipped"]
+    project.analysis["c1"].unreadable = [[10 * STEP, 20 * STEP], [30 * STEP, 40 * STEP]]
+    notes = [n for n in plan_export(project, tmp_path / "out.mp4").notes if n["code"] == "unreadable_skipped"]
+    assert "2 passages illisibles (0,7 s en tout)" in notes[0]["message"]

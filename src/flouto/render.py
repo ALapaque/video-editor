@@ -873,13 +873,44 @@ def plan_export(
             "message": "La vidéo source est en couleurs 4:2:2 : la vidéo floutée sera en 4:2:0, le format "
                        "que tous les lecteurs savent lire (couleurs à peine moins fines).",
         })
+    notes += unreadable_notes(project, segments)
     sources = [p for p in (project.clip_path(c) for c in clips) if p.exists()]
-    date = shooting_date(project.clip_path(first_clip)) if keep_date and sources else None
+    date =shooting_date(project.clip_path(first_clip)) if keep_date and sources else None
     removed = removed_items(sources, keep_date=bool(date))
     return ExportPlan(
         segments, clips, first_clip, video, color_clip, codec, has_audio, copy_audio, reduced, notes, traits,
         removed, date,
     )
+
+
+def unreadable_notes(project: pj.Project, segments: list[ResolvedSegment]) -> list[dict]:
+    """Avis `unreadable_skipped`, un par clip dont les passages gardés traversent des passages
+    illisibles sautés par l'analyse (`pj.ClipAnalysis.unreadable`) : leur nombre et leur durée."""
+    notes = []
+    for clip in used_clips(project, segments):
+        state = project.analysis.get(clip.id)
+        if state is None or not state.unreadable:
+            continue
+        kept = [(s.in_pts, s.out_pts) for s in segments if s.clip_id == clip.id]
+        count, total = 0, 0
+        for a, b in state.unreadable:
+            parts = [min(b, out) - max(a, start) for start, out in kept if min(b, out) > max(a, start)]
+            if parts:
+                count += 1
+                total += sum(parts)
+        if not count:
+            continue
+        seconds = f"{max(0.1, float(total * clip.video.tb)):.1f}".replace(".", ",")
+        if count == 1:
+            what = f"un passage illisible ({seconds} s) a été sauté par l'analyse ; il sera figé ou entièrement flouté"
+        else:
+            what = (f"{count} passages illisibles ({seconds} s en tout) ont été sautés par l'analyse ; ils seront "
+                    "figés ou entièrement floutés")
+        notes.append({
+            "code": "unreadable_skipped", "clip": clip.id,
+            "message": f"La vidéo « {Path(clip.path).name} » est abîmée : {what} dans la vidéo exportée.",
+        })
+    return notes
 
 
 CODEC_NAMES = {
