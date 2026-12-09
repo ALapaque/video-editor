@@ -44,6 +44,28 @@ def _finished(api, timeout=10.0):
     raise AssertionError("le traitement ne s'est pas terminé")
 
 
+def _shown(*parts):
+    """Chemin tel que le diagnostic l'écrit : « ~ » puis `parts`, avec les séparateurs du système."""
+    return str(Path("~", *parts))
+
+
+def test_home_folder_is_abbreviated_under_every_windows_spelling():
+    home = "C:\\Users\\Jean Dupont"
+    short = lambda text: srv.abbreviate(text, home, True)  # noqa: E731
+    assert short("C:\\Users\\Jean Dupont\\.flouto\\journal") == "~\\.flouto\\journal"
+    assert short("ouverture de C:/Users/Jean Dupont/Videos/a.mp4") == "ouverture de ~/Videos/a.mp4"
+    # message d'erreur de Python : le chemin y est écrit avec des barres doublées
+    assert short("[Errno 13] Permission denied: 'C:\\\\Users\\\\Jean Dupont\\\\a.mp4'") == (
+        "[Errno 13] Permission denied: '~\\\\a.mp4'")
+    assert short("c:\\users\\JEAN DUPONT\\a.mp4") == "~\\a.mp4"
+    assert "Dupont" not in short("vu : C:\\Users\\Jean Dupont, puis c:/users/jean dupont/x et D:\\Films")
+    assert short("D:\\Films\\a.mp4") == "D:\\Films\\a.mp4"  # un autre dossier n'est pas touché
+    # ailleurs que sous Windows : remplacement exact, comme avant
+    assert srv.abbreviate("/home/jean/a.mp4 et /HOME/JEAN/b", "/home/jean", False) == "~/a.mp4 et /HOME/JEAN/b"
+    assert srv.abbreviate("/tmp/a.mp4", "/", False) == "/tmp/a.mp4"
+    assert srv.abbreviate("C:\\a.mp4", "", True) == "C:\\a.mp4"
+
+
 def test_diagnostic_gives_versions_models_and_log_with_home_abbreviated(monkeypatch, tmp_path):
     home = tmp_path / "personne"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
@@ -61,12 +83,13 @@ def test_diagnostic_gives_versions_models_and_log_with_home_abbreviated(monkeypa
     text = body["text"]
     assert text.startswith(f"Flouto {srv.__version__} — Python ")
     assert "PyAV " in text and "encodeurs présents" in text
-    assert "Dossier des modèles : ~/modeles" in text
+    # les chemins s'écrivent avec les séparateurs du système (« ~\\modeles » sous Windows)
+    assert f"Dossier des modèles : {_shown('modeles')}" in text
     assert all(f"  {spec.name} ({spec.kind}) : absent" in text for spec in models.MODELS.values())
-    assert "Journal : ~/flouto/journal/moteur.log" in text
+    assert f"Journal : {_shown('flouto', 'journal', 'moteur.log')}" in text
     assert "ouverture de ~/Vidéos/trajet.mp4" in text  # fin du journal, dossier personnel abrégé
     assert str(home) not in text and str(home) not in body["log_folder"]
-    assert body["log_folder"] == "~/flouto/journal"
+    assert body["log_folder"] == _shown("flouto", "journal")
     offline = body["offline"]
     assert offline["missing"] and offline["missing_bytes"] > 0
     assert {m["name"] for m in offline["missing"]} >= set(models.MODELS)

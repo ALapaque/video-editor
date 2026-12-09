@@ -435,7 +435,7 @@ def _add_render_options(p: argparse.ArgumentParser) -> None:
     g.add_argument("--codec", choices=["source", "h264", "hevc"], default="source", help="codec de sortie (défaut : celui de la source)")
     g.add_argument("--encoder", default="auto", help="auto, hardware, software, ou un nom précis (ex. hevc_amf)")
     g.add_argument("--conform", choices=["first", "largest"], help="clips de formats différents : aligner sur le premier clip, ou sur la plus grande résolution et fréquence")
-    g.add_argument("--margin", type=float, help="marge autour des zones, en fraction de leur taille (défaut 0.30)")
+    g.add_argument("--margin", type=float, help="marge autour des zones, en fraction de leur taille (défaut 0.20)")
     g.add_argument("--extend-s", type=float, help="prolongation du flou avant et après l'objet, en secondes (défaut 0.30)")
     g.add_argument("--min-hits", type=int, help="nombre d'images où une détection doit atteindre le score minimal pour être floutée (défaut 3)")
     g.add_argument("--face-min-score", type=float, help="score minimal qu'un visage doit atteindre pour être flouté (défaut 0.40)")
