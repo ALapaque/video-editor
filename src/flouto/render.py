@@ -1236,17 +1236,22 @@ def render_project(
 def finish_export(
     project: pj.Project, output: Path, plan: ExportPlan, export_seconds: float, check: bool, report: bool,
     device: str = "auto",
+    checked: dict | None = None,
 ) -> dict:
     """Après l'export (fichier écrit et renommé) : contrôle de la vidéo produite (fiche Z7), puis
     compte rendu écrit à côté (fiche N2). Ni l'un ni l'autre ne modifie la vidéo ou le projet, et
     leur échec se dit dans le résultat sans faire échouer l'export.
 
+    `checked` : résultat d'un contrôle déjà fait (avec `check=False`), repris dans le compte rendu.
+
     Résultat : {"output": chemin écrit, "check": voir `verify.check_export` (None si non demandé),
     "report": chemin du compte rendu (None si non demandé ou pas écrit), "report_error": phrase
-    si le compte rendu n'a pas pu être écrit, sinon ""}."""
+    si le compte rendu n'a pas pu être écrit, sinon "", "pending": False}. Le serveur renvoie
+    d'abord ce résultat avec "pending": True et "check" à None, le temps du contrôle."""
     from . import summary, verify
 
-    result: dict = {"output": str(output), "check": None, "report": None, "report_error": ""}
+    result: dict = {"output": str(output), "check": checked, "report": None, "report_error": "",
+                    "pending": False}
     if check:
         print("Contrôle de la vidéo exportée…")
         try:

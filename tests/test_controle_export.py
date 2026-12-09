@@ -80,7 +80,43 @@ def _run_render(engine, body):
             break
         time.sleep(0.02)
     assert engine.job.state == "done", engine.job.message
+    engine._finish_follow_up()  # contrôle et compte rendu, faits après la tâche d'export
+    assert engine.job.export["pending"] is False
     return engine.job.to_json()
+
+
+def test_the_server_export_is_done_before_its_check(analysed, tmp_path, monkeypatch):
+    """L'export est « fait » dès que la vidéo est écrite : le contrôle (qui peut charger les
+    modèles, plusieurs secondes) suit, signalé par "pending", puis son résultat remplace l'attente."""
+    import threading
+    import time
+
+    from flouto.server import Engine
+
+    gate = threading.Event()
+
+    def slow(project, video, device):
+        gate.wait(10)
+        return FakeDetector()
+
+    monkeypatch.setattr(verify, "detector_for", slow)
+    pj.save(analysed)
+    engine = Engine(analysed)
+    out = tmp_path / "sortie.mp4"
+    engine.start_render({"output": str(out), "encoder": "software"})
+    for _ in range(1500):
+        if engine.job.state != "running":
+            break
+        time.sleep(0.02)
+    job = engine.job.to_json()
+    assert job["state"] == "done" and out.exists()
+    assert job["export"]["pending"] is True and job["export"]["check"] is None
+    assert not (tmp_path / "sortie_flouto.txt").exists()
+    gate.set()
+    engine._finish_follow_up()
+    export = engine.job.to_json()["export"]
+    assert export["pending"] is False and export["check"]["code"] == "check_clean"
+    assert (tmp_path / "sortie_flouto.txt").exists()
 
 
 def test_the_server_returns_the_check_with_the_job_and_both_options_can_be_turned_off(
