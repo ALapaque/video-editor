@@ -38,8 +38,12 @@ const short = computed(() => {
   const p = plan.value;
   return !!p && p.free_bytes !== null && p.free_bytes < p.needed_bytes;
 });
-/** Nom seul : la vidéo va dans le dossier d'export du projet. */
-const folder = computed(() => (/[\\/]/.test(props.options.output) ? "" : project.value?.export_folder ?? ""));
+/** Dossier où la vidéo sera réellement écrite : celui du plan (recalculé à chaque demande) ; en
+ *  attendant le plan, le dossier d'export du projet pour un nom seul. */
+const folder = computed(() => {
+  if (plan.value) return plan.value.output.replace(/[\\/][^\\/]*$/, "");
+  return /[\\/]/.test(props.options.output) ? "" : project.value?.export_folder ?? "";
+});
 const full = computed(() => exportRefusal.code === "disk_full");
 </script>
 
