@@ -9,8 +9,8 @@
 // module ne garde que l'état de la séance en cours.
 
 import { computed, reactive, watch } from "vue";
-import type { Mark, ReviewItem, Track } from "./api";
-import { almostBlurs, annoyingBlurs, appliedBlurs, beforeExport, blurSpan, saveSweep } from "./extras";
+import type { Mark, ReviewItem, Track, UnblurredItem } from "./api";
+import { almostBlurs, annoyingBlurs, appliedBlurs, beforeExport, blurSpan, plausibilityOf, saveSweep } from "./extras";
 import { displayName } from "./blurs";
 import {
   current, duration, formatTime, mapRange, patchTrack, player, project, seekTime, send,
@@ -94,6 +94,19 @@ export const remaining = computed(() => ({
 }));
 export const allClear = computed(() => remaining.value.swept && !remaining.value.risks && !remaining.value.marks);
 
+// --- Relecture à refaire (fiche I2) -------------------------------------------------------------
+// Une relecture faite ne vaut que pour les flous qu'elle a vus. Si des flous sont retirés en nombre
+// APRÈS elle (retrait groupé, réglage plus strict, catégorie décochée…), le moteur la remet « à
+// refaire » : `sweep` devient {position: 0, done: false, redo: N} (voir `sweep_watch`, server.py).
+
+/** La relecture est à refaire : des flous ont été retirés en nombre après elle. */
+export const sweepRedo = computed(() => {
+  const s = project.value?.sweep;
+  return !!s && !s.done && (s.redo ?? 0) > 0;
+});
+/** Combien de flous ont été retirés après la relecture (0 si elle n'est pas à refaire). */
+export const redoCount = computed(() => (sweepRedo.value ? (project.value?.sweep.redo ?? 0) : 0));
+
 function count(n: number, one: string, many: string): string {
   return `${n} ${n > 1 ? many : one}`;
 }
@@ -101,7 +114,7 @@ function count(n: number, one: string, many: string): string {
 export function remainingList(): string[] {
   const r = remaining.value;
   const out: string[] = [];
-  if (!r.swept) out.push("relecture non faite");
+  if (!r.swept) out.push(sweepRedo.value ? "relecture à refaire" : "relecture non faite");
   if (r.risks) out.push(count(r.risks, "alerte à regarder", "alertes à regarder"));
   if (r.marks) out.push(count(r.marks, "signalement à traiter", "signalements à traiter"));
   return out;
@@ -131,14 +144,20 @@ const plain: [string, string][] = [
   ["objet partiel au bord de l'image", "Objet coupé par le bord de l'image."],
   ["suivi du compteur incertain", "Le suivi du compteur a hésité : vérifiez qu'il reste couvert."],
 ];
+/** Raisons que le moteur désigne par un code (`project.reason_codes`) : reconnues à ce code. */
+const byCode: Record<string, string> = {
+  lost_end: "Le flou s'arrête alors que l'objet est peut-être encore visible : regardez la suite.",
+  lost_start: "Le flou commence alors que l'objet était peut-être déjà visible : regardez juste avant.",
+};
 const lostObject = "suivi de l'objet";
 const notFollowed = "objet « ";
 
 /** Raisons techniques du moteur traduites en phrases simples ; la raison brute reste en infobulle. */
 export function explain(reasons: string[]): { text: string; raw: string }[] {
   const out: { text: string; raw: string }[] = [];
+  const codes = project.value?.reason_codes ?? {};
   for (const raw of reasons) {
-    let text = plain.find(([prefix]) => raw.startsWith(prefix))?.[1] ?? raw;
+    let text = byCode[codes[raw] ?? ""] ?? plain.find(([prefix]) => raw.startsWith(prefix))?.[1] ?? raw;
     const name = raw.match(/«\s*(.+?)\s*»/)?.[1] ?? "l'objet";
     if (raw.startsWith(lostObject)) {
       text = `Le suivi de « ${name} » a hésité : vérifiez qu'il reste couvert.`;
@@ -408,10 +427,57 @@ const byNuisance = (a: SheetItem, b: SheetItem) => (b.track.nuisance ?? 0) - (a.
 export const sheetItems = computed<SheetItem[]>(() => inMontage(appliedBlurs).sort(byNuisance));
 /** Les flous qui se voient (gros ou longs), les plus gênants d'abord. */
 export const annoyingItems = computed<SheetItem[]>(() => inMontage(annoyingBlurs).sort(byNuisance));
-/** Objets vus mais non floutés car trop peu sûrs, les plus probables d'abord. */
+/** Objets vus mais non floutés car trop peu sûrs, les plus plausibles d'abord (vraisemblance donnée
+ *  par le moteur, puis meilleur score). */
 export const almostItems = computed<SheetItem[]>(() =>
-  inMontage(almostBlurs).sort((a, b) => b.track.best_score - a.track.best_score || a.at - b.at),
+  inMontage(almostBlurs).sort((a, b) =>
+    plausibilityOf(b.clip, b.track.id) - plausibilityOf(a.clip, a.track.id) || b.track.best_score - a.track.best_score || a.at - b.at),
 );
+
+/** Objet vu mais non flouté jugé plausible par le moteur (un vrai visage ou une vraie plaque
+ *  possible), encore présent dans le montage. Ce n'est jamais « le flou d'un passage » : il n'est
+ *  pas flouté ; les deux réponses sont « Flouter » et « Ce n'est rien ». */
+export interface PlausibleItem extends SheetItem {
+  info: UnblurredItem;
+}
+
+/** Les objets vus mais non floutés les plus plausibles, le plus plausible d'abord. */
+export const plausibleItems = computed<PlausibleItem[]>(() => {
+  const out: PlausibleItem[] = [];
+  for (const [clip, summary] of Object.entries(project.value?.unblurred ?? {})) {
+    for (const info of summary.plausible) {
+      const track = trackById(clip, info.track);
+      // encore écarté (pas déjà flouté ni écarté à la main), et dans ce qui est gardé au montage
+      if (!track || track.disabled || track.forced || !track.below_min_score) continue;
+      const part = mapRange({ clip, start: track.start, end: track.end })[0];
+      if (part) out.push({ key: `${clip}:${track.id}`, clip, track, at: part.start, info });
+    }
+  }
+  return out.sort((a, b) => b.info.plausibility - a.info.plausibility || a.at - b.at);
+});
+
+// --- Avant l'export : ce qui ne sera pas flouté (fiche I2) ----------------------------------------
+
+/** Récapitulatif chiffré, limité à ce qui est gardé au montage :
+ *  - `removed` : flous du logiciel retirés à la main (ils auraient été floutés) ;
+ *  - `unblurred` : détections vues mais non floutées (trop peu sûres), dont `plausible` plausibles ;
+ *  - `zones` : zones « à ne jamais flouter », qui écartent `hidden` objets vraisemblables. */
+export const exportRecap = computed(() => {
+  let removed = 0;
+  for (const [clip, tracks] of Object.entries(project.value?.tracks ?? {})) {
+    for (const t of tracks) {
+      if (t.disabled && (t.source === "auto" || t.reacquired) && !t.below_min_score && mapRange({ clip, start: t.start, end: t.end }).length) removed++;
+    }
+  }
+  let zones = 0;
+  let hidden = 0;
+  for (const clip of new Set((project.value?.timeline ?? []).map((s) => s.clip))) {
+    zones += project.value?.ignore?.[clip]?.length ?? 0;
+    hidden += project.value?.unblurred?.[clip]?.ignored.length ?? 0;
+  }
+  const doubtful = Object.values(project.value?.unblurred ?? {}).reduce((n, u) => n + u.count, 0);
+  return { removed, unblurred: almostItems.value.length, plausible: plausibleItems.value.length, zones, hidden, doubtful };
+});
 
 /** Ouvre la planche : les flous gênants (par défaut), tous les flous, les objets non floutés, ou
  *  seulement les flous d'un passage chargé. */

@@ -8,8 +8,8 @@ import { blurSpan, confidence, confidenceInfo, MANUAL_WARNING, manualOnly, thumb
 import { byDoubt, displayName, splitReasons } from "../blurs";
 import {
   addMark, allClear, almostItems, annoyingItems, currentEntry, currentIndex, dismiss, doubtDone, doubtEntries, doubtLeft, droppedInPassage, entries, explain, extra, finish, forceZone, leave,
-  markEntries, missing, next, objectHere, openSheet, previous, relocate, remaining, removeZone, replay, restoreZone, resume, resumeSweep, review, sheetItems, showObject, soloTrack, speeds,
-  startQueue, startSweep, sweepResume, unvalidate, validate,
+  markEntries, missing, next, plausibleItems, objectHere, openSheet, previous, relocate, remaining, removeZone, replay, restoreZone, resume, resumeSweep, review, sheetItems, showObject, soloTrack, speeds,
+  redoCount, startQueue, startSweep, sweepRedo, sweepResume, unvalidate, validate,
 } from "../review";
 import { busy, droppedHere, duration, formatTime, kindLabel, needsAnalysis, objectNames, player, project, state, time, trackById } from "../store";
 import BlurRow from "./BlurRow.vue";
@@ -111,7 +111,7 @@ function addBlur(): void {
     <template v-if="review.mode === 'home'">
       <h4>{{ manualOnly ? "Vos flous" : "Vérifier le floutage" }}</h4>
       <p v-if="manualOnly" class="note warn" data-manual-note><Icon name="alert" /><span>{{ MANUAL_WARNING }}</span></p>
-      <p v-else class="help">Tout ce que le logiciel a détecté est flouté : il n'y a rien à valider. Il vous reste à regarder la vidéo une fois.</p>
+      <p v-else class="help" data-sure-note>Tout ce dont le logiciel est sûr est flouté{{ almostItems.length ? ` ; ${almostItems.length > 1 ? `${almostItems.length} détections moins sûres ne le sont pas` : "1 détection moins sûre ne l'est pas"}` : "" }}. Il vous reste à regarder la vidéo une fois.</p>
       <p v-if="needsAnalysis && !busy" class="note warn"><Icon name="alert" />L'analyse n'est pas à jour : lancez-la d'abord, sinon des passages sortiraient sans flou.</p>
       <div class="choices review-home">
         <!-- tout à la main : poser les flous d'abord -->
@@ -125,7 +125,8 @@ function addBlur(): void {
         </div>
         <!-- la relecture : la seule étape qui protège vraiment -->
         <div class="card entry-main" :class="{ todo: !sweepDone && (!manualOnly || handCount > 0) }">
-          <span class="choice-title">Relecture <span v-if="sweepDone" class="tag ok"><Icon name="check" :size="12" />faite</span></span>
+          <span class="choice-title">Relecture <span v-if="sweepDone" class="tag ok"><Icon name="check" :size="12" />faite</span><span v-else-if="sweepRedo" class="tag warn" data-redo>à refaire</span></span>
+          <p v-if="sweepRedo" class="entry-text redo" data-redo-text>{{ redoCount ? `${redoCount} flous ont été retirés` : "Des flous ont été retirés" }} après votre relecture&nbsp;: regardez la vidéo à nouveau.</p>
           <p class="entry-text">{{ manualOnly ? "Regardez la vidéo une fois, en accéléré, flou affiché, pour être sûr de n'avoir rien oublié." : "Regardez la vidéo une fois, en accéléré, flou affiché. C'est le seul moyen de voir ce que le logiciel n'a jamais détecté." }}</p>
           <ul class="rules">
             <li v-if="!manualOnly"><Icon name="close" :size="14" /><span><strong>Cliquez un flou en trop</strong> pour le retirer. La lecture continue.</span></li>
@@ -163,7 +164,7 @@ function addBlur(): void {
         <button class="choice" data-entry="almost" :disabled="!almostItems.length" @click="openSheet(undefined, 'almost')">
           <span>
             <span class="choice-title"><Icon name="eye" />Non floutés à regarder <b class="count">{{ almostItems.length }}</b></span>
-            <small v-if="almostItems.length">Ce que le logiciel a cru voir sans le flouter, car trop peu sûr. Un vrai visage peut s'y cacher : cochez ce qui doit être flouté.</small>
+            <small v-if="almostItems.length">Ce que le logiciel a cru voir sans le flouter, car trop peu sûr, le plus probable d'abord.{{ plausibleItems.length ? ` ${plausibleItems.length > 1 ? `${plausibleItems.length} ressemblent` : "1 ressemble"} à un vrai visage ou une vraie plaque.` : "" }} Cochez ce qui doit être flouté.</small>
             <small v-else>Rien : le logiciel a flouté tout ce qu'il a vu.</small>
           </span>
         </button>
@@ -319,7 +320,8 @@ function addBlur(): void {
         <span class="bar still"><span :style="{ transform: `scaleX(${duration ? Math.min(1, time / duration) : 0})` }"></span></span>
         <span class="progress-text mono">{{ formatTime(time, 0) }} / {{ formatTime(duration, 0) }}</span>
       </div>
-      <button class="primary signal" :disabled="busy" @click="addMark"><Icon name="flag" :size="18" />Signaler ici<kbd>S</kbd></button>
+      <!-- accepté pendant un traitement (aperçu net en préparation…) : il ne touche pas aux flous -->
+      <button class="primary signal" data-mark @click="addMark"><Icon name="flag" :size="18" />Signaler ici<kbd>S</kbd></button>
       <p class="flash" :class="{ shown: !!review.flash }" role="status">{{ review.flash || " " }}</p>
       <div class="speed" role="group" aria-label="Vitesse de la relecture">
         <span class="dim">Vitesse</span>

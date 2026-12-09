@@ -17,13 +17,14 @@ import {
 } from "../extras";
 import { playback } from "../playback";
 import {
-  addMark, currentEntry, currentIndex, droppedInPassage, entries, explain, extra, forceZone, leave, loop, markEntries, next, objectHere,
-  previous, relocate, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
+  addMark, almostItems, currentEntry, currentIndex, droppedInPassage, entries, explain, extra, forceZone, leave, loop, markEntries, next, objectHere,
+  plausibleItems, previous, redoCount, relocate, sweepRedo, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
 } from "../review";
 import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
   setMode, start, state, time, trackById,
 } from "../store";
+import { openProject } from "../recovery";
 import { clock, dayText, drop, droppedFile, hands, rememberHand, wiz, type Screen } from "../wizard";
 import BatchDialog from "./BatchDialog.vue";
 import FilePicker from "./FilePicker.vue";
@@ -34,6 +35,8 @@ import RecentList from "./RecentList.vue";
 import StorageDialog from "./StorageDialog.vue";
 import TrimBar from "./TrimBar.vue";
 import WizProgress from "./WizProgress.vue";
+import ExportRecap from "./ExportRecap.vue";
+import WizDoubts from "./WizDoubts.vue";
 import WizSheet from "./WizSheet.vue";
 import WizSpan from "./WizSpan.vue";
 import WizThumb from "./WizThumb.vue";
@@ -295,7 +298,7 @@ watch(() => state.data, (data) => {
 // --- 1. Vidéo ---------------------------------------------------------------------
 async function picked(path: string): Promise<void> {
   picker.value = false;
-  if (!(await send("POST", "/api/open", { path }))) return;
+  if (!(await openProject(path))) return;
   wiz.path = ""; // même vidéo rechoisie : on reprend aussi à l'écran déduit
   await refresh(); // lance la préparation de l'aperçu si elle manque
   sync();
@@ -656,7 +659,7 @@ function analyse(): void {
 // lisible), puis les endroits signalés un par un, puis les alertes s'il y en a : les passages où
 // quelque chose peut rester visible. La planche des flous qui se voient le plus est facultative.
 // « hand » : l'utilisateur pose lui-même ses flous (« Je choisis moi-même »), voir plus bas.
-type Phase = "intro" | "sheet" | "sweep" | "marks" | "risks" | "hand";
+type Phase = "intro" | "sheet" | "doubts" | "sweep" | "marks" | "risks" | "hand";
 const vphase = ref<Phase>("intro");
 const entry = currentEntry;
 /** Endroits signalés ou alertes, passés un par un (file commune : `doubtEntries` ne contient que les alertes). */
@@ -1056,7 +1059,21 @@ function afterSweep(): void {
 }
 function afterMarks(): void {
   if (remaining.value.risks) void beginQueue("risks");
-  else show("export");
+  else afterRisks();
+}
+// Puis, une fois par projet et par séance, les objets vus mais non floutés les plus plausibles
+// (fiche I5) : « Flouter » ou « Ce n'est rien ». Ensuite, l'enregistrement.
+const doubtsShown = ref(""); // projet dont la liste a déjà été proposée sur le chemin principal
+function afterRisks(): void {
+  if (plausibleItems.value.length && doubtsShown.value !== p.value?.path) return showDoubts();
+  show("export");
+}
+function showDoubts(): void {
+  stopSweep();
+  if (review.mode !== "home") leave();
+  state.loopRange = null;
+  doubtsShown.value = p.value?.path ?? "";
+  vphase.value = "doubts";
 }
 async function beginQueue(scope: "marks" | "risks"): Promise<void> {
   stopSweep();
@@ -1091,7 +1108,7 @@ watch(() => review.mode, (mode) => {
   const phase = vphase.value;
   leave();
   if (phase === "marks") afterMarks();
-  else show("export");
+  else afterRisks();
 });
 
 // --- Se déplacer dans le passage affiché (endroit signalé, alerte) ---------------------------
@@ -1880,6 +1897,8 @@ onBeforeUnmount(() => {
         <template v-else-if="wiz.screen === 'verify'">
           <!-- planche facultative : jamais sur le chemin principal -->
           <WizSheet v-if="vphase === 'sheet'" @done="vphase = 'intro'" />
+          <!-- objets vus mais non floutés, les plus plausibles d'abord -->
+          <WizDoubts v-else-if="vphase === 'doubts'" @done="show('export')" />
 
           <!-- « Posez vos flous » : l'utilisateur entoure lui-même ce qu'il faut cacher -->
           <template v-else-if="vphase === 'hand'">
@@ -1962,8 +1981,10 @@ onBeforeUnmount(() => {
               </div>
             </template>
             <template v-else>
-              <h1>Tout ce que le logiciel a trouvé est flouté</h1>
-              <p class="wiz-lead">Regardez la vidéo une fois pour être sûr.</p>
+              <h1>Tout ce dont le logiciel est sûr est flouté</h1>
+              <p v-if="sweepRedo" class="wiz-note shown warn" data-redo><Icon name="alert" /><span>{{ redoCount ? `${redoCount} flous ont été retirés` : "Des flous ont été retirés" }} depuis que vous avez regardé la vidéo&nbsp;: regardez-la à nouveau.</span></p>
+              <p v-if="almostItems.length" class="wiz-lead" data-unsure>{{ almostItems.length > 1 ? `${almostItems.length} détections moins sûres ne le sont pas.` : "1 détection moins sûre ne l'est pas." }} Regardez la vidéo une fois pour être sûr.</p>
+              <p v-else class="wiz-lead">Regardez la vidéo une fois pour être sûr.</p>
               <ul class="wiz-rules">
                 <li><Icon name="close" :size="18" /><span><strong>Un flou en trop ?</strong> Cliquez dessus, il disparaît.</span></li>
                 <li><Icon name="flag" :size="18" /><span><strong>Quelque chose reste lisible ?</strong> Appuyez sur le bouton.</span></li>
@@ -1978,6 +1999,7 @@ onBeforeUnmount(() => {
               </div>
             </template>
             <div class="wiz-links">
+              <button v-if="plausibleItems.length" class="wiz-link" data-doubts @click="showDoubts"><Icon name="eye" />{{ plausibleItems.length > 1 ? `Voir les ${plausibleItems.length} objets vus mais non floutés` : "Voir l'objet vu mais non flouté" }}</button>
               <button v-if="appliedCount" class="wiz-link" data-sheet @click="vphase = 'sheet'"><Icon name="grid" />Retirer des flous en trop d'un coup</button>
               <button v-if="!sweepDone" class="wiz-link" data-skip @click="show('export')">Passer cette étape<Icon name="chevronRight" /></button>
             </div>
@@ -1997,7 +2019,7 @@ onBeforeUnmount(() => {
               </ul>
             </template>
             <div class="wiz-actions column">
-              <button v-if="!sweepEnded" class="primary big signal" data-primary :disabled="busy" @click="addMark"><Icon name="flag" :size="20" />Il manque un flou ici<kbd>S</kbd></button>
+              <button v-if="!sweepEnded" class="primary big signal" data-primary data-mark @click="addMark"><Icon name="flag" :size="20" />Il manque un flou ici<kbd>S</kbd></button>
               <button v-else class="primary big" data-primary @click="afterSweep">Continuer<Icon name="arrowRight" :size="18" /></button>
               <p class="flash" :class="{ shown: !!review.flash }" role="status">{{ review.flash || " " }}</p>
               <p class="wiz-marks">{{ markEntries.length ? `${plural(markEntries.length, "endroit signalé", "endroits signalés")} : vous ${markEntries.length > 1 ? "les" : "le"} réglerez après` : "Aucun signalement pour l'instant" }}</p>
@@ -2139,6 +2161,8 @@ onBeforeUnmount(() => {
               <li><Icon name="lock" :size="18" /><span>Flouté : <strong>{{ blurred }}</strong></span></li>
               <li v-if="remaining.swept && !leftCount" data-watched><Icon name="check" :size="18" /><span>Vous avez regardé <strong>toute la vidéo</strong></span></li>
             </ul>
+            <!-- ce qui ne sera pas flouté : flous retirés, détections non floutées, zones écartées -->
+            <ExportRecap simple />
             <!-- tout à la main : la contrepartie, redite sobrement avant d'enregistrer -->
             <p v-if="allByHand && !needsAnalysis && !p.problem" class="wiz-note shown wiz-byhand" :class="{ warn: blurred === 'rien' }" data-by-hand>
               <Icon :name="blurred === 'rien' ? 'alert' : 'info'" /><span>{{ blurred === "rien" ? "Vous n'avez posé aucun flou : la vidéo sera enregistrée sans aucun flou." : "Rien d'autre n'est flouté : ce que vous n'avez pas entouré reste visible." }}</span>
@@ -2151,7 +2175,7 @@ onBeforeUnmount(() => {
                 <button class="small" data-see-left @click="seeLeft">{{ leftCount > 1 ? "Les regarder" : "Le regarder" }}</button>
               </p>
               <p v-if="!remaining.swept" data-unwatched>
-                <Icon name="alert" /><span><strong>Vous n'avez pas regardé la vidéo en entier.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
+                <Icon name="alert" /><span v-if="sweepRedo" data-redo><strong>Des flous ont été retirés depuis que vous avez regardé la vidéo.</strong> Regardez-la à nouveau pour vérifier ce qui reste visible.</span><span v-else><strong>Vous n'avez pas regardé la vidéo en entier.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
                 <button class="small" @click="watchAll">La regarder</button>
               </p>
               <label class="check"><input v-model="confirmed" type="checkbox" data-confirm /> Je crée la vidéo quand même</label>

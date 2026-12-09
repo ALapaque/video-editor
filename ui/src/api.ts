@@ -106,7 +106,9 @@ export interface Project {
    *  quand les réglages de détection ont été modifiés à la main. */
   preset: Preset;
   /** Relecture complète : position atteinte (secondes du montage) et relecture terminée ou non. */
-  sweep: { position: number; done: boolean };
+  /** `redo` : nombre de flous retirés après la relecture, qui l'ont remise « à refaire » (absent sinon) ;
+   *  `applied` : flous appliqués quand elle a été faite (usage interne du moteur). */
+  sweep: { position: number; done: boolean; redo?: number; applied?: number };
   /** « Analyser » ne fera que revoir de plus près les flous douteux (court) : rien n'est à analyser. */
   recheck_only: boolean;
   /** Zones à ne jamais flouter, par clip : rectangles [x1, y1, x2, y2] en pixels de l'image source. */
@@ -118,6 +120,36 @@ export interface Project {
   /** Nom libre proposé pour la vidéo floutée, relatif au dossier du projet (`trajet_floute.mp4`,
    *  sinon `trajet_floute_2.mp4`…). */
   default_output?: string;
+  /** Objets vus mais non floutés, par clip (absent d'un moteur plus ancien). */
+  unblurred?: Record<string, Unblurred>;
+  /** Code stable de certaines raisons de relecture, par texte exact de la raison
+   *  (`lost_end`, `lost_start`). Absent d'un moteur plus ancien. */
+  reason_codes?: Record<string, string>;
+}
+
+/** Objets vus mais non floutés d'un clip, calculés par le moteur (fiches Z4, Z8). */
+export interface Unblurred {
+  /** Objets douteux qui ne seront pas floutés : `dropped.length + ignored.length`. */
+  count: number;
+  /** Détections écartées (trop peu sûres) mais plausibles : de vrais visages ou plaques possibles. */
+  dropped: number[];
+  /** Objets vraisemblables retirés parce qu'ils sont dans une zone « à ne jamais flouter ». */
+  ignored: number[];
+  /** Les détections écartées les plus plausibles (20 au plus), la plus plausible d'abord. */
+  plausible: UnblurredItem[];
+}
+
+export interface UnblurredItem {
+  track: number;
+  kind: string;
+  /** Secondes de temps source du clip. */
+  start: number;
+  end: number;
+  /** Vraisemblance, de 0 à 1. */
+  plausibility: number;
+  best_score: number;
+  /** Raison technique (en infobulle seulement). */
+  reason: string;
 }
 
 /** "perso" : réglages de détection modifiés à la main, qui ne correspondent à aucun préréglage. */

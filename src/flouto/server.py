@@ -268,6 +268,88 @@ def remove_orphan_partials(project: pj.Project, age_s: float = 600.0) -> int:
     return count
 
 
+# --- Objets vus mais non floutés (fiches Z4, Z8, I5, I2) ---------------------------------------
+#
+# Exposés dans l'état (`project.unblurred`, par clip) pour que l'interface ne dise plus « tout est
+# flouté » : les pistes écartées les plus plausibles (à proposer, avec « Flouter » ou « Ce n'est
+# rien ») et le compte des objets douteux qui ne seront pas floutés (rappel d'export). Calculé une
+# fois par numéro d'état (`Engine.version`, qui change avec les réglages et les pistes), pas à
+# chaque interrogation.
+
+
+def unblurred_summary(engine: Engine, project: pj.Project) -> dict:
+    """{clip: {"count": N, "dropped": [ids], "ignored": [ids], "plausible": [...]}}.
+
+    `count`, `dropped`, `ignored` : voir `postprocess.doubtful_count` (« tout flouter quand même »
+    = PATCH des pistes `dropped + ignored` avec `forced: true, disabled: false`). `plausible` : la
+    liste de `postprocess.dropped_review`, de la plus plausible à la moins plausible, en secondes :
+    {"track", "kind", "start", "end", "plausibility", "best_score", "reason"}."""
+    from . import postprocess
+
+    cached = getattr(engine, "_unblurred_cache", None)
+    if cached and cached[0] == engine.version and cached[1] is project:
+        return cached[2]
+    settings = project.blur_settings
+    out = {}
+    for clip in project.clips:
+        state = project.analysis.get(clip.id)
+        tracks = state.tracks if state else []
+        v = clip.video
+        summary = postprocess.doubtful_count(tracks, settings, project.ignore.get(clip.id))
+        by_id = {t.id: t for t in tracks}
+        summary["plausible"] = [
+            {
+                "track": r["tracks"][0], "kind": r["kinds"][0],
+                "start": pts_to_sec(r["start_pts"], v), "end": pts_to_sec(r["end_pts"], v),
+                "plausibility": r["plausibility"],
+                "best_score": round(max(o[5] for o in by_id[r["tracks"][0]].obs), 2),
+                "reason": r["reasons"][0],
+            }
+            for r in postprocess.dropped_review(clip.id, tracks, v, settings)
+        ]
+        out[clip.id] = summary
+    engine._unblurred_cache = (engine.version, project, out)
+    return out
+
+
+# Relecture à refaire (fiche I2) : une relecture faite ne vaut que pour les flous qu'elle a vus. Si
+# des flous sont retirés en nombre APRÈS elle (retrait groupé, réglage plus strict, catégorie
+# décochée…), elle repasse « à refaire » : `project.sweep` devient {"position": 0, "done": False,
+# "redo": N}, N étant le nombre de flous retirés depuis. "redo" disparaît quand la relecture est de
+# nouveau faite ; il n'est pas relu d'un fichier (la relecture reste alors simplement « non faite »).
+# Les anciens projets restent lisibles tels quels.
+
+SWEEP_REDO_FROM = 3  # flous retirés après la relecture à partir desquels elle est à refaire
+
+
+def sweep_watch(engine: Engine, project: pj.Project) -> None:
+    """Remet la relecture « à refaire » si des flous ont été retirés en nombre depuis qu'elle est
+    faite. Appelé à chaque état ; la référence (le plus grand nombre de flous appliqués vu depuis
+    que la relecture est faite) est gardée par le moteur, pas dans le projet."""
+    sweep = project.sweep
+    if not sweep.get("done"):
+        engine._sweep_applied = None  # « redo » reste, tant que la relecture n'est pas refaite
+        return
+    sweep.pop("redo", None)
+    settings = project.blur_settings
+    count = sum(1 for state in project.analysis.values() for t in state.tracks if is_blurred(t, settings))
+    seen = getattr(engine, "_sweep_applied", None)
+    if seen is None or seen[0] is not project or count > seen[1]:
+        engine._sweep_applied = (project, count)
+    elif seen[1] - count >= SWEEP_REDO_FROM:
+        project.sweep = {"position": 0.0, "done": False, "redo": seen[1] - count}
+        engine._sweep_applied = None
+        pj.save(project)
+
+
+def reason_codes() -> dict[str, str]:
+    """{texte exact d'une raison de relecture: code stable} (`postprocess.REASON_CODES`), exposé
+    dans l'état pour que l'interface reconnaisse ces raisons à leur code, jamais à leur texte."""
+    from . import postprocess
+
+    return dict(postprocess.REASON_CODES)
+
+
 class Job:
     """Traitement long en arrière-plan (proxy, analyse, suivi, rendu). Un seul à la fois."""
 
@@ -585,6 +667,7 @@ class Engine:
                     "profile": library.profile_summary(), "features": {"contour": True},
                     "models": {"face": available("face"), "plate": available("plate")},
                 }
+            sweep_watch(self, project)  # relecture à refaire si des flous ont été retirés après elle
             clips = []
             tracks = {}
             for clip in project.clips:
@@ -671,6 +754,10 @@ class Engine:
                     "notices": rotation_notices(project) + place_notices(project)
                     + list(getattr(self, "open_notices", [])),
                     "export_folder": str(export_folder(project)),
+                    # Objets vus mais non floutés, par clip (voir `unblurred_summary`).
+                    "unblurred": unblurred_summary(self, project),
+                    # Codes des raisons de relecture qui en ont un (voir `reason_codes`).
+                    "reason_codes": reason_codes(),
                 },
                 "job": job,
                 "version": self.version,
