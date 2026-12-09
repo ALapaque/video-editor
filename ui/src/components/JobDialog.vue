@@ -14,15 +14,15 @@ let opener: Element | null = null;
 const j = computed(() => job.value!);
 const running = computed(() => j.value.state === "running");
 const percent = computed(() => Math.min(100, Math.round((100 * j.value.done) / Math.max(1, j.value.total))));
-const downloading = computed(() => j.value.label.startsWith("Téléchargement"));
+const downloading = computed(() => j.value.stage === "download");
 const eta = computed(() => {
   if (j.value.fps <= 0) return "";
   const s = Math.round((j.value.total - j.value.done) / j.value.fps);
   if (s > 90) return `environ ${Math.round(s / 60)} min`;
   return `${s} s`;
 });
-/** Nom de l'objet suivi, tiré du libellé « Suivi : nom ». */
-const objectName = computed(() => j.value.label.match(/^Suivi : (.+)$/)?.[1] ?? "");
+/** Nom de l'objet suivi (donné par le moteur). */
+const objectName = computed(() => j.value.object ?? "");
 const title = computed(() => {
   switch (j.value.kind) {
     case "proxy": return "Préparation de l'aperçu";
@@ -47,8 +47,10 @@ const phase = computed(() => {
   if (j.value.kind === "profile") return "Recherche des objets de votre profil dans la vidéo.";
   if (j.value.kind === "contour") return "Calcul du contour de l'objet, image par image. C'est long : comptez plusieurs fois la durée du passage suivi.";
   if (j.value.kind === "dataset") return "Enregistrement des images des plaques vérifiées.";
-  const named = j.value.label.replace(/\bc\d+\b/g, (id) => project.value?.clips.find((c) => c.id === id)?.name ?? id);
-  return named.replace(/^Analyse /, "Recherche des visages et des plaques : ");
+  const clip = project.value?.clips.find((c) => c.id === j.value.clip)?.name ?? "";
+  if (j.value.stage === "analyze") return clip ? `Recherche des visages et des plaques : ${clip}` : "Recherche des visages et des plaques.";
+  if (j.value.stage === "recheck") return clip ? `Contre-vérification des flous douteux : ${clip}` : "Contre-vérification des flous douteux.";
+  return j.value.label;
 });
 const after = computed(() => {
   switch (j.value.kind) {
@@ -71,7 +73,7 @@ const resultTitle = computed(() => {
   if (j.value.state === "error") return "Le traitement a échoué";
   if (j.value.state === "cancelled") return "Traitement annulé";
   switch (j.value.kind) {
-    case "analyze": return j.value.message.startsWith("Analyse terminée") ? "Analyse terminée" : "Analyse interrompue";
+    case "analyze": return j.value.result === "complete" ? "Analyse terminée" : "Analyse interrompue";
     case "render": return extract.value ? "Extrait terminé" : "Export terminé";
     case "dash": return "Suivi terminé";
     case "follow": return "Flou ajouté";
@@ -83,18 +85,19 @@ const resultTitle = computed(() => {
   }
 });
 /** Export d'un extrait de contrôle (« Essayer sur un extrait de 10 s »), et non de la vidéo entière. */
-const extract = computed(() => j.value.message.startsWith("Extrait écrit"));
+const extract = computed(() => j.value.result === "extract");
 /** Chemin du fichier écrit par l'export, pour le montrer à part (texte sélectionnable). */
-const outputPath = computed(() => (j.value.state === "done" ? (j.value.message.match(/^(?:Vidéo écrite|Extrait écrit) : (.+)$/s)?.[1] ?? "") : ""));
+const outputPath = computed(() => (j.value.state === "done" ? (j.value.output ?? "") : ""));
 /** Message du moteur, une information par ligne (vitesse, accélération utilisée…). */
 const lines = computed(() => {
   if (outputPath.value) return [extract.value ? "L'extrait a été écrit ici. Regardez-le, puis lancez l'export complet :" : "La vidéo a été écrite ici :"];
-  let text = j.value.message || (j.value.state === "cancelled" ? "Traitement annulé." : "");
-  // profil appliqué : une ligne par objet (« compteur » : retrouvé… « téléphone » : non retrouvé…)
-  if (j.value.kind === "profile") text = text.replace(/\. (?=« )/g, ".\n");
-  return text.split(/\n| — /).map((l) => l.trim()).filter((l) => l && l !== `${resultTitle.value}.`).map((l) => l.replace(/^Analyse terminée\.\s*/, ""));
+  // une information par ligne : notes de l'analyse, objets du profil (« compteur » : retrouvé…)
+  const notes = j.value.state === "done" ? (j.value.notes ?? []) : [];
+  if (notes.length || (j.value.kind === "analyze" && j.value.result === "complete")) return notes.map((n) => n.message);
+  const text = j.value.message || (j.value.state === "cancelled" ? "Traitement annulé." : "");
+  return text ? [text] : [];
 });
-const canReview = computed(() => j.value.kind === "analyze" && j.value.state === "done" && j.value.message.startsWith("Analyse terminée"));
+const canReview = computed(() => j.value.kind === "analyze" && j.value.state === "done" && j.value.result === "complete");
 
 function close(): void {
   confirming.value = false;

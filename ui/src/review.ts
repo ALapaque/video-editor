@@ -12,11 +12,12 @@ import { computed, reactive, watch } from "vue";
 import type { Mark, ReviewItem, Track, UnblurredItem } from "./api";
 import { almostBlurs, annoyingBlurs, appliedBlurs, beforeExport, blurSpan, plausibilityOf } from "./extras";
 import { displayName } from "./blurs";
+import { reasonCode, reasonObject } from "./reasons";
 import {
   current, duration, formatTime, mapRange, patchTrack, player, project, seekTime, send,
   state, time, trackById,
 } from "./store";
-import { begun, firstGap, reading, sweepOld, unwatchedText } from "./watched";
+import { begun, firstGap, reading, sweepOld, unwatchedLeft, unwatchedText } from "./watched";
 
 /** Un élément de la file : alerte ou signalement de relecture, placé dans le montage. */
 export interface Entry {
@@ -115,7 +116,7 @@ function count(n: number, one: string, many: string): string {
 export function remainingList(): string[] {
   const r = remaining.value;
   const out: string[] = [];
-  if (!r.swept) out.push(sweepRedo.value || sweepOld.value ? "relecture à refaire" : begun.value && unwatchedText.value ? `relecture non finie (${unwatchedText.value.replace(/^Il reste /, "")})` : "relecture non faite");
+  if (!r.swept) out.push(sweepRedo.value || sweepOld.value ? "relecture à refaire" : begun.value && unwatchedText.value ? `relecture non finie (${unwatchedLeft.value})` : "relecture non faite");
   if (r.risks) out.push(count(r.risks, "alerte à regarder", "alertes à regarder"));
   if (r.marks) out.push(count(r.marks, "signalement à traiter", "signalements à traiter"));
   return out;
@@ -137,36 +138,29 @@ export const outline = computed(() => {
   return { clip: e.clip, ids: new Set(e.item.tracks) };
 });
 
-const plain: [string, string][] = [
-  ["confiance faible", "Le logiciel n'est pas sûr de ce qu'il a vu ici."],
-  ["suivi perdu puis retrouvé", "L'objet a disparu un instant puis est revenu : vérifiez qu'il reste flouté entre-temps."],
-  ["objet très petit", "Objet très petit, sans doute déjà illisible."],
-  ["piste très courte", "Objet vu très brièvement : regardez juste avant et juste après."],
-  ["objet partiel au bord de l'image", "Objet coupé par le bord de l'image."],
-  ["suivi du compteur incertain", "Le suivi du compteur a hésité : vérifiez qu'il reste couvert."],
-];
-/** Raisons que le moteur désigne par un code (`project.reason_codes`) : reconnues à ce code. */
-const byCode: Record<string, string> = {
-  lost_end: "Le flou s'arrête alors que l'objet est peut-être encore visible : regardez la suite.",
-  lost_start: "Le flou commence alors que l'objet était peut-être déjà visible : regardez juste avant.",
+// Raisons des passages à vérifier, reconnues à leur code (voir reasons.ts), en phrases simples.
+const byCode: Record<string, (name: string) => string> = {
+  low_confidence: () => "Le logiciel n'est pas sûr de ce qu'il a vu ici.",
+  gap_filled: () => "L'objet a disparu un instant puis est revenu : vérifiez qu'il reste flouté entre-temps.",
+  tiny: () => "Objet très petit, sans doute déjà illisible.",
+  short: () => "Objet vu très brièvement : regardez juste avant et juste après.",
+  edge: () => "Objet coupé par le bord de l'image.",
+  lost_end: () => "Le flou s'arrête alors que l'objet est peut-être encore visible : regardez la suite.",
+  lost_start: () => "Le flou commence alors que l'objet était peut-être déjà visible : regardez juste avant.",
+  unreadable: () => UNREADABLE_TEXT,
+  object_uncertain: (name) => `Le suivi de « ${name} » a hésité : vérifiez qu'il reste couvert.`,
+  object_lost: (name) => `« ${name} » n'est plus suivi ici (changement de plan, objet caché ou sorti de l'image). S'il est visible, montrez-le.`,
+  object_found: (name) => `« ${name} » a été retrouvé automatiquement après un changement de plan : vérifiez que le flou est bien sur lui.`,
 };
-const lostObject = "suivi de l'objet";
-const notFollowed = "objet « ";
+/** Passage illisible (vidéo abîmée : images sautées par l'analyse), dans les deux modes. */
+export const UNREADABLE_TEXT = "Images illisibles dans la vidéo : regardez autour de ce passage.";
 
 /** Raisons techniques du moteur traduites en phrases simples ; la raison brute reste en infobulle. */
 export function explain(reasons: string[]): { text: string; raw: string }[] {
   const out: { text: string; raw: string }[] = [];
-  const codes = project.value?.reason_codes ?? {};
   for (const raw of reasons) {
-    let text = byCode[codes[raw] ?? ""] ?? plain.find(([prefix]) => raw.startsWith(prefix))?.[1] ?? raw;
-    const name = raw.match(/«\s*(.+?)\s*»/)?.[1] ?? "l'objet";
-    if (raw.startsWith(lostObject)) {
-      text = `Le suivi de « ${name} » a hésité : vérifiez qu'il reste couvert.`;
-    } else if (raw.startsWith(notFollowed) && raw.includes("non suivi")) {
-      text = `« ${name} » n'est plus suivi ici (changement de plan, objet caché ou sorti de l'image). S'il est visible, montrez-le.`;
-    } else if (raw.startsWith(notFollowed) && raw.includes("retrouvé automatiquement")) {
-      text = `« ${name} » a été retrouvé automatiquement après un changement de plan : vérifiez que le flou est bien sur lui.`;
-    }
+    const say = byCode[reasonCode(raw)];
+    const text = say ? say(reasonObject(raw) || "l'objet") : raw;
     if (!out.some((x) => x.text === text)) out.push({ text, raw });
   }
   return out;
@@ -277,8 +271,8 @@ export const objectHere = computed<string | null>(() => {
   const item = currentEntry.value?.item;
   if (!item || !item.kinds.includes("dash")) return null;
   for (const raw of item.reasons) {
-    const name = raw.match(/«\s*(.+?)\s*»/)?.[1];
-    if (name && (raw.startsWith(lostObject) || raw.startsWith(notFollowed))) return name;
+    const name = reasonObject(raw);
+    if (name && ["object_uncertain", "object_lost", "object_found"].includes(reasonCode(raw))) return name;
   }
   return null;
 });

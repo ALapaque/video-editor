@@ -5,6 +5,7 @@ import { reactive } from "vue";
 import type { ReviewItem, Track } from "./api";
 import { blurName, blurSpan, confidence, confidenceInfo, type Confidence } from "./extras";
 import { getPref, setPref } from "./prefs";
+import { reasonCode, reasonKind, reasonObject } from "./reasons";
 import { notify, state } from "./store";
 
 /** Dialogues propres au mode avancé dont le clavier ne doit pas atteindre le lecteur. */
@@ -79,10 +80,11 @@ export function matchesKind(track: Track, filter: KindFilter): boolean {
 
 /** Raison s'appliquant à ce flou, d'après ce que l'on sait de lui (null : impossible à dire). */
 function appliesTo(raw: string, track: Track): boolean | null {
-  const named = raw.match(/«\s*(.+?)\s*»/)?.[1];
+  const named = reasonObject(raw);
   if (named) return track.kind === "dash" && track.name.toLowerCase() === named.toLowerCase();
-  if (raw.startsWith("confiance faible")) return track.source === "auto" && track.score < 0.4;
-  if (raw.startsWith("piste très courte")) return track.source === "auto" && track.count < 4;
+  const code = reasonCode(raw);
+  if (code === "low_confidence") return track.source === "auto" && track.score < 0.4;
+  if (code === "short") return track.source === "auto" && track.count < 4;
   return null;
 }
 
@@ -98,8 +100,9 @@ export function splitReasons(item: ReviewItem, tracks: Track[]): { byTrack: Map<
       if (ids.has(Number(id)) && reasons.length) byTrack.set(Number(id), [...reasons]);
     }
     // Raisons qui ne viennent d'aucun flou détaillé (objet suivi, par exemple) : sous la liste.
-    const attached = new Set([...byTrack.values()].flat().map((r) => r.split(" (")[0]));
-    for (const raw of item.reasons) if (!attached.has(raw.split(" (")[0])) rest.push(raw);
+    // (une même raison peut porter d'autres chiffres dans le passage : on la reconnaît à son code)
+    const attached = new Set([...byTrack.values()].flat().map(reasonKind));
+    for (const raw of item.reasons) if (!attached.has(reasonKind(raw))) rest.push(raw);
     return { byTrack, rest };
   }
   for (const raw of item.reasons) {

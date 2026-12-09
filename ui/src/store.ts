@@ -30,6 +30,7 @@ export const state = reactive({
   muteIn: null as number | null, // début d'un passage muet en cours de pose (temps du montage)
   toast: "",
   toastKind: "info" as "info" | "error",
+  toastCode: "", // nature du message affiché, pour qui doit le reconnaître (jamais d'après son texte)
   zoom: 0, // pixels par seconde ; 0 = ajusté à la largeur
   pendingDash: null as { clip: string; time: number; box: number[] } | null,
   jobOpen: false, // dialogue de progression ouvert (sinon réduit à l'indicateur de la ligne de guide)
@@ -183,7 +184,9 @@ export const kindLabel: Record<string, string> = {
 
 // --- Appels au moteur -------------------------------------------------------
 
-export function notify(message: string, kind: "info" | "error" = "info", sticky = false): void {
+/** Affiche un message. `code` : sa nature, pour qu'un autre écran le reconnaisse sans lire le texte. */
+export function notify(message: string, kind: "info" | "error" = "info", sticky = false, code = ""): void {
+  state.toastCode = code;
   state.toast = message;
   state.toastKind = kind;
   if (kind === "info" && !sticky) window.setTimeout(() => state.toast === message && (state.toast = ""), 5000);
@@ -429,7 +432,7 @@ export async function refresh(): Promise<void> {
     }
     if (job?.state !== "running") quiet = false;
     const p = state.data.project;
-    if (p && !job?.state.startsWith("run") && p.clips.some((c) => !c.proxy && !c.missing)) {
+    if (p && job?.state !== "running" && p.clips.some((c) => !c.proxy && !c.missing)) {
       if (job?.state !== "error" && job?.state !== "cancelled") await send("POST", "/api/proxies");
     }
   } catch (error) {

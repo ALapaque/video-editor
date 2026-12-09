@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import json
 import logging
 import mimetypes
@@ -380,12 +381,69 @@ def _blurred_count(engine: Engine, project: pj.Project, settings: pj.BlurSetting
     return count
 
 
-def reason_codes() -> dict[str, str]:
-    """{texte exact d'une raison de relecture: code stable} (`postprocess.REASON_CODES`), exposé
-    dans l'état pour que l'interface reconnaisse ces raisons à leur code, jamais à leur texte."""
+# Codes stables des raisons de relecture (fiche I15). Les raisons sont des phrases rédigées par le
+# moteur (`postprocess.track_reasons`, `dash.build_dash_review`, l'analyse d'une vidéo abîmée…),
+# rangées telles quelles dans le projet ; l'interface les reconnaît à leur code, jamais à leur
+# texte. Toute reformulation d'une de ces phrases doit garder son début : le test
+# `test_codes.py::test_every_review_reason_has_a_code` le vérifie sur les vraies phrases.
+REASON_CODES = (
+    # (début de la phrase, code)
+    ("confiance faible", "low_confidence"),
+    ("suivi perdu puis retrouvé", "gap_filled"),
+    ("objet très petit", "tiny"),
+    ("piste très courte", "short"),
+    ("objet partiel au bord de l'image", "edge"),
+    ("le flou s'arrête en pleine image", "lost_end"),
+    ("le flou commence en pleine image", "lost_start"),
+    ("objet vu mais non flouté", "dropped"),
+    ("images illisibles (vidéo abîmée)", "unreadable"),
+    ("suivi de l'objet «", "object_uncertain"),
+    ("suivi du compteur incertain", "object_uncertain"),  # projets d'une ancienne version
+)
+# Objet suivi : « objet « nom » retrouvé automatiquement… » ou « objet « nom » non suivi… ».
+OBJECT_REASON_CODES = (("retrouvé automatiquement", "object_found"), ("non suivi", "object_lost"))
+REASON_CODE_LIST = sorted({code for _, code in REASON_CODES} | {code for _, code in OBJECT_REASON_CODES})
+
+
+@functools.lru_cache(maxsize=4096)
+def reason_info(text: str) -> tuple[str, str]:
+    """(code, nom de l'objet suivi concerné ou "") d'une raison de relecture ; code "" si elle
+    n'est pas connue (l'interface affiche alors la phrase telle quelle)."""
+    name = ""
+    if "«" in text and "»" in text:
+        name = text.split("«", 1)[1].split("»", 1)[0].strip()
+    for start, code in REASON_CODES:
+        if text.startswith(start):
+            return code, name
+    if text.startswith("objet «") and name:
+        rest = text.split("»", 1)[1].strip()
+        for start, code in OBJECT_REASON_CODES:
+            if rest.startswith(start):
+                return code, name
+    return "", name
+
+
+def reason_codes(review: list[dict]) -> tuple[dict[str, str], dict[str, str]]:
+    """({texte d'une raison: code}, {texte d'une raison: objet suivi}) pour les raisons des passages
+    à vérifier (raisons de chaque flou comprises), plus les deux alertes de perte, toujours
+    présentes (`postprocess.REASON_CODES`). Immédiat : `reason_info` garde ses réponses."""
     from . import postprocess
 
-    return dict(postprocess.REASON_CODES)
+    codes: dict[str, str] = dict(postprocess.REASON_CODES)
+    objects: dict[str, str] = {}
+    for r in review:
+        texts = list(r["reasons"])
+        for more in (r.get("reasons_by_track") or {}).values():
+            texts.extend(more)
+        for text in texts:
+            if text in codes:
+                continue
+            code, name = reason_info(text)
+            if code:
+                codes[text] = code
+            if name:
+                objects[text] = name
+    return codes, objects
 
 
 # --- Réglages de l'interface (fiche B2) ------------------------------------------------------
@@ -467,6 +525,15 @@ class Job:
         # Code stable d'un échec (« disk_full », « read_only »…, voir `describe_error`), sinon "".
         # Après « disk_full » ou « read_only », le travail fait reste en mémoire : POST /api/save.
         self.code = ""
+        # Fiche I15 : ce que l'interface lisait dans les phrases, en champs. `stage` : étape en
+        # cours (voir `STAGES`), `clip` et `object` : clip et objet concernés ; `result` : issue
+        # (voir `RESULTS`) ; `output` : fichier écrit ; `notes` : {"code", "object", "message"}.
+        self.stage = ""
+        self.clip = ""
+        self.object = ""
+        self.result = ""
+        self.output = ""
+        self.notes: list[dict] = []
 
     def to_json(self) -> dict:
         return {
@@ -474,7 +541,19 @@ class Job:
             "fps": round(self.fps, 1), "state": self.state, "message": self.message,
             "created": self.created, "item": self.item, "results": self.results,
             "finished": self.finished, "code": self.code,
+            "stage": self.stage, "clip": self.clip, "object": self.object, "result": self.result,
+            "output": self.output, "notes": self.notes,
         }
+
+
+# Étapes d'un traitement (`Job.stage`) : chargement des modèles, téléchargement d'un modèle,
+# analyse d'un clip, contre-vérification des flous douteux, aperçu (rapide ou net), recherche puis
+# suivi d'un objet du profil, suivi d'un objet désigné, suivi d'un flou ajouté.
+STAGES = ("models", "download", "analyze", "recheck", "proxy", "proxy_fine", "profile_search",
+          "follow_object", "follow")
+# Issue d'un traitement terminé (`Job.result`) : analyse complète ou interrompue, vidéo entière ou
+# extrait écrit, objet suivi en entier ou perdu en route (un passage où il n'est pas flouté).
+RESULTS = ("complete", "partial", "video", "extract", "followed", "lost")
 
 
 class Engine:
@@ -831,6 +910,7 @@ class Engine:
                 }
                 for r in project.review
             ]
+            codes, objects = reason_codes(project.review)
             if self._problem[0] != self.version:
                 problem = None
                 try:
@@ -873,8 +953,10 @@ class Engine:
                     "export_folder": str(folder),
                     # Objets vus mais non floutés, par clip (voir `unblurred_summary`).
                     "unblurred": unblurred_summary(self, project),
-                    # Codes des raisons de relecture qui en ont un (voir `reason_codes`).
-                    "reason_codes": reason_codes(),
+                    # Codes des raisons de relecture, et objet suivi qu'elles nomment, par texte
+                    # exact de la raison (voir `reason_codes`).
+                    "reason_codes": codes,
+                    "reason_objects": objects,
                 },
                 "job": job,
                 "version": self.version,
@@ -1389,17 +1471,23 @@ class Engine:
         if self.busy():
             raise ApiError("un traitement est déjà en cours.", 409, "busy")
 
-    def start(self, kind: str, label: str, work, undo: str | None = None) -> None:
-        """Lance un traitement en arrière-plan. `undo` : nom sous lequel il pourra être annulé."""
+    def start(self, kind: str, label: str, work, undo: str | None = None, stage: str = "",
+              object_name: str = "") -> None:
+        """Lance un traitement en arrière-plan. `undo` : nom sous lequel il pourra être annulé ;
+        `stage` et `object_name` : étape de départ et objet concerné (voir `Job`)."""
         with self.lock:
             self._busy_check()
             undo_size = self.begin(undo) if undo else None
             job = Job(kind, label)
+            job.stage, job.object = stage, object_name
             self.job = job
 
         def on_progress(p: progress.Progress) -> None:
             job.done, job.total, job.label = p.done, p.total, p.label
             job.fps = p.fps if p.unit == "images" else 0.0
+            job.stage, job.clip = p.stage, p.clip  # étape sans code : "" (le libellé suffit)
+            if p.item:
+                job.object = p.item
             if job.cancel:
                 raise progress.Cancelled()
 
@@ -1446,18 +1534,20 @@ class Engine:
                 if proxy_path(project, clip, fine).exists():
                     continue
                 label = "Préparation de l'aperçu net de" if fine else "Préparation de l'aperçu de"
-                p = progress.Progress(f"{label} {Path(clip.path).name}", clip.video.frames, 0)
+                p = progress.Progress(f"{label} {Path(clip.path).name}", clip.video.frames, 0,
+                                      stage="proxy_fine" if fine else "proxy", clip=clip.id)
                 build_proxy(project, clip, p, fine)
             return "Aperçus nets prêts." if fine else "Aperçus prêts."
 
-        self.start("proxy", "Préparation des aperçus nets" if fine else "Préparation des aperçus", work)
+        self.start("proxy", "Préparation des aperçus nets" if fine else "Préparation des aperçus", work,
+                   stage="proxy_fine" if fine else "proxy")
 
     def start_analysis(self, device: str) -> None:
         project = self.require()
         self._require_space(project.path.parent, ANALYSIS_SPACE, "enregistrer l'analyse")
 
         def work(job: Job) -> str:
-            job.label = "Chargement des modèles"
+            job.label, job.stage = "Chargement des modèles", "models"
             if frames_to_analyze(project):
                 # Nouvelles détections : l'historique ne peut plus être rejoué, et la relecture
                 # complète est à refaire.
@@ -1467,10 +1557,13 @@ class Engine:
             if apply_ignore_zones(project):  # les nouvelles détections des zones à ne jamais flouter
                 refresh_review(project)
                 pj.save(project)
-            note = " ".join(getattr(project, "notes", []))
+            notes = list(getattr(project, "notes", []))
             if not complete:
+                job.result = "partial"
                 return "Analyse interrompue : ce qui est fait est conservé."
-            return f"Analyse terminée. {note}".strip()
+            job.result = "complete"
+            job.notes = [{"code": "analysis", "object": "", "message": n} for n in notes]
+            return f"Analyse terminée. {' '.join(notes)}".strip()
 
         self.start("analyze", "Analyse", work)
 
@@ -1504,13 +1597,19 @@ class Engine:
             if span is None:
                 raise ApiError("ce clip n'a aucun passage gardé.")
             total = round((span[1] - span[0]) * clip.video.tb * clip.video.fps_fraction)
-            p = progress.Progress(f"Suivi : {name}", total, float(clip.video.fps_fraction))
+            p = progress.Progress(f"Suivi : {name}", total, float(clip.video.fps_fraction),
+                                  stage="follow_object", clip=clip.id, item=name)
             tracks = dash.track_from_click(project, clip, seed, box, direction, p, name, scope, reacquire)
             refresh_review(project)
             pj.save(project)
+            # Objet perdu en route : une alerte « non suivi » le dit, et le flou y manque.
+            lost = any(reason_info(text) == ("object_lost", name)
+                       for r in project.review if r["clip"] == clip.id for text in r["reasons"])
+            job.result = "lost" if lost else "followed"
             return dash.describe(name, tracks, clip)
 
-        self.start("dash", f"Suivi : {name}", work, undo=f"suivi de « {name} »")
+        self.start("dash", f"Suivi : {name}", work, undo=f"suivi de « {name} »", stage="follow_object",
+                   object_name=name)
 
     def start_follow(self, body: dict) -> None:
         """Flou ajouté à la main qui suit ce qui a été entouré, dans une portion du clip."""
@@ -1528,7 +1627,7 @@ class Engine:
 
         def work(job: Job) -> str:
             total = round((end - start) * v.tb * v.fps_fraction)
-            p = progress.Progress("Suivi du flou ajouté", total, float(v.fps_fraction))
+            p = progress.Progress("Suivi du flou ajouté", total, float(v.fps_fraction), stage="follow", clip=clip.id)
             track = dash.follow_region(project, clip, seed, box, start, end, p)
             refresh_review(project)
             pj.save(project)
@@ -1632,7 +1731,9 @@ class Engine:
         project = self.require()
 
         def work(job: Job) -> str:
-            notes = library.apply_profile(project)
+            report: list[dict] = []
+            notes = library.apply_profile(project, report=report)
+            job.notes = report  # un objet par ligne, avec son code (`library.PROFILE_NOTE_CODES`)
             self.history.clear()  # les réglages d'analyse ont pu changer
             refresh_review(project)
             pj.save(project)
@@ -1756,6 +1857,7 @@ class Engine:
             render_project(project, output, quality, codec, encoder, debug, window=window, max_side=max_side,
                            keep_date=keep_date)
             self.last_output = output.resolve()
+            job.result, job.output = ("extract" if window else "video"), str(output)
             return f"{'Extrait écrit' if window else 'Vidéo écrite'} : {output}"
 
         self.start("render", "Rendu", work)

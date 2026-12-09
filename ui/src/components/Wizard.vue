@@ -9,7 +9,7 @@
 // Tout ce qui est facultatif (réglages habituels, type de vidéo, planche des flous, extrait
 // d'essai…) se passe d'un clic sur le bouton principal : le chemin court mène toujours à la vidéo.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { call, type ExportPreset, type Job, type Preset, type RenderOptions, type Tune } from "../api";
+import { call, type ExportPreset, type Job, type JobNote, type Preset, type RenderOptions, type Tune } from "../api";
 import { batch, batchItemText, batchPercent, batchRunning, openBatch } from "../batch";
 import {
   appliedBlurs, applyTune, exportPresets, followBlur, formatDuration, measureEstimate, neverBlurHere, presetInfo,
@@ -40,7 +40,7 @@ import WizDoubts from "./WizDoubts.vue";
 import WizSheet from "./WizSheet.vue";
 import WizSpan from "./WizSpan.vue";
 import WizThumb from "./WizThumb.vue";
-import { OLD_TEXT, reading, sweepOld, unwatchedText, watchedAll } from "../watched";
+import { OLD_TEXT, reading, sweepOld, unwatchedLeft, unwatchedText, watchedAll } from "../watched";
 import WizTime from "./WizTime.vue";
 
 const stepOf: Record<Screen, number> = { video: 1, profile: 2, what: 2, object: 2, trim: 3, type: 4, analyse: 4, verify: 5, export: 6, done: 7 };
@@ -345,14 +345,12 @@ function initProfile(): void {
   if (running.value === "profile") void followProfile();
   else if (psub.value !== "result" || !profileNotes.value.length) psub.value = "ask";
 }
-/** Phrases du moteur, une par objet du profil ; la mesure technique de ressemblance est retirée. */
-function profileSentences(message: string): { text: string; ok: boolean }[] {
-  return message
-    .replace(/\s*\(ressemblance [\d.,]+\)/g, "")
-    .split(/(?=«\s*[^»]+»\s*:)/)
-    .map((s) => s.trim())
-    .filter((s) => s && s !== "Réglages du profil appliqués.")
-    .map((text) => ({ text: nb(text.replace(/^Réglages du profil appliqués\.\s*/, "")), ok: !/non retrouvé|introuvable/.test(text) }));
+/** Phrases du moteur, une par objet du profil (les réglages repris vont sans dire), reconnues à
+ *  leur code : objet non retrouvé ou image de référence introuvable = à désigner à la main. */
+function profileSentences(notes: JobNote[]): { text: string; ok: boolean }[] {
+  return notes
+    .filter((n) => n.code !== "settings")
+    .map((n) => ({ text: nb(n.message), ok: n.code !== "not_found" && n.code !== "no_template" }));
 }
 async function followProfile(launch?: () => Promise<void>): Promise<void> {
   psub.value = "running";
@@ -367,7 +365,7 @@ async function followProfile(launch?: () => Promise<void>): Promise<void> {
   wiz.profileAsked = path;
   if (done.state === "cancelled") return show("what");
   if (done.state === "error") profileError.value = done.message;
-  profileNotes.value = done.state === "done" ? profileSentences(done.message) : [];
+  profileNotes.value = done.state === "done" ? profileSentences(done.notes ?? []) : [];
   psub.value = "result";
 }
 /** Applique les réglages habituels (traitement « profile »). La demande part sans contenu : le
@@ -627,7 +625,7 @@ const estimateText = computed(() => {
   const e = p.value?.estimate;
   return e && e.frames > 0 && e.seconds > 0 ? formatDuration(e.seconds) : "";
 });
-const measuringText = computed(() => (job.value?.label.startsWith("Téléchargement") ? "Téléchargement des modèles… (une seule fois)" : "Mesure de la durée sur quelques images de votre vidéo…"));
+const measuringText = computed(() => (job.value?.stage === "download" ? "Téléchargement des modèles… (une seule fois)" : "Mesure de la durée sur quelques images de votre vidéo…"));
 const measureFailed = ref(false);
 /** La mesure n'a de sens que s'il reste des visages ou des plaques à chercher, et tant qu'elle n'est pas faite. */
 /** Rien à analyser : seulement des flous douteux à revoir de plus près (projet d'avant). */
@@ -1035,9 +1033,10 @@ async function never(): Promise<void> {
 }
 // Le lecteur refuse de retirer d'un clic un flou venu de l'utilisateur, et le dit avec les mots
 // du mode avancé (« la liste des flous ») : ici, la même chose avec ceux de l'assistant.
-watch(() => state.toast, (toast) => {
-  if (alive && vphase.value === "hand" && toast.startsWith("Ce flou a été ajouté par vous")) return notify("Ce flou vient de vous : un clic ne le retire pas. Pour le retirer, servez-vous de la liste « Vos flous ».");
-  if (alive && toast.startsWith("Ce flou a été ajouté par vous")) notify("Ce flou vient de vous : un clic ne le retire pas. Pour le supprimer, passez en mode avancé.");
+watch(() => state.toast, () => {
+  const own = state.toastCode === "own_blur"; // reconnu à sa nature, pas à son texte
+  if (alive && vphase.value === "hand" && own) return notify("Ce flou vient de vous : un clic ne le retire pas. Pour le retirer, servez-vous de la liste « Vos flous ».");
+  if (alive && own) notify("Ce flou vient de vous : un clic ne le retire pas. Pour le supprimer, passez en mode avancé.");
 });
 
 // --- Après la relecture : les endroits signalés, puis les alertes ---------------------------
@@ -1326,8 +1325,8 @@ watch(() => job.value?.state, (now, before) => {
     window.clearTimeout(advanceTimer);
     advanceTimer = window.setTimeout(() => wiz.screen === "analyse" && show("verify"), 2600);
   } else if (j.kind === "render" && wiz.screen === "export") {
-    const path = now === "done" ? j.message.match(/^Vidéo écrite : (.+)$/s)?.[1] : "";
-    const extract = now === "done" ? j.message.match(/^Extrait écrit : (.+)$/s)?.[1] : "";
+    const path = now === "done" && j.result === "video" ? j.output : "";
+    const extract = now === "done" && j.result === "extract" ? j.output : "";
     if (path) {
       wiz.output = path;
       show("done");
@@ -1336,7 +1335,7 @@ watch(() => job.value?.state, (now, before) => {
   } else if (j.kind === "dash" && wiz.screen === "object" && osub.value === "tracking") {
     if (now === "done") {
       // le suivi s'arrête à la première coupure ou perte : le moteur le dit, on le montre tel quel
-      trackNote.value = /non suivi/.test(j.message) ? nb(j.message) : "";
+      trackNote.value = j.result === "lost" ? nb(j.message) : "";
       playResult();
     }
     else if (now === "error") {
@@ -2181,7 +2180,7 @@ onBeforeUnmount(() => {
                 <button class="small" data-see-left @click="seeLeft">{{ leftCount > 1 ? "Les regarder" : "Le regarder" }}</button>
               </p>
               <p v-if="!remaining.swept" data-unwatched>
-                <Icon name="alert" /><span v-if="sweepRedo" data-redo><strong>Des flous ont été retirés depuis que vous avez regardé la vidéo.</strong> Regardez-la à nouveau pour vérifier ce qui reste visible.</span><span v-else-if="sweepOld" data-old>{{ OLD_TEXT }}</span><span v-else><strong>Vous n'avez pas regardé la vidéo en entier{{ canResume ? ` (${unwatchedText.replace(/^Il reste /, "il reste ")})` : "" }}.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
+                <Icon name="alert" /><span v-if="sweepRedo" data-redo><strong>Des flous ont été retirés depuis que vous avez regardé la vidéo.</strong> Regardez-la à nouveau pour vérifier ce qui reste visible.</span><span v-else-if="sweepOld" data-old>{{ OLD_TEXT }}</span><span v-else><strong>Vous n'avez pas regardé la vidéo en entier{{ canResume ? ` (il reste ${unwatchedLeft})` : "" }}.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
                 <button class="small" @click="watchAll">La regarder</button>
               </p>
               <label class="check"><input v-model="confirmed" type="checkbox" data-confirm /> Je crée la vidéo quand même</label>

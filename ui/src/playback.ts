@@ -46,7 +46,7 @@ function remember(): void {
 
 /** Le traitement en cours (ou terminé) est-il la fabrication d'un aperçu net ? */
 function isFineJob(j: Job | null | undefined): boolean {
-  return !!j && j.kind === "proxy" && /aperçus? nets?/.test(`${j.label} ${j.message}`);
+  return !!j && j.kind === "proxy" && j.stage === "proxy_fine";
 }
 /** Fabrication de l'aperçu net en cours. */
 export const preparingFine = computed(() => busy.value && isFineJob(job.value));

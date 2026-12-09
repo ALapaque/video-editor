@@ -129,9 +129,12 @@ export interface Project {
   default_output?: string;
   /** Objets vus mais non floutés, par clip (absent d'un moteur plus ancien). */
   unblurred?: Record<string, Unblurred>;
-  /** Code stable de certaines raisons de relecture, par texte exact de la raison
-   *  (`lost_end`, `lost_start`). Absent d'un moteur plus ancien. */
+  /** Code stable des raisons de relecture, par texte exact de la raison (`server.REASON_CODES` :
+   *  `low_confidence`, `gap_filled`, `tiny`, `short`, `edge`, `lost_end`, `lost_start`, `dropped`,
+   *  `unreadable`, `object_uncertain`, `object_found`, `object_lost`). */
   reason_codes?: Record<string, string>;
+  /** Objet suivi que nomme une raison de relecture, par texte exact de la raison. */
+  reason_objects?: Record<string, string>;
 }
 
 /** Objets vus mais non floutés d'un clip, calculés par le moteur (fiches Z4, Z8). */
@@ -222,6 +225,31 @@ export interface Job {
   results?: BatchResult[] | null;
   /** Heure de fin du traitement (secondes Unix), null tant qu'il tourne. */
   finished?: number | null;
+  /** Code stable d'un échec (`disk_full`, `video_unreadable`…), sinon "". */
+  code?: string;
+  /** Étape en cours, en code (`server.STAGES`) : `models`, `download`, `analyze`, `recheck`,
+   *  `proxy`, `proxy_fine`, `profile_search`, `follow_object`, `follow` ; "" sinon. */
+  stage?: string;
+  /** Clip concerné par l'étape en cours (identifiant), sinon "". */
+  clip?: string;
+  /** Objet concerné (objet suivi, objet du profil), sinon "". */
+  object?: string;
+  /** Issue d'un traitement terminé (`server.RESULTS`) : `complete` / `partial` (analyse),
+   *  `video` / `extract` (export), `followed` / `lost` (suivi d'un objet) ; "" sinon. */
+  result?: string;
+  /** Fichier écrit par l'export, sinon "". */
+  output?: string;
+  /** Ce que le traitement a à dire, une information par élément : notes de l'analyse
+   *  (`analysis`), objets du profil (`settings`, `fixed`, `no_template`, `not_found`, `found`). */
+  notes?: JobNote[];
+}
+
+export interface JobNote {
+  code: string;
+  /** Objet concerné, "" sinon. */
+  object: string;
+  /** Phrase rédigée par le moteur, à afficher telle quelle. */
+  message: string;
 }
 
 /** Résultat d'une vidéo de la file d'attente. `path` : le projet créé à côté de la vidéo. */
@@ -231,6 +259,11 @@ export interface BatchResult {
   ok: boolean;
   message: string;
   seconds: number;
+  /** `analyzed`, `interrupted` (projet gardé, analyse à reprendre), `cancelled`, ou la raison d'un
+   *  échec : `not_found`, `unreadable`, `not_video`, `error` (absent d'un moteur plus ancien). */
+  code?: string;
+  /** Objets du profil non retrouvés (phrases du moteur). */
+  notes?: string[];
 }
 
 /** Effet d'un réglage de flou sur les corrections déjà faites (voir `Tune`). */

@@ -434,7 +434,7 @@ export async function removeBlur(clip: string, id: number, group: number[] = [])
   // Un flou que vous avez posé vous-même ne part pas d'un clic ; un morceau que le logiciel a
   // « retrouvé » tout seul (une supposition), si.
   if (track.source !== "auto" && !track.reacquired) {
-    notify("Ce flou a été ajouté par vous : supprimez-le depuis la liste des flous.");
+    notify("Ce flou a été ajouté par vous : supprimez-le depuis la liste des flous.", "info", false, "own_blur");
     return;
   }
   // `group` : les flous réunis à l'écran dans la même tache que celui-ci. On les retire ensemble,

@@ -261,7 +261,7 @@ watch(() => job.value?.state, (now, before) => {
       state.jobOpen = false;
       state.jobFinished = false;
       if (from && j.created !== null && j.created !== undefined) state.selectedTrack = { clip: from.clip, id: j.created };
-      notify(`${j.message.replace(/(\d)\.(\d)/g, "$1,$2")} ${from?.guided ? "Regardez la boucle : s'il ne couvre pas tout, ajoutez-en un autre." : "Il est sélectionné : réglez-le dans l'onglet « Flous »."}`);
+      notify(`${j.message} ${from?.guided ? "Regardez la boucle : s'il ne couvre pas tout, ajoutez-en un autre." : "Il est sélectionné : réglez-le dans l'onglet « Flous »."}`);
       if (from?.guided) resume();
       else if (from) state.tab = "zones"; // le flou est sélectionné : il se règle (et se raccourcit) là
     } else if (from?.guided && review.sub === "missing") state.tool = "manual";
