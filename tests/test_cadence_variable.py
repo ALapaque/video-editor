@@ -90,6 +90,22 @@ def test_without_holds_the_old_prudent_computation_is_kept(video_info):
     assert any("suivi perdu" in x for r in review for x in r["reasons"])
 
 
+def test_the_same_long_image_noted_twice_is_removed_once(video_info):
+    """Une partie du clip analysée une seconde fois note de nouveau la même image longue : elle
+    n'est retranchée qu'une fois, et le vrai trou qu'elle ne couvre pas reste signalé."""
+    step = 512
+    obs = [[i * step, 100, 100, 160, 160, 0.9] for i in range(10)]
+    obs += [[(i + 15) * step, 100, 100, 160, 160, 0.9] for i in range(10)]
+    track = pj.Track(1, "plate", obs)
+    hold = [9 * step, 12 * step]  # image longue de trois images : il en reste quatre manquantes
+    once = Holds([hold], video_info)
+    assert Holds([hold, list(hold)], video_info).present(9 * step, 15 * step) == once.present(9 * step, 15 * step)
+    assert Holds([hold, hold, [10 * step, 12 * step]], video_info).sums == once.sums  # chevauchement
+    for holds in ([hold], [hold, list(hold)]):
+        review = build_review("c1", [track], video_info, holds=holds)
+        assert any("suivi perdu" in x for r in review for x in r["reasons"]), holds
+
+
 def test_holds_only_remove_the_time_without_images(video_info):
     frame = float(video_info.frame_pts)
     holds = Holds([[1000, 1000 + 10 * 512]], video_info)

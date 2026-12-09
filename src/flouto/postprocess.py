@@ -841,10 +841,16 @@ class Holds:
     def __init__(self, holds=None, video: VideoInfo | None = None, unreadable=None):
         frame = float(video.frame_pts) if video is not None else 0.0
         bad = [(int(a), int(b)) for a, b in (unreadable or [])]
-        kept = sorted(
-            (int(a), int(b)) for a, b in (holds or [])
-            if not any(a < y and x < b for x, y in bad) and b - a > frame
-        )
+        # Ensemble : une même image longue notée deux fois (partie d'un clip analysée une seconde
+        # fois sans repartir de zéro) n'est retranchée qu'une fois ; une image longue qui en
+        # chevaucherait une autre déjà retenue non plus, pour ne jamais cacher un vrai trou.
+        kept: list[tuple[int, int]] = []
+        for a, b in sorted({(int(a), int(b)) for a, b in (holds or [])}):
+            if b - a <= frame or any(a < y and x < b for x, y in bad):
+                continue
+            if kept and a < kept[-1][1]:
+                continue
+            kept.append((a, b))
         self.starts = [a for a, _ in kept]
         self.ends = [b for _, b in kept]
         # excès de chaque image longue (au-delà d'une image nominale), cumulé
