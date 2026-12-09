@@ -316,3 +316,124 @@ def test_exact_frame_of_a_damaged_video(tmp_path):
             assert detail(image) < 1.0, i  # jamais vue par le détecteur : toute l'image floutée
         else:
             assert detail(image) > 20, i  # vue par le détecteur : seul l'objet est flouté
+
+
+# --- Le doute ne tombe que sur une image clé placée après le dernier signe (relecture du lot R2) --
+
+
+class _Stream:
+    average_rate = 30
+    time_base = __import__("fractions").Fraction(1, 30)
+
+
+@dataclass
+class _Packet:
+    pts: int | None
+    is_corrupt: bool = False
+    is_discard: bool = False
+
+
+@dataclass
+class _Frame:
+    pts: int
+    key_frame: bool = False
+    is_corrupt: bool = False
+
+
+def _delayed(repairs, packets, delay: int = 3):
+    """Faux décodeur à plusieurs fils : chaque image sort `delay` paquets après le sien. Renvoie,
+    pour chaque image sortie, (pts, fiable)."""
+    out, waiting = [], []
+    for packet, frame in packets:
+        repairs.packet(packet)
+        waiting.append(frame)
+        if len(waiting) > delay:
+            f = waiting.pop(0)
+            out.append((f.pts, repairs.frame(f)))
+    for f in waiting:
+        out.append((f.pts, repairs.frame(f)))
+    return dict(out)
+
+
+def _gop(first: int, count: int, corrupt_at=None, key_corrupt_flag=False):
+    for i in range(first, first + count):
+        key = i % 10 == 0
+        yield _Packet(i, is_corrupt=i == corrupt_at), _Frame(i, key, key_corrupt_flag and i == corrupt_at)
+
+
+def test_an_older_key_frame_leaving_the_decoder_late_does_not_clear_the_doubt():
+    """(a) Paquet abîmé n° 12 envoyé alors que l'image clé n° 10 est encore dans le décodeur : elle
+    sort après le signe, mais elle est AVANT lui ; le doute dure jusqu'à l'image clé n° 20."""
+    from flouto.video import Repairs
+
+    trusted = _delayed(Repairs(_Stream()), _gop(0, 30, corrupt_at=12))
+    assert all(trusted[i] for i in range(9))
+    assert not any(trusted[i] for i in range(12, 20))
+    assert all(trusted[i] for i in range(20, 30))
+
+
+def test_a_damaged_key_frame_does_not_clear_the_doubt_it_caused():
+    """(b) Le paquet abîmé porte lui-même une image clé, que le décodeur ne marque pas abîmée."""
+    from flouto.video import Repairs
+
+    trusted = _delayed(Repairs(_Stream()), _gop(0, 30, corrupt_at=10))
+    assert not any(trusted[i] for i in range(10, 20))
+    assert all(trusted[i] for i in range(20, 30))
+
+
+def test_an_error_does_not_let_an_image_already_in_the_decoder_clear_the_doubt():
+    """Une erreur levée à l'envoi d'un paquet peut venir de n'importe quel paquet encore dans le
+    décodeur : seule une image clé envoyée après elle lève le doute."""
+    from flouto.video import Repairs
+
+    repairs = Repairs(_Stream())
+    for i in range(13):
+        repairs.packet(_Packet(i))
+    repairs.error()
+    assert not repairs.frame(_Frame(10, key_frame=True))  # déjà dans le décodeur avant l'erreur
+    assert not repairs.frame(_Frame(12))
+    repairs.packet(_Packet(20))
+    assert repairs.frame(_Frame(20, key_frame=True))
+
+
+# --- Un signe levé puis effacé par la même image laisse un passage illisible (relecture) ---------
+
+
+def _lost_before_key(monkeypatch, video_path):
+    """Simule une image perdue juste avant l'image clé n° 60 : le signe est levé par la sortie
+    de cette image clé, saine, qui le lève et l'efface dans le même appel (analyse et export)."""
+    from flouto import video as vid
+
+    with av.open(str(video_path)) as c:
+        s = c.streams.video[0]
+        key = s.start_time + 60 * round(1 / (s.average_rate * s.time_base))
+    original = vid.Repairs.frame
+
+    def frame(self, f):
+        if f.pts == key and f.key_frame:
+            self.alarm(key - 1)  # comme une image perdue (n° 59) : paquet envoyé sans image sortie
+        return original(self, f)
+
+    monkeypatch.setattr(vid.Repairs, "frame", frame)
+    return key
+
+
+@pytest.mark.parametrize("audio, pieces", [(False, False), (True, False), (False, True)],
+                         ids=["passages", "copie-du-son", "deux-morceaux"])
+def test_a_sign_cleared_by_the_same_key_frame_still_leaves_an_unreadable_passage(tmp_path, monkeypatch, audio, pieces):
+    fmt = FORMATS["mp4"]
+    (tmp_path / "v").mkdir()
+    clip_path = make_clip(tmp_path / "v" / ("t" + fmt.suffix), fmt, frames=150, audio=audio)
+    key = _lost_before_key(monkeypatch, clip_path)
+    project = make_project(tmp_path, clip_path)
+    clip = project.clips[0]
+    v = clip.video
+    if pieces:
+        project.timeline[0] = pj.Segment(clip.id, 0.0, 0.8)  # analysé jusqu'à 1,8 s : image 54
+        assert analyze_project(project, detect_fn=FakeDetector())
+        project.timeline[0] = pj.Segment(clip.id, 0.0, v.duration_s)
+    assert analyze_project(project, detect_fn=FakeDetector())
+    spans = project.analysis[clip.id].unreadable
+    assert spans and any(a < key - 1 < b and b >= key for a, b in spans), spans
+    assert [r for r in project.review if r.get("unreadable")]
+    render_project(project, tmp_path / "out.mp4", encoder="software")  # avant : refusé « ailleurs »

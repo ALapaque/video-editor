@@ -419,8 +419,11 @@ def analyze_range(
                 last_any = frame.pts if last_any is None else max(last_any, frame.pts)
                 if repairs.alarms != alarms:
                     alarms = repairs.alarms
-                    if resumed is not None:
-                        open_gap()  # signe peu après une reprise : elle est remise en doute
+                    # Tout nouveau signe ouvre un passage depuis la dernière image fiable, même si le
+                    # doute est déjà retombé sur cette image (signe levé puis effacé par la même
+                    # image clé) : il se ferme alors sur elle. Peu après une reprise, celle-ci est
+                    # remise en doute (voir `open_gap`).
+                    open_gap()
                 if repairs.doubt:
                     # Image peut-être réparée par le décodeur (vidéo abîmée, voir `video.Repairs`) :
                     # elle n'est pas montrée au détecteur et fait partie du passage illisible, que

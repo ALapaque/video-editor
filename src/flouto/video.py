@@ -265,7 +265,12 @@ class Repairs:
     """Suit, pour une lecture, les signes que le décodeur répare des images (voir plus haut).
 
     `alarms` : nombre de signes vus depuis la création ; `doubt` : vrai depuis le dernier signe,
-    jusqu'à la première image clé saine rendue ensuite. `frames` décode paquet par paquet (comme
+    jusqu'à la première image clé saine rendue ensuite et placée APRÈS ce signe : le décodeur
+    travaille sur plusieurs fils et rend encore, après un signe, des images de paquets envoyés
+    avant lui (une image clé plus ancienne, ou celle du paquet abîmé lui-même, ne lève pas le
+    doute). Chaque signe fixe une borne (`_bound`) : PTS du paquet ou de l'image en cause, ou, faute
+    de savoir de quel paquet il vient (erreur levée, paquet sans PTS), le plus grand PTS envoyé
+    jusque-là. `frames` décode paquet par paquet (comme
     `container.decode`, qui ne dit pas quels paquets il envoie) ; une lecture qui décode elle-même
     ses paquets appelle `packet`, `error` et `frame`. `restart` après chaque saut dans le fichier
     (le décodeur repart d'une image clé)."""
@@ -280,23 +285,42 @@ class Repairs:
         self._sent: list[int] = []  # PTS des paquets envoyés dont l'image n'est pas encore sortie
         self._last: int | None = None  # PTS de la dernière image sortie
         self.first_packet: int | None = None  # PTS du premier paquet daté lu depuis `restart`
+        self._max_sent: int | None = None  # plus grand PTS de paquet envoyé depuis `restart`
+        self._bound: int | None = None  # le doute ne tombe que sur une image clé de PTS supérieur
 
     def restart(self) -> None:
         self.doubt = False
         self._sent, self._last = [], None
         self.first_packet = None
+        self._max_sent = self._bound = None
 
-    def alarm(self) -> None:
+    def alarm(self, after: int | None = None) -> None:
+        """Signe de réparation. `after` : PTS de ce qui est en cause ; None quand on ne le sait pas
+        (le plus grand PTS envoyé jusque-là, ou la dernière image sortie, sert alors de borne)."""
         self.alarms += 1
+        if after is None:
+            known = [p for p in (self._max_sent, self._last) if p is not None]
+            after = max(known) if known else None
+        if after is not None:
+            previous = self._bound if self.doubt and self._bound is not None else after
+            self._bound = max(previous, int(after))
+        elif not self.doubt:
+            self._bound = None
         self.doubt = True
         self._watch = self.window
 
-    error = alarm  # erreur levée par le démultiplexeur ou le décodeur
+    def error(self) -> None:
+        """Erreur levée par le démultiplexeur ou le décodeur. Avec plusieurs fils, elle peut venir
+        de n'importe quel paquet encore dans le décodeur : borne prudente, tout ce qui a été envoyé."""
+        self.alarm()
 
     def packet(self, packet) -> None:
         """Paquet de la piste vidéo, juste avant de l'envoyer au décodeur."""
+        if packet.pts is not None:
+            self._max_sent = int(packet.pts) if self._max_sent is None else max(self._max_sent, int(packet.pts))
         if packet.is_corrupt:
-            self.alarm()
+            # sans PTS : borne prudente, tout ce qui a été envoyé (voir `alarm`)
+            self.alarm(int(packet.pts) if packet.pts is not None else None)
         if packet.pts is not None and not packet.is_discard:
             self._sent.append(int(packet.pts))
             if self.first_packet is None:
@@ -311,20 +335,21 @@ class Repairs:
         fp = self.frame_pts
         # Image perdue : un paquet placé nettement entre la précédente et celle-ci (les deux
         # moitiés d'une image entrelacée, envoyées à part, ne comptent pas).
-        if last is not None and any(last < q < pts and q - last > 0.75 * fp and pts - q > 0.25 * fp
-                                    for q in self._sent):
-            self.alarm()
+        lost = [q for q in self._sent if last is not None and last < q < pts and q - last > 0.75 * fp
+                and pts - q > 0.25 * fp]
+        if lost:
+            self.alarm(max(lost))
         if self._watch:
             self._watch -= 1
             if last is not None and pts - last > 1.5 * fp:
-                self.alarm()  # saut peu après un signe : des images ont été perdues
+                self.alarm(pts - 1)  # saut peu après un signe : des images ont été perdues
         if self._sent:
             self._sent = [q for q in self._sent if q > pts]
         self._last = pts if last is None else max(last, pts)
         if frame.is_corrupt:
-            self.alarm()
-        elif self.doubt and frame.key_frame:
-            self.doubt = False  # image clé saine : le décodeur repart de zéro
+            self.alarm(pts)
+        elif self.doubt and frame.key_frame and (self._bound is None or pts > self._bound):
+            self.doubt = False  # image clé saine placée après le signe : le décodeur repart de zéro
         return not self.doubt
 
     def frames(self, container, stream) -> Iterator[av.VideoFrame]:
