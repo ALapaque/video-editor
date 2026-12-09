@@ -293,6 +293,9 @@ export interface State {
   project: Project | null;
   job: Job | null;
   version: number;
+  /** Numéro de révision : monte à chaque changement de ce que l'état contient (flous, relecture,
+   *  signalements, passages validés, traitements…), jamais quand rien n'a changé. */
+  revision?: number;
   created?: number;
   profile: Profile | null;
   /** Fonctions disponibles sur cette installation (contour précis des objets suivis…). */
@@ -345,6 +348,8 @@ export interface Progress {
   job: Job | null;
   /** Numéro de l'état du projet (`State.version`) : l'état complet n'est à redemander que s'il change. */
   state_version: number;
+  /** Révision de l'état (`State.revision`). */
+  state_revision?: number;
   /** Identifiant de ce démarrage du moteur : il change quand le moteur a été relancé. */
   engine: string;
 }

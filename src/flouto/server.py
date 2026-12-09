@@ -353,6 +353,7 @@ def sweep_watch(engine: Engine, project: pj.Project) -> None:
     elif seen[1] - count >= SWEEP_REDO_FROM:
         project.sweep = {"position": 0.0, "done": False, "redo": seen[1] - count}
         engine._sweep_applied = None
+        engine.changed()  # l'état qui sera envoyé diffère du précédent : nouvelle révision
         try:
             pj.save(project)
         except OSError as exc:
@@ -565,7 +566,12 @@ class Engine:
         # ce verrou ne se glisse jamais au milieu d'un enregistrement lancé par une tâche de fond.
         self.lock = pj.LOCK
         self.job: Job | None = None
-        self.version = 0  # incrémenté à chaque changement des zones (cache de l'interface)
+        # Numéro de révision de l'état : il monte à CHAQUE changement de ce que l'état contient
+        # (flous, position de relecture, passages validés, signalements, annuler / rétablir, début
+        # et fin d'un traitement, réglages, profil). L'interface écarte ainsi toute réponse plus
+        # ancienne que l'état affiché. `version`, lui, ne monte que quand les flous changent.
+        self.revision = 0
+        self._version = 0
         self._indexes: dict[str, tuple[int, ZoneIndex]] = {}
         self._dropped: dict[str, tuple[int, ZoneIndex]] = {}
         self._problem: tuple[int, str | None] = (-1, None)
@@ -580,6 +586,20 @@ class Engine:
         self.history = History()
         self._last_record = ("", 0.0)
         self._estimate: tuple[tuple, dict] | None = None  # (état mesuré, résultat)
+
+    @property
+    def version(self) -> int:
+        """Numéro des flous : incrémenté à chaque changement des zones (cache de l'interface)."""
+        return self._version
+
+    @version.setter
+    def version(self, value: int) -> None:
+        self._version = value
+        self.revision += 1  # un changement des flous est aussi un changement de l'état
+
+    def changed(self) -> None:
+        """Ce que l'état contient a changé, sans toucher aux flous (relecture, signalement…)."""
+        self.revision += 1
 
     # --- Projet -----------------------------------------------------------
 
@@ -605,6 +625,7 @@ class Engine:
             "ok": True,
             "job": None if job is None else job.to_json(),
             "state_version": self.version,
+            "state_revision": self.revision,
             "engine": ENGINE_ID,
         }
 
@@ -671,8 +692,11 @@ class Engine:
 
     def save_review(self) -> None:
         """Enregistre l'état de la vérification. Les zones ne changent pas : `version` reste
-        tel quel, l'interface garde donc son cache de zones (important pendant la lecture)."""
-        pj.save(self.require())
+        tel quel, l'interface garde donc son cache de zones (important pendant la lecture) ;
+        `revision` monte (l'état a changé)."""
+        project = self.require()
+        self.changed()
+        pj.save(project)
 
     def open_project(self, path: Path, recover: str | None = None) -> dict | None:
         """Ouvre une vidéo (et le projet rangé à côté d'elle) ou un fichier projet.
@@ -858,7 +882,7 @@ class Engine:
             job = self.job.to_json() if self.job else None
             if project is None:
                 return {
-                    "project": None, "job": job, "version": self.version,
+                    "project": None, "job": job, "version": self.version, "revision": self.revision,
                     "profile": library.profile_summary(), "features": {"contour": True},
                     "models": {"face": available("face"), "plate": available("plate")},
                 }
@@ -960,6 +984,7 @@ class Engine:
                 },
                 "job": job,
                 "version": self.version,
+                "revision": self.revision,  # lu après `sweep_watch`, qui peut changer le projet
                 "profile": library.profile_summary(),
                 "features": {"contour": True},
                 "models": {"face": available("face"), "plate": available("plate")},
@@ -1481,6 +1506,7 @@ class Engine:
             job = Job(kind, label)
             job.stage, job.object = stage, object_name
             self.job = job
+            self.changed()  # début d'un traitement
 
         def on_progress(p: progress.Progress) -> None:
             job.done, job.total, job.label = p.done, p.total, p.label
@@ -2142,7 +2168,9 @@ class Handler(BaseHTTPRequestHandler):
                 freed = library.delete_previews(query["path"], engine.project)
                 self._json({**library.storage(engine.project), "freed": freed})
             elif route == "/api/profile/save" and method == "POST":
-                self._json({"profile": library.save_profile(engine.require())})
+                saved = library.save_profile(engine.require())
+                engine.changed()  # le profil fait partie de l'état
+                self._json({"profile": saved})
             elif route == "/api/profile/apply" and method == "POST":
                 engine.start_profile()
                 self._json(engine.state())
