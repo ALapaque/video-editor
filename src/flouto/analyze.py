@@ -27,7 +27,7 @@ from .postprocess import build_review
 from .progress import Progress
 from .timeline import kept_intervals, pts_to_sec, resolve_segments
 from .tracking import LiveTrack, Tracker
-from .video import frames_outside, iter_frames, upright
+from .video import WATCH_S, Repairs, frames_outside, iter_frames, upright
 
 # Marge analysée autour de chaque passage gardé : les flous sont prolongés avant et
 # après chaque objet, il faut donc connaître les objets juste au-delà des coupes.
@@ -43,7 +43,10 @@ DetectFn = Callable[[np.ndarray], dict[str, np.ndarray]]
 # Avant la version 2, la suite d'un passage qui contenait une image illisible (vidéo abîmée) était
 # lue sans être redressée : sur une vidéo filmée téléphone tourné, les détections y étaient dans
 # le mauvais sens.
-READER_VERSION = 2
+# Avant la version 3, après un endroit abîmé, les images « réparées » par le décodeur jusqu'à
+# l'image clé suivante étaient montrées au détecteur comme les autres : les passages illisibles
+# notés étaient trop courts (voir `video.Repairs`).
+READER_VERSION = 3
 OLD_READER_EXACT = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".wmv", ".3gp"})
 STALE_READING_NOTE = ("L'analyse de {name} avait été faite par une ancienne version de Flouto, qui "
                       "lisait mal ce type de fichier : elle est refaite en entier.")
@@ -57,12 +60,16 @@ def stale_reading(clip: pj.Clip, state: pj.ClipAnalysis) -> bool:
       « analysés » sans l'avoir été.
     - Avant la version 2, sur une vidéo abîmée (des passages illisibles ont été sautés) : après le
       premier, les images n'étaient plus redressées. Sans savoir ici si la vidéo est tournée, toute
-      analyse de ce genre est refaite : cela ne coûte qu'une analyse de plus sur une vidéo abîmée."""
+      analyse de ce genre est refaite : cela ne coûte qu'une analyse de plus sur une vidéo abîmée.
+    - Avant la version 3, sur une vidéo abîmée : les passages illisibles s'arrêtaient à la première
+      image lue après l'erreur, et non à l'image clé suivante ; les images réparées entre les deux
+      ont été montrées au détecteur, et l'export pourrait les écrire réparées autrement.
+    Une vidéo saine (aucun passage illisible) n'est pas touchée : son analyse est gardée."""
     if not state.analyzed:
         return False
     if state.reader < 1 and Path(clip.path).suffix.lower() not in OLD_READER_EXACT:
         return True
-    return state.reader < 2 and bool(state.unreadable)
+    return state.reader < 3 and bool(state.unreadable)
 
 
 def needed_intervals(project: pj.Project, clip: pj.Clip, edges: bool = False) -> list[intervals.Interval]:
@@ -267,7 +274,6 @@ def make_detect_fn(project: pj.Project, clip: pj.Clip, device: str) -> tuple[Det
 CHECKPOINT_S = 60.0
 # Erreurs de lecture tolérées dans un même passage (vidéo abîmée) avant d'abandonner.
 MAX_UNREADABLE = 2000
-WATCH_S = 2.0
 UNREADABLE_REASON = ("images illisibles (vidéo abîmée) : sautées par l'analyse, vérifiez les images "
                      "autour de ce passage")
 
@@ -275,10 +281,11 @@ UNREADABLE_REASON = ("images illisibles (vidéo abîmée) : sautées par l'analy
 class _Resume:
     """Suite de la lecture après une image illisible : le décodage reprend là où il s'est arrêté
     (le décodeur abandonne le paquet fautif), sans nouveau saut qui ramènerait sur l'erreur. Rend
-    les images de PTS dans ]after, end_pts), avec les constats de `video.FrameReader`."""
+    les images de PTS dans ]after, end_pts), avec les constats de `video.FrameReader` ; `repairs`
+    (celui de la lecture interrompue) continue de suivre les signes de réparation."""
 
-    def __init__(self, container, after: int, end_pts: int):
-        self._frames = container.decode(container.streams.video[0])
+    def __init__(self, container, after: int, end_pts: int, repairs: Repairs):
+        self._frames = repairs.frames(container, container.streams.video[0])
         self.after, self.end_pts = after, end_pts
         self.exact = True  # lecture continue : aucune image décodable n'est sautée
         self.finished = False
@@ -351,13 +358,35 @@ def analyze_range(
     covered: list[intervals.Interval] = []
     unreadable: list[intervals.Interval] = []
     errors = 0
-    gap = False  # erreur de lecture sans image reçue depuis
+    # Passage illisible ouvert : depuis une erreur de lecture ou un autre signe de réparation du
+    # décodeur (`video.Repairs`), aucune image fiable n'a été reçue. Il se ferme sur la première
+    # image fiable, qui est une image clé (ou à la fin de la lecture).
+    gap = False
     gap_before: int | None = None  # dernière image lue avant elle (None : début du passage)
+    last_any: int | None = None  # dernière image reçue, fiable ou non
     # Après une erreur, le décodeur rend encore les images qu'il avait en réserve, puis saute
     # celles des paquets fautifs sans le dire : tout saut dans les PTS qui suit une erreur (pendant
     # WATCH_S) est donc noté comme passage illisible.
     watch = 0
     jump = 1.5 * float(video.frame_pts)
+    # Reprise sur une image clé : si un nouveau signe de réparation suit de peu (moins de WATCH_S),
+    # l'image clé de reprise était peut-être abîmée elle aussi (son marquage dépend du partage du
+    # travail entre les fils du décodeur) : le passage est rouvert depuis son début, elle comprise.
+    resumed: intervals.Interval | None = None  # dernier passage fermé, tant qu'il peut être rouvert
+    since = 0  # images fiables lues depuis sa fermeture
+    alarms = 0  # signes de réparation déjà pris en compte
+    recheck = max(1, round(WATCH_S * float(video.fps_fraction)))
+
+    def open_gap() -> None:
+        nonlocal gap, gap_before, resumed
+        if gap:
+            return
+        if resumed is not None and resumed in unreadable:
+            unreadable.remove(resumed)
+            gap, gap_before = True, resumed[0]
+        else:
+            gap, gap_before = True, last_done
+        resumed = None
 
     def begin() -> int | None:
         """Début garanti de la partie analysée : jamais avant la première image reçue sans preuve
@@ -369,6 +398,7 @@ def analyze_range(
     checkpoint_at = time.monotonic() + CHECKPOINT_S
     with av.open(str(project.clip_path(clip))) as container:
         frames = first = iter_frames(container, lo, hi)
+        repairs = first.repairs
         try:
             while True:
                 t0 = time.perf_counter()
@@ -379,19 +409,40 @@ def analyze_range(
                     errors += 1
                     if errors > MAX_UNREADABLE:
                         raise
-                    if not gap:
-                        gap, gap_before = True, last_done
+                    alarms = repairs.alarms
+                    open_gap()
                     watch = max(1, round(WATCH_S * float(video.fps_fraction)))
-                    frames = _Resume(container, last_done if last_done is not None else lo - 1, hi)
+                    frames = _Resume(container, last_done if last_done is not None else lo - 1, hi, repairs)
                     continue
                 if frame is None:
                     break
-                if gap and gap_before is None:
-                    _close_gap(None, frame.pts, begin(), unreadable)
+                last_any = frame.pts if last_any is None else max(last_any, frame.pts)
+                if repairs.alarms != alarms:
+                    alarms = repairs.alarms
+                    if resumed is not None:
+                        open_gap()  # signe peu après une reprise : elle est remise en doute
+                if repairs.doubt:
+                    # Image peut-être réparée par le décodeur (vidéo abîmée, voir `video.Repairs`) :
+                    # elle n'est pas montrée au détecteur et fait partie du passage illisible, que
+                    # l'export floutera en entier.
+                    open_gap()
+                    if progress:
+                        progress.step()
+                    continue
+                count = len(unreadable)
+                closed = gap
+                if gap:
+                    _close_gap(gap_before, frame.pts, begin(), unreadable)
                 if watch:
-                    if last_done is not None and frame.pts - last_done > jump:
+                    if not closed and last_done is not None and frame.pts - last_done > jump:
                         unreadable.append((int(last_done), int(frame.pts)))
                     watch -= 1
+                if len(unreadable) > count:
+                    resumed, since = unreadable[-1], 0  # reprise : surveillée pendant `recheck` images
+                elif resumed is not None:
+                    since += 1
+                    if since > recheck:
+                        resumed = None
                 gap = False
                 first_seen = frame.pts if first_seen is None else first_seen
                 run = index % every == 0
@@ -434,7 +485,7 @@ def analyze_range(
     elif frames.finished:
         # Lu jusqu'à `end_pts` ou jusqu'à la fin du fichier (et parfois au-delà de la fin
         # annoncée, jusqu'à la dernière image réellement présente).
-        end = end_pts if last_done is None else max(end_pts, last_done + 1)
+        end = end_pts if last_any is None else max(end_pts, last_any + 1)
         if gap:
             _close_gap(gap_before, end, begin(), unreadable)  # illisible jusqu'à la fin
     else:

@@ -231,7 +231,9 @@ def test_damaged_and_turned_video_is_analyzed_upright_and_exported(tmp_path, rot
     project = make_project(tmp_path, _damaged_early(tmp_path / "v", rotation))
     assert analyze_project(project, detect_fn=Recorder())
     state = project.analysis["c1"]
-    assert state.unreadable and max(b for _, b in state.unreadable) < 60 * STEP  # abîmée, et tôt
+    # abîmée, et tôt : le passage illisible s'arrête au plus tard à l'image clé 60 (lot R2 : les
+    # images réparées par le décodeur jusqu'à l'image clé suivante en font partie)
+    assert state.unreadable and max(b for _, b in state.unreadable) <= 60 * STEP
     assert shapes == {(H, W)}  # aucune image couchée n'a été montrée au détecteur
     # À partir de l'image clé qui suit le passage abîmé (image 60), et tant que l'objet est entier
     # dans l'image, chaque boîte est exactement sur l'objet.
@@ -250,17 +252,20 @@ def test_damaged_and_turned_video_is_analyzed_upright_and_exported(tmp_path, rot
         assert detail(frames[i]) > (20 if i >= 70 else 5), i
 
 
-def test_damaged_video_analyzed_by_the_previous_reading_is_analyzed_again(tmp_path):
-    """La lecture n° 1 ne redressait plus les images après un passage illisible. Une analyse de
-    vidéo abîmée faite avec elle est périmée : l'export la refuse tant qu'elle n'est pas refaite.
-    Celle d'une vidéo saine, que ce défaut ne touchait pas, est gardée."""
+@pytest.mark.parametrize("previous", [1, 2])
+def test_damaged_video_analyzed_by_the_previous_reading_is_analyzed_again(tmp_path, previous):
+    """La lecture n° 1 ne redressait plus les images après un passage illisible ; la lecture n° 2
+    montrait au détecteur les images réparées par le décodeur jusqu'à l'image clé suivante (lot
+    R2). Une analyse de vidéo abîmée faite avec l'une d'elles est périmée : l'export la refuse tant
+    qu'elle n'est pas refaite. Celle d'une vidéo saine, que ces défauts ne touchaient pas, est
+    gardée."""
     project = analyzed(tmp_path, damaged(tmp_path))
-    assert analyze.READER_VERSION == 2
-    assert project.analysis["c1"].reader == 2 and project.analysis["c1"].unreadable
-    project.analysis["c1"].reader = 1
+    assert analyze.READER_VERSION == 3
+    assert project.analysis["c1"].reader == 3 and project.analysis["c1"].unreadable
+    project.analysis["c1"].reader = previous
     pj.save(project)
     old = pj.load(project.path)
-    assert old.analysis["c1"].reader == 1 and old.analysis["c1"].unreadable
+    assert old.analysis["c1"].reader == previous and old.analysis["c1"].unreadable
     assert needed_intervals(old, old.clips[0])
     with pytest.raises(RenderError, match="n'ont pas été analysés"):
         render_project(old, tmp_path / "out.mp4", encoder="software")
@@ -269,16 +274,16 @@ def test_damaged_video_analyzed_by_the_previous_reading_is_analyzed_again(tmp_pa
     assert detector.calls > 250  # refaite en entier, pas seulement autour du passage abîmé
     assert any("ancienne version de Flouto" in n and "abime.mp4" in n for n in old.notes)
     again = pj.load(old.path)
-    assert again.analysis["c1"].reader == 2 and again.analysis["c1"].unreadable
+    assert again.analysis["c1"].reader == 3 and again.analysis["c1"].unreadable
     assert needed_intervals(again, again.clips[0]) == []
     render_project(again, tmp_path / "out.mp4", encoder="software")
 
     (tmp_path / "saine").mkdir()
     healthy = analyzed(tmp_path / "saine", make_video(tmp_path / "saine" / "v.mp4", frames=60, audio=False))
-    healthy.analysis["c1"].reader = 1
+    healthy.analysis["c1"].reader = previous
     pj.save(healthy)
     kept = pj.load(healthy.path)
-    assert kept.analysis["c1"].reader == 1 and needed_intervals(kept, kept.clips[0]) == []
+    assert kept.analysis["c1"].reader == previous and needed_intervals(kept, kept.clips[0]) == []
 
 
 
