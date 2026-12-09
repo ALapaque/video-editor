@@ -9,7 +9,7 @@ import { byDoubt, displayName, splitReasons } from "../blurs";
 import {
   addMark, allClear, almostItems, annoyingItems, currentEntry, currentIndex, dismiss, doubtDone, doubtEntries, doubtLeft, droppedInPassage, entries, explain, extra, finish, forceZone, leave,
   markEntries, missing, next, plausibleItems, objectHere, openSheet, previous, relocate, remaining, removeZone, replay, restoreZone, resume, resumeSweep, review, sheetItems, showObject, soloTrack, speeds,
-  redoCount, startQueue, startSweep, sweepRedo, sweepResume, unvalidate, validate,
+  redoCount, startQueue, startSweep, sweepRedo, sweepResume, unvalidate, validate, blurless, NEAR_LABEL, nearOf,
 } from "../review";
 import { busy, droppedHere, duration, formatTime, kindLabel, needsAnalysis, objectNames, player, project, seekTime, state, time, trackById } from "../store";
 import { OLD_TEXT, sweepOld, unwatchedLeft, unwatchedText, watchedAll } from "../watched";
@@ -55,6 +55,10 @@ const split = computed(() => {
   return splitReasons(item, blurs.value);
 });
 const reasons = computed(() => explain(split.value.rest, entry.value?.item?.unreadable));
+/** Personne ou véhicule proche que rien ne floute (passage sans flou) : "" sinon. */
+const near = computed(() => nearOf(entry.value?.item));
+/** Passage sans aucun flou : pas de « flou en trop » à retirer. */
+const noBlur = computed(() => blurless(entry.value?.item));
 function reasonsOf(track: Track): { text: string; raw: string }[] {
   return explain(split.value.byTrack.get(track.id) ?? []);
 }
@@ -204,6 +208,7 @@ function addBlur(): void {
           <span class="mono">{{ formatTime(entry.at, 1) }}<template v-if="entry.end > entry.at"> → {{ formatTime(entry.end, 1) }}</template></span>
           <span v-for="t in tags" :key="t.kind + t.label" class="tag"><span class="dot" :class="t.kind"></span>{{ t.label }}</span>
         </div>
+        <p v-if="near" class="near-label" :data-near="near"><Icon name="user" :size="14" />{{ NEAR_LABEL[near] }}</p>
         <!-- élément qui ne porte que sur un objet : on le montre, pour savoir de quoi il est question -->
         <div v-if="soloTrack" class="card-object" @mouseenter="focusOn(soloTrack.id)" @mouseleave="focusOn(null)">
           <img v-if="soloThumb && thumbFailed !== soloThumb" :src="soloThumb" alt="" width="220" height="165" @error="thumbFailed = soloThumb" />
@@ -254,12 +259,20 @@ function addBlur(): void {
           </span>
         </div>
 
-        <template v-if="review.sub === 'ask'">
+        <!-- personne ou véhicule proche sans flou : le regarder, ou y ajouter un flou (rien à retirer) -->
+        <template v-if="review.sub === 'ask' && near">
+          <p class="question">{{ near === "person" ? "Son visage est-il visible ?" : "Sa plaque est-elle lisible ?" }}</p>
+          <button class="primary wide" data-near-ok :disabled="busy" @click="validate"><Icon name="check" />J'ai regardé, rien à flouter<kbd>Entrée</kbd></button>
+          <button class="wide" data-near-add :disabled="busy" title="Tracer un flou à cet endroit, sur cette image" @click="missing"><Icon name="plus" />Ajouter un flou ici</button>
+        </template>
+        <template v-else-if="review.sub === 'ask'">
           <p class="question">Tout ce qui doit être flouté l'est-il ?</p>
           <button class="primary wide" :disabled="busy" @click="validate">
             <Icon name="check" />{{ entry.type === "doubt" ? "Oui, c'est bon" : "C'est réglé" }}<kbd>Entrée</kbd>
           </button>
-          <div class="row pair">
+          <!-- passage sans flou (images illisibles) : rien à retirer -->
+          <button v-if="noBlur" class="wide" :disabled="busy" title="Tracer un flou là où il en manque un" @click="missing">Il manque un flou</button>
+          <div v-else class="row pair">
             <button :disabled="busy" title="Tracer un flou là où il en manque un" @click="missing">Il manque un flou</button>
             <button :disabled="busy" title="Retirer un flou posé à tort" @click="extra">Un flou est en trop</button>
           </div>
@@ -417,4 +430,5 @@ function addBlur(): void {
 .review-home .choice small { font-size: 12px; }
 .result-line.todo .icon { color: var(--accent); }
 .why.left-list { color: var(--dim); }
+.near-label { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 13px; font-weight: 600; }
 </style>

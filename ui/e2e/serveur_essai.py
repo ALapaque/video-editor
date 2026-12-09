@@ -13,6 +13,11 @@ Le projet contient de quoi exercer les règles « zéro fuite » de l'interface 
 - deux plaques qui se touchent (petit groupe) ;
 - trois visages vus mais non floutés (score sous le minimum) ;
 - une zone suivie (« compteur »).
+
+Variables d'environnement (absentes : rien ne change) :
+- FLOUTO_E2E_CHECK : résultat choisi du contrôle de la vidéo exportée (voir `fake_check`) ;
+- FLOUTO_E2E_NEAR=person ou vehicle : une personne proche (5 s) ou un véhicule proche (8 s)
+  sans flou.
 """
 
 from __future__ import annotations
@@ -130,6 +135,17 @@ def main() -> None:
         tracks=tracks,
         confirmed=2,
     )
+    near = os.environ.get("FLOUTO_E2E_NEAR", "")
+    if near:
+        # Filet « personne ou véhicule proche sans flou » (fiche Z5), sans modèle, là où aucun flou
+        # ne les couvre : une personne proche à 5 s (`person`) ou un véhicule proche à 8 s
+        # (`vehicle`). Le moteur n'en garde qu'un par tranche de 15 s (NEAR_MAX_PER_MIN) : un à la
+        # fois. Lignes de `ClipAnalysis.near` : [pts, classe (0 personne, 1 véhicule), x1, y1, x2,
+        # y2, score].
+        state = project.analysis[clip.id]
+        rows = {"person": [pts(150), 0, 300, 170, 380, 350, 0.9], "vehicle": [pts(240), 1, 20, 220, 200, 350, 0.9]}
+        state.near = [rows[near]]
+        state.near_seen = [[info.start_pts, info.end_pts]]
     refresh_review(project)
     pj.save(project)
 

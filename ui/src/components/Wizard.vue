@@ -19,6 +19,7 @@ import { playback } from "../playback";
 import {
   addMark, almostItems, currentEntry, currentIndex, droppedInPassage, entries, explain, extra, forceZone, leave, loop, markEntries, next, objectHere,
   plausibleItems, previous, redoCount, relocate, sweepRedo, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, sweepResume, validate,
+  blurless, NEAR_LABEL, nearOf,
 } from "../review";
 import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
@@ -681,9 +682,15 @@ const reasons = computed(() => {
   const item = entry.value?.item;
   if (!item) return [];
   // une raison sans traduction resterait du jargon : phrase générale à la place
-  const texts = explain(item.reasons, item.unreadable).map((r) => (r.text === r.raw ? "Quelque chose peut rester visible ici." : nb(r.text)));
+  // (sauf la raison d'un passage « proche sans flou » : la phrase du moteur, telle quelle)
+  const close = nearOf(item) !== "";
+  const texts = explain(item.reasons, item.unreadable).map((r) => (r.text === r.raw && !close ? "Quelque chose peut rester visible ici." : nb(r.text)));
   return [...new Set(texts)].slice(0, 2);
 });
+/** Personne ou véhicule proche que rien ne floute (passage sans flou) : "" sinon. */
+const near = computed(() => nearOf(entry.value?.item));
+/** Passage sans aucun flou (images illisibles, proche sans flou) : pas de « flou en trop ». */
+const noBlur = computed(() => blurless(entry.value?.item));
 function initVerify(): void {
   if (hand.value) return enterHand();
   vphase.value = "intro";
@@ -2163,15 +2170,27 @@ onBeforeUnmount(() => {
             <!-- alerte : quelque chose peut rester visible ; une question pour tout le passage -->
             <template v-else>
               <p class="wiz-count" data-count="risks"><strong>Alerte {{ currentIndex + 1 }} sur {{ entries.length }}</strong><span class="bar still"><span :style="{ transform: `scaleX(${(currentIndex + 1) / Math.max(1, entries.length)})` }"></span></span><span v-if="entry.done" class="tag ok"><Icon name="check" :size="12" />déjà regardée</span></p>
+              <!-- personne ou véhicule proche que rien ne floute : la regarder, ou y ajouter un flou (rien à retirer) -->
+              <template v-if="near">
+                <h1 :data-near="near">{{ NEAR_LABEL[near] }}</h1>
+                <p v-for="r in reasons" :key="r" class="wiz-lead">{{ r }}</p>
+                <div class="wiz-actions column">
+                  <button class="primary big" data-primary data-near-ok :disabled="busy" @click="validate"><Icon name="check" :size="18" />J'ai regardé, rien à flouter</button>
+                  <button class="big" data-missing data-near-add :disabled="busy" @click="missing"><Icon name="plus" :size="18" />Ajouter un flou ici</button>
+                  <button class="big quiet" data-later :disabled="busy" @click="next">Plus tard<Icon name="chevronRight" :size="18" /></button>
+                </div>
+              </template>
+              <template v-else>
               <h1>Tout ce qui doit être flouté <span class="wiz-keep-together">l'est-il ?</span></h1>
               <p v-for="r in reasons" :key="r" class="wiz-lead">{{ r }}</p>
               <div class="wiz-actions column">
                 <button class="primary big" data-primary :disabled="busy" @click="validate"><Icon name="check" :size="18" />Oui, c'est bon</button>
                 <button v-if="objectHere" class="big" data-object :disabled="busy" @click="showObject"><Icon name="target" :size="18" />Montrer « {{ objectHere }} » ici</button>
                 <button class="big" data-missing :disabled="busy" @click="missing">Il manque un flou</button>
-                <button class="big" data-extra :disabled="busy" @click="extra">Un flou est en trop</button>
+                <button v-if="!noBlur" class="big" data-extra :disabled="busy" @click="extra">Un flou est en trop</button>
                 <button class="big quiet" data-later :disabled="busy" @click="next">Plus tard<Icon name="chevronRight" :size="18" /></button>
               </div>
+              </template>
               <ul v-if="review.removed.length" class="wiz-list">
                 <li v-for="r in review.removed" :key="`${r.clip}:${r.id}`">
                   <span class="grow">Flou retiré</span>

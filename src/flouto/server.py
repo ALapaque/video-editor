@@ -1027,6 +1027,9 @@ class Engine:
                     "risk": bool(r.get("risk", False)),
                     # Vrai : images illisibles (vidéo abîmée) que l'analyse a sautées ici.
                     "unreadable": bool(r.get("unreadable", False)),
+                    # Personne ou véhicule proche que rien ne floute (fiche Z5) : "person", "vehicle"
+                    # ou "" (passage sans flou, comme les images illisibles).
+                    "near": r.get("near", "") or "",
                 }
                 for r in project.review
             ]
