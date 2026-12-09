@@ -47,7 +47,7 @@ const split = computed(() => {
   if (soloTrack.value || !blurs.value.length) return { byTrack: new Map<number, string[]>(), rest: item.reasons };
   return splitReasons(item, blurs.value);
 });
-const reasons = computed(() => explain(split.value.rest));
+const reasons = computed(() => explain(split.value.rest, entry.value?.item?.unreadable));
 function reasonsOf(track: Track): { text: string; raw: string }[] {
   return explain(split.value.byTrack.get(track.id) ?? []);
 }

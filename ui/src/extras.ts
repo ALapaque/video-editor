@@ -4,6 +4,7 @@
 
 import { ApiError, call, type ExportPreset, type Preset, type Recent, type RenderOptions, type Storage, type State, type Track, type Tune } from "./api";
 import { computed } from "vue";
+import { clearRefusal, refusalShown } from "./notices";
 import { apply, busy, mapRange, notify, project, refresh, send, start, state, trackById } from "./store";
 
 // --- Annuler / rétablir -------------------------------------------------------
@@ -187,12 +188,15 @@ export interface OutputExists {
 /** Lance l'export. Ne remplace jamais un fichier existant sans `overwrite: true` : ce refus (reconnu
  *  par son code, `exists`) est renvoyé sans message, les autres erreurs sont affichées. */
 export async function render(options: RenderOptions): Promise<OutputExists | null> {
+  clearRefusal();
   try {
     apply(await call<State>("POST", "/api/render", options));
   } catch (error) {
     if (error instanceof ApiError && error.code === "exists") {
       return { path: String(error.data.path ?? options.output), suggested: String(error.data.suggested ?? "") };
     }
+    // nom trop long, disque plein : dit à côté du nom et de la taille (voir notices.ts)
+    if (refusalShown(error)) return null;
     // liaison perdue : l'écran « Flouto ne répond plus » le dit déjà, pas de second message
     if (!(error instanceof ApiError && error.code === "unreachable")) notify((error as Error).message, "error");
     return null;

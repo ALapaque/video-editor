@@ -931,6 +931,8 @@ class Engine:
                     # Vrai : quelque chose peut rester visible ici (objet suivi perdu…). Faux :
                     # flou douteux mais appliqué, donc sans risque ; le vérifier est facultatif.
                     "risk": bool(r.get("risk", False)),
+                    # Vrai : images illisibles (vidéo abîmée) que l'analyse a sautées ici.
+                    "unreadable": bool(r.get("unreadable", False)),
                 }
                 for r in project.review
             ]

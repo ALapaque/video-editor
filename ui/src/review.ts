@@ -155,9 +155,12 @@ const byCode: Record<string, (name: string) => string> = {
 /** Passage illisible (vidéo abîmée : images sautées par l'analyse), dans les deux modes. */
 export const UNREADABLE_TEXT = "Images illisibles dans la vidéo : regardez autour de ce passage.";
 
-/** Raisons techniques du moteur traduites en phrases simples ; la raison brute reste en infobulle. */
-export function explain(reasons: string[]): { text: string; raw: string }[] {
+/** Raisons techniques du moteur traduites en phrases simples ; la raison brute reste en infobulle.
+ *  `unreadable` : le passage porte le champ `unreadable` du moteur (images illisibles), reconnu
+ *  par ce champ et non par le texte de sa raison. */
+export function explain(reasons: string[], unreadable = false): { text: string; raw: string }[] {
   const out: { text: string; raw: string }[] = [];
+  if (unreadable) out.push({ text: UNREADABLE_TEXT, raw: reasons.find((r) => reasonCode(r) === "unreadable") ?? UNREADABLE_TEXT });
   for (const raw of reasons) {
     const say = byCode[reasonCode(raw)];
     const text = say ? say(reasonObject(raw) || "l'objet") : raw;

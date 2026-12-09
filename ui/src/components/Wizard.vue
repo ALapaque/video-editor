@@ -35,12 +35,16 @@ import RecentList from "./RecentList.vue";
 import StorageDialog from "./StorageDialog.vue";
 import TrimBar from "./TrimBar.vue";
 import WizProgress from "./WizProgress.vue";
+import ExportPlan from "./ExportPlan.vue";
+import MissingVideo from "./MissingVideo.vue";
+import NoticeList from "./NoticeList.vue";
 import ExportRecap from "./ExportRecap.vue";
 import WizDoubts from "./WizDoubts.vue";
 import WizSheet from "./WizSheet.vue";
 import WizSpan from "./WizSpan.vue";
 import WizThumb from "./WizThumb.vue";
 import { OLD_TEXT, reading, sweepOld, unwatchedLeft, unwatchedText, watchedAll } from "../watched";
+import { clearRefusal, exportRefusal } from "../notices";
 import WizTime from "./WizTime.vue";
 
 const stepOf: Record<Screen, number> = { video: 1, profile: 2, what: 2, object: 2, trim: 3, type: 4, analyse: 4, verify: 5, export: 6, done: 7 };
@@ -670,7 +674,7 @@ const reasons = computed(() => {
   const item = entry.value?.item;
   if (!item) return [];
   // une raison sans traduction resterait du jargon : phrase générale à la place
-  const texts = explain(item.reasons).map((r) => (r.text === r.raw ? "Quelque chose peut rester visible ici." : nb(r.text)));
+  const texts = explain(item.reasons, item.unreadable).map((r) => (r.text === r.raw ? "Quelque chose peut rester visible ici." : nb(r.text)));
   return [...new Set(texts)].slice(0, 2);
 });
 function initVerify(): void {
@@ -1153,7 +1157,7 @@ function toggle(): void {
 const EXTRACT_S = 10; // durée de l'extrait d'essai
 const presetQuality: Record<ExportPreset, number> = { source: 80, youtube: 90, social: 75, leger: 60 }; // qualité de chaque format, comme dans le moteur
 // `proposed` : nom donné par le moteur ; tant que l'utilisateur ne l'a pas changé, il suit le nom libre
-const form = reactive({ output: "", quality: 80, proposed: "" });
+const form = reactive({ output: "", quality: 80, proposed: "", keepDate: false });
 /** Le fichier à créer existe déjà : le moteur a refusé de le remplacer sans confirmation. */
 const clash = ref<OutputExists | null>(null);
 watch(() => form.output, () => (clash.value = null));
@@ -1169,9 +1173,11 @@ function initExport(): void {
   if (!form.output || wiz.exportFor !== p.value?.path) {
     form.output = free;
     form.quality = presetQuality[wiz.format];
+    form.keepDate = false;
   } else if (form.output === form.proposed) form.output = free; // pas changé à la main : il reste libre
   form.proposed = free;
   clash.value = null;
+  clearRefusal();
   wiz.exportFor = p.value?.path ?? "";
   confirmed.value = false;
   stopped.value = false;
@@ -1199,8 +1205,10 @@ function pickFormat(id: ExportPreset): void {
 function renderOptions(): Partial<RenderOptions> {
   // « Comme l'original » et « YouTube » gardent le format de la vidéo ; les deux autres laissent le moteur choisir
   const sameAsSource = wiz.format === "source" || wiz.format === "youtube";
-  return { preset: wiz.format, quality: form.quality, ...(sameAsSource ? { codec: "source" } : {}), encoder: "auto", debug: false };
+  return { preset: wiz.format, quality: form.quality, ...(sameAsSource ? { codec: "source" } : {}), encoder: "auto", debug: false, keep_date: form.keepDate };
 }
+/** Réglages qui changent le plan de l'export (le plan est redemandé quand ils changent). */
+const planOptions = computed(() => ({ output: form.output.trim(), preset: wiz.format, quality: form.quality, ...(wiz.format === "source" || wiz.format === "youtube" ? { codec: "source" } : {}) }));
 const exportReady = computed(() => !!p.value && !p.value.problem && !needsAnalysis.value && form.output.trim() !== "");
 /** Endroits signalés pas encore réglés et alertes pas encore regardées : là, quelque chose peut rester lisible. */
 const leftCount = computed(() => remaining.value.marks + remaining.value.risks);
@@ -1606,6 +1614,8 @@ onBeforeUnmount(() => {
       <section ref="panelEl" class="wiz-panel" :class="[`s-${wiz.screen}`, { sheet: sheetShown }]">
         <!-- à côté de la vidéo, « Retour » est en tête des questions : aucune bande vide au-dessus de l'image -->
         <button v-if="canBack && withVideo" class="wiz-back quiet in-panel" data-back title="Revenir à l'écran précédent (Échap)" @click="back"><Icon name="arrowLeft" />Retour</button>
+        <!-- avis du moteur sur le projet (vidéo redressée, projet retrouvé ou rangé ailleurs) : à lire une fois -->
+        <NoticeList v-if="state.loaded && p" simple />
         <!-- 1. Vidéo -->
         <template v-if="!state.loaded">
           <span class="spinner large"></span>
@@ -1626,12 +1636,7 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <template v-else-if="p && lost.length">
-          <span class="wiz-icon warn"><Icon name="alert" :size="34" /></span>
-          <h1>La vidéo est introuvable</h1>
-          <p class="wiz-lead">Elle a été déplacée ou renommée : <span class="mono">{{ lost[0].path }}</span></p>
-          <div class="wiz-actions">
-            <button class="primary big" data-primary @click="picker = true"><Icon name="folder" :size="18" />Choisir une vidéo…</button>
-          </div>
+          <MissingVideo :clips="lost" simple @other="picker = true" />
         </template>
         <template v-else-if="p && !previewReady">
           <template v-if="previewFailed">
@@ -2193,9 +2198,11 @@ onBeforeUnmount(() => {
               <small v-if="revealError" class="dim">Le dossier n'a pas pu s'ouvrir tout seul : l'extrait est bien à l'emplacement indiqué.</small>
             </div>
             <label class="wiz-field">Nom du fichier
-              <input v-model="form.output" type="text" spellcheck="false" />
-              <small class="dim">Il sera enregistré dans le même dossier que votre vidéo.</small>
+              <input v-model="form.output" type="text" spellcheck="false" :aria-invalid="exportRefusal.code === 'name_too_long'" />
+              <span v-if="exportRefusal.code === 'name_too_long'" class="field-error" role="alert" data-name-error>{{ exportRefusal.message }}</span>
             </label>
+            <!-- ce que la vidéo contiendra, sa taille, la place libre, le dossier ; garder la date -->
+            <ExportPlan v-model:keep-date="form.keepDate" :options="planOptions" simple />
             <div class="wiz-format">
               <span id="wiz-format-label" class="wiz-format-label">Format de la vidéo</span>
               <div class="wiz-format-choices" role="group" aria-labelledby="wiz-format-label">

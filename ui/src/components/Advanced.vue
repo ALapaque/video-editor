@@ -7,6 +7,8 @@ import FilePicker from "./FilePicker.vue";
 import JobDialog from "./JobDialog.vue";
 import Icon from "./Icon.vue";
 import Logo from "./Logo.vue";
+import MissingVideo from "./MissingVideo.vue";
+import NoticeList from "./NoticeList.vue";
 import Player from "./Player.vue";
 import PresetChoice from "./PresetChoice.vue";
 import RemovedBar from "./RemovedBar.vue";
@@ -455,7 +457,9 @@ onBeforeUnmount(() => {
 
     <main v-if="project" class="work">
       <div ref="left" class="left" :class="{ portrait }" :style="portrait && stageWidth ? { '--stage-w': `${stageWidth}px` } : undefined">
-        <div v-if="missing.length" class="banner error"><Icon name="alert" /><div>Fichier source introuvable : {{ missing.map((c) => c.path).join(", ") }}</div></div>
+        <!-- avis du moteur sur le projet (vidéo redressée, projet retrouvé ou rangé ailleurs) : à lire une fois -->
+        <NoticeList />
+        <MissingVideo v-if="missing.length" :clips="missing" />
         <div v-else-if="project.mismatch && !project.conform" class="banner">
           <Icon name="alert" />
           <div>

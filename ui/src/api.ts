@@ -43,6 +43,8 @@ export interface ReviewItem extends Range {
   risk: boolean;
   /** Raisons propres à chaque flou du passage (clé : identifiant du flou). */
   reasons_by_track?: Record<string, string[]>;
+  /** Vrai : images illisibles dans la vidéo (vidéo abîmée), sautées par l'analyse. */
+  unreadable?: boolean;
 }
 
 export interface Track {
@@ -127,6 +129,11 @@ export interface Project {
   /** Nom libre proposé pour la vidéo floutée, relatif au dossier du projet (`trajet_floute.mp4`,
    *  sinon `trajet_floute_2.mp4`…). */
   default_output?: string;
+  /** Avis à lire une fois, à fermer (codes `rotation_redressed`, `project_relinked`,
+   *  `project_elsewhere`) ; absent d'un moteur plus ancien. */
+  notices?: Notice[];
+  /** Dossier où la vidéo floutée est enregistrée quand on ne donne qu'un nom de fichier. */
+  export_folder?: string;
   /** Objets vus mais non floutés, par clip (absent d'un moteur plus ancien). */
   unblurred?: Record<string, Unblurred>;
   /** Code stable des raisons de relecture, par texte exact de la raison (`server.REASON_CODES` :
@@ -207,6 +214,41 @@ export interface RenderOptions {
   window?: { start: number; duration: number };
   /** Remplacer le fichier de sortie s'il existe déjà (sinon le moteur refuse : code `exists`). */
   overwrite?: boolean;
+  /** Recopier la date de tournage dans la vidéo floutée (sinon elle est retirée). */
+  keep_date?: boolean;
+}
+
+/** Avis du moteur sur le projet ouvert. */
+export interface Notice {
+  code: string;
+  message: string;
+  clip?: string;
+  folder?: string;
+  project?: string;
+}
+
+/** Réponse de `POST /api/export/plan` : ce que l'export produira, avant de le lancer. */
+export interface ExportPlan {
+  output: string;
+  codec: string;
+  width: number;
+  height: number;
+  duration: number;
+  copy_audio: boolean;
+  /** Taille probable du fichier (estimation : à dire « environ »). */
+  estimated_bytes: number;
+  /** Place exigée avant de lancer l'export. */
+  needed_bytes: number;
+  /** Place libre dans le dossier de sortie (null : inconnue). */
+  free_bytes: number | null;
+  /** Ce que l'export change (codes `audio_downmix`, `odd_size`, `codec_changed`, `interlaced`,
+   *  `chroma_420`, `unreadable_skipped`), phrases du moteur. */
+  notes: { code: string; message: string; clip?: string }[];
+  /** Ce que l'export retire des sources (codes `audio_tracks`, `subtitles`, `data_tracks`,
+   *  `attachments`, `chapters`, `date`, `gps`, `device`, `title`). */
+  removed: { code: string; message: string }[];
+  /** Date de tournage recopiée (option `keep_date`), sinon null. */
+  date: string | null;
 }
 
 export interface Job {

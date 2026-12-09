@@ -44,7 +44,7 @@ export function rememberHand(path: string, on: boolean): void {
  *  (null en mode avancé). L'écoute de la fenêtre est posée une fois, par l'application. */
 export const drop = { target: null as ((paths: string[]) => void) | null };
 
-const VIDEO = /\.(mp4|mov|mkv|m4v|avi|mts|webm)$/i;
+const VIDEO = /\.(mp4|mov|mkv|m4v|avi|mts|m2ts|ts|webm)$/i;
 
 /** Premier fichier déposé que l'assistant sait ouvrir : une vidéo, sinon un fichier projet. */
 export function droppedFile(paths: string[]): string | undefined {

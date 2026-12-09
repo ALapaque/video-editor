@@ -235,7 +235,7 @@ onBeforeUnmount(() => observer.disconnect());
         <div
           v-for="r in alerts" :key="r.key + r.at" class="marker alert" :class="[r.item.kinds[0], { done: r.item.done, current: currentEntry?.id === r.key }]"
           :style="{ left: `${r.at * pxPerSecond}px`, width: `${Math.max((r.end - r.at) * pxPerSecond, 4)}px` }"
-          :title="`${r.item.done ? 'Alerte regardée' : 'Alerte à regarder'} : ${explain(r.item.reasons).map((x) => x.text).join(' ')}`"
+          :title="`${r.item.done ? 'Alerte regardée' : 'Alerte à regarder'} : ${explain(r.item.reasons, r.item.unreadable).map((x) => x.text).join(' ')}`"
           @pointerdown.stop="seekTime(Math.max(0, r.at - 0.4))"
         ></div>
       </div>

@@ -24,7 +24,7 @@ export interface BatchLast {
 }
 
 const KEY = "moto-blur:batch";
-const VIDEO = /\.(mp4|mov|mkv|m4v|avi|mts|webm)$/i;
+const VIDEO = /\.(mp4|mov|mkv|m4v|avi|mts|m2ts|ts|webm)$/i;
 const PROJECT = /\.json$/i;
 
 export const batch = reactive({
