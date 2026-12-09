@@ -11,6 +11,7 @@ import hashlib
 import http.client
 import os
 import sys
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, replace
@@ -84,6 +85,11 @@ MODELS: dict[str, ModelSpec] = {
 }
 
 
+# Fichiers dérivés d'un modèle, rangés à côté de lui (jamais téléchargés, jamais proposés comme
+# modèles) : version « par lot » (`batchable`), version qui reçoit des octets (`bytes_input`).
+DERIVED = (".lot.onnx", ".octets.onnx")
+
+
 def models_dir() -> Path:
     custom = names.env("MODELS")
     return Path(custom) if custom else names.home() / "models"
@@ -96,7 +102,7 @@ def custom_dir(kind: str) -> Path:
 
 def custom_models(kind: str) -> list[str]:
     try:
-        return sorted(p.stem for p in custom_dir(kind).glob("*.onnx") if not p.name.endswith(".lot.onnx"))
+        return sorted(p.stem for p in custom_dir(kind).glob("*.onnx") if not p.name.endswith(DERIVED))
     except OSError:
         return []
 
@@ -204,6 +210,90 @@ def batchable(spec: ModelSpec, path: Path) -> tuple[ModelSpec, Path]:
     except Exception as exc:  # noqa: BLE001 - la conversion est une optimisation, jamais un blocage
         print(f"Conversion de {spec.name} impossible ({exc}) : une tuile par appel.", file=sys.stderr)
         return spec, path
+
+
+# Mise à l'échelle des octets faite par le modèle : la même valeur, en nombre flottant sur 32 bits,
+# que celle qu'applique `cv2.dnn.blobFromImages(images, 1 / 255.0)`.
+BYTE_SCALE = 1 / 255.0
+_SOURCE_KEY = "flouto.source"
+
+
+def _fingerprint(path: Path) -> str:
+    info = path.stat()
+    return f"{info.st_size}:{info.st_mtime_ns}"
+
+
+def bytes_input(path: Path) -> Path:
+    """Version du modèle qui reçoit les images telles quelles, en octets (fiche V1).
+
+    Le modèle d'origine attend des nombres flottants entre 0 et 1, rangés par canal (lot, 3,
+    hauteur, largeur) : cette conversion, faite pour chaque zone de chaque image, coûtait plus
+    cher que la découpe elle-même. La version dérivée reçoit les zones empilées telles quelles
+    (lot, hauteur, largeur, 3, octets) et fait elle-même, en tête du calcul, le changement d'ordre,
+    la conversion et la multiplication par 1/255 : exactement les mêmes nombres que l'ancienne
+    préparation, donc les mêmes détections.
+
+    Fabriquée sur cette machine à partir du modèle donné (jamais téléchargée), rangée à côté de
+    lui sous un nom distinct (`<nom>.octets.onnx`), et refaite si le modèle d'origine change.
+    Lève une exception en cas d'échec : l'appelant garde alors le modèle d'origine.
+    """
+    target = path.with_name(path.name.removesuffix(".onnx") + ".octets.onnx")
+    import onnx
+    from onnx import TensorProto, helper
+
+    source = _fingerprint(path)
+    if target.exists():
+        try:
+            props = onnx.load(str(target), load_external_data=False).metadata_props
+            if any(p.key == _SOURCE_KEY and p.value == source for p in props):
+                return target
+        except Exception:  # noqa: BLE001 - fichier abîmé : refait ci-dessous
+            pass
+    model = onnx.load(str(path))
+    graph = model.graph
+    if len(graph.input) != 1:
+        raise ValueError("le modèle a plusieurs entrées")
+    old = graph.input[0]
+    dims = list(old.type.tensor_type.shape.dim)
+    if old.type.tensor_type.elem_type != TensorProto.FLOAT or len(dims) != 4:
+        raise ValueError("entrée du modèle inattendue")
+    name = old.name
+    floats = f"{name}/flottants"
+    for node in graph.node:
+        for i, value in enumerate(node.input):
+            if value == name:
+                node.input[i] = floats
+    if any(o.name == name for o in graph.output):
+        raise ValueError("entrée du modèle reprise telle quelle en sortie")
+
+    def dim(d):
+        return d.dim_param if d.HasField("dim_param") else (d.dim_value if d.HasField("dim_value") else None)
+
+    new = helper.make_tensor_value_info(name, TensorProto.UINT8, [dim(dims[0]), dim(dims[2]), dim(dims[3]), dim(dims[1])])
+    scale = f"{name}/echelle"
+    graph.initializer.append(helper.make_tensor(scale, TensorProto.FLOAT, [], [BYTE_SCALE]))
+    nodes = [
+        helper.make_node("Transpose", [name], [f"{name}/canaux"], perm=[0, 3, 1, 2], name="flouto/ordre"),
+        helper.make_node("Cast", [f"{name}/canaux"], [f"{name}/convertis"], to=TensorProto.FLOAT, name="flouto/conversion"),
+        helper.make_node("Mul", [f"{name}/convertis", scale], [floats], name="flouto/echelle"),
+    ]
+    del graph.input[:]
+    graph.input.append(new)
+    for i, node in enumerate(nodes):
+        graph.node.insert(i, node)
+    # Clé du cache de CoreML (Mac) propre à cette version : un modèle dérivé refait au même
+    # endroit ne doit jamais reprendre la compilation de l'ancien.
+    key = hashlib.sha256(f"{path.name}:{source}:octets".encode()).hexdigest()[:32]
+    helper.set_model_props(
+        model, {**{p.key: p.value for p in model.metadata_props}, _SOURCE_KEY: source, "COREML_CACHE_KEY": key}
+    )
+    partial = target.with_name(f"{target.name}.{os.getpid()}-{threading.get_ident()}.part")
+    try:
+        onnx.save(model, str(partial))
+        os.replace(partial, target)
+    finally:
+        partial.unlink(missing_ok=True)
+    return target
 
 
 # Délai d'attente (secondes) d'une connexion ou d'une lecture : une connexion qui se fige ne

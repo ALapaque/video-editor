@@ -9,6 +9,7 @@ source, modifier une coupe ne l'invalide jamais.
 from __future__ import annotations
 
 import gc
+import logging
 import sys
 import time
 from collections.abc import Callable
@@ -218,6 +219,7 @@ def make_detect_fn(project: pj.Project, clip: pj.Clip, device: str) -> tuple[Det
     if not on_gpu or len(detectors) < 2:
         one_by_one.detectors = detectors  # pour la contre-vérification, avec les mêmes modèles
         one_by_one.light = light
+        one_by_one.parallel = False
         return one_by_one, notes
     pool = ThreadPoolExecutor(max_workers=len(detectors))
 
@@ -244,6 +246,7 @@ def make_detect_fn(project: pj.Project, clip: pj.Clip, device: str) -> tuple[Det
     )
     detect.detectors = detectors
     detect.light = light
+    detect.parallel = detect is together
     return detect, notes
 
 
@@ -317,7 +320,9 @@ def analyze_range(
     """
     s = project.analysis_settings
     video = clip.video
-    timings = {"decode": 0.0, "detect": 0.0}
+    # decode : lecture et décodage, conversion en RVB comprise (rgb) ; detect : détection et suivi,
+    # suivi compris (track).
+    timings = {"decode": 0.0, "rgb": 0.0, "detect": 0.0, "track": 0.0}
     reached = None  # fin de la partie analysée quand la lecture est interrompue
     failure: Exception | None = None
     last_done = None  # PTS de la dernière image entièrement traitée
@@ -381,13 +386,18 @@ def analyze_range(
                 gap = False
                 first_seen = frame.pts if first_seen is None else first_seen
                 run = index % every == 0
+                t_rgb = time.perf_counter()
                 rgb = frame.to_ndarray(format="rgb24") if run else None
                 t1 = time.perf_counter()
                 if run:
                     full = light is None or (index // every) % s.tile_every == 0
-                    for kind, dets in (detect if full else light)(rgb).items():
+                    found = (detect if full else light)(rgb)
+                    t2 = time.perf_counter()
+                    for kind, dets in found.items():
                         trackers[kind].update(frame.pts, dets)
+                    timings["track"] += time.perf_counter() - t2
                 last_done = frame.pts
+                timings["rgb"] += t1 - t_rgb
                 timings["decode"] += t1 - t0
                 timings["detect"] += time.perf_counter() - t1
                 index += 1
@@ -430,6 +440,46 @@ def analyze_range(
     if failure is not None:
         raise failure
     return added, covered, timings, reached is not None, unreadable
+
+
+_log = logging.getLogger("flouto")
+
+
+def timing_lines(
+    frames: int, timings: dict[str, float], models: list[tuple[str, dict[str, float]]], parallel: bool
+) -> list[str]:
+    """Détail des temps d'une analyse, une ligne par poste, à recopier par l'utilisateur (fiche V5).
+
+    `timings` : temps cumulés de `analyze_range` ; `models` : (nom, temps cumulés du détecteur)
+    par modèle. Chaque poste est donné en millisecondes par image lue et en part du temps total
+    de lecture et d'analyse. Avec `parallel`, les modèles calculent en même temps : leurs temps
+    se recouvrent et ne s'additionnent pas.
+    """
+    total = timings["decode"] + timings["detect"]
+    if frames <= 0 or total <= 0:
+        return []
+
+    def line(label: str, seconds: float, extra: str = "") -> str:
+        return (f"    {label} : {1000 * seconds / frames:.1f} ms par image, "
+                f"{100 * seconds / total:.0f} % du total{extra}")
+
+    out = [f"  temps par poste ({frames} images, {1000 * total / frames:.1f} ms par image au total) :",
+           line("lecture et décodage de la vidéo", timings["decode"] - timings["rgb"]),
+           line("conversion des images en couleurs", timings["rgb"])]
+    in_models = 0.0
+    for name, t in models:
+        wait = (f", dont {1000 * t['wait'] / frames:.1f} ms d'attente de la carte graphique"
+                if t["wait"] >= 0.0005 * frames else "")
+        out += [line(f"{name}, préparation des images", t["prep"]),
+                line(f"{name}, calcul du modèle", t["model"], wait),
+                line(f"{name}, tri des détections", t["post"])]
+        in_models += t["prep"] + t["model"] + t["post"]
+    out.append(line("suivi des objets", timings["track"]))
+    if parallel:
+        out.append("    (les modèles calculent en même temps : leurs temps se recouvrent)")
+    elif models:
+        out.append(line("autres", max(0.0, timings["detect"] - timings["track"] - in_models)))
+    return out
 
 
 def _close_gap(before: int | None, after: int, begin: int | None, out: list) -> None:
@@ -730,7 +780,11 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             print("\n".join(notes))
         total = round(intervals.total(todo) * video.tb * video.fps_fraction)
         progress = Progress(f"Analyse {clip.id}", total, float(video.fps_fraction))
-        timings = {"decode": 0.0, "detect": 0.0}
+        timings = {"decode": 0.0, "rgb": 0.0, "detect": 0.0, "track": 0.0}
+        # Temps propres à chaque modèle (cumulés par le détecteur, gardé d'une analyse à l'autre) :
+        # on en retient l'écart entre le début et la fin de cette analyse.
+        models = getattr(detect, "detectors", {})
+        before = {kind: dict(d.timings) for kind, d in models.items() if hasattr(d, "timings")}
         unread: list[intervals.Interval] = []
         unreadable: list[intervals.Interval] = []
         for start, end in todo:
@@ -773,10 +827,19 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             project.notes = [*getattr(project, "notes", []), note]
         if progress.done:
             n = progress.done
-            print(
+            lines = [
                 f"  détail par image : décodage {1000 * timings['decode'] / n:.1f} ms, "
                 f"détection et suivi {1000 * timings['detect'] / n:.1f} ms"
-            )
+            ]
+            per_model = [
+                (f"{pj.KIND_LABELS[kind]} ({models[kind].spec.name})",
+                 {k: models[kind].timings[k] - v for k, v in start.items()})
+                for kind, start in before.items()
+            ]
+            lines += timing_lines(n, timings, per_model, bool(getattr(detect, "parallel", False)))
+            print("\n".join(lines))
+            for line in lines:
+                _log.info("Analyse %s : %s", clip.id, line.strip())
         if not complete:
             break
         if detect_fn is None and not _confirm_clip(project, clip, device, detect):

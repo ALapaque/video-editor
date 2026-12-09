@@ -11,6 +11,7 @@ et les doublons fusionnés.
 
 from __future__ import annotations
 
+import logging
 import math
 import platform
 import sys
@@ -22,7 +23,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import models
 from .models import ModelSpec, models_dir
+
+_log = logging.getLogger("flouto")
 
 # Un seul calcul à la fois sur la carte graphique, même quand plusieurs modèles travaillent en
 # parallèle : seule la préparation des tuiles (processeur) se recouvre. Soumettre deux calculs
@@ -216,16 +220,19 @@ class Detector:
         full_pass: bool = True,
         device: str = "auto",
         light: bool = False,
+        bytes_input: bool = True,
     ):
         import onnxruntime as ort
 
         self.spec = spec
+        self.model_path = model_path
         self.conf = conf
         width, height = frame_size
         self.crops = make_crops(width, height, spec.input_size, tile_size, tile_overlap, full_pass)
         self.batch = len(self.crops) if spec.dynamic else 1
 
         providers = _providers(device)
+        self._providers = providers
         accelerated = "DmlExecutionProvider" in providers
         try:
             self.session = ort.InferenceSession(
@@ -245,6 +252,11 @@ class Detector:
         self.provider = self.session.get_providers()[0]
         self.input_name = self.session.get_inputs()[0].name
         self.note = ""
+        # Temps cumulés par `detect` (secondes) : préparation des images, calcul du modèle (dont
+        # l'attente de la carte graphique occupée par l'autre modèle) et tri des détections.
+        # Simples additions de `time.perf_counter` : la mesure ne coûte rien.
+        self.timings = {"prep": 0.0, "model": 0.0, "wait": 0.0, "post": 0.0}
+        self._waited = 0.0
         # Accélération demandée et disponible, mais le modèle a fini sur le processeur : le
         # chargement sur la carte graphique a échoué (ONNX Runtime se replie sans erreur).
         self.fell_back = len(providers) > 1 and self.provider == "CPUExecutionProvider"
@@ -253,6 +265,10 @@ class Detector:
             _gpu_has_worked = True
         if device == "auto" and self.provider != "CPUExecutionProvider":
             self._keep_fastest(model_path)
+        # Vrai quand la session reçoit les zones en octets (conversion faite dans le modèle).
+        self.raw = self.light_raw = False
+        if bytes_input:
+            self.session, self.raw = self._bytes_session(self.session, self.batch)
         # Passe allégée (image entière seule, sans les tuiles), pour une image sur deux quand le
         # réglage le demande. Le lot du modèle ayant une taille fixe, il lui faut sa propre
         # session ; si elle ne se charge pas, on fait simplement la passe complète à chaque fois.
@@ -266,6 +282,65 @@ class Detector:
                 )
             except Exception as exc:  # noqa: BLE001
                 print(f"Passe allégée indisponible pour {spec.name} ({exc}).", file=sys.stderr)
+            if self.light_session is not None and bytes_input:
+                self.light_session, self.light_raw = self._bytes_session(self.light_session, 1)
+
+    def _session(self, path: Path, provider: str, batch: int):
+        """Nouvelle session pour `path`, sur le même moteur de calcul (`provider`) qu'une autre."""
+        import onnxruntime as ort
+
+        providers = ["CPUExecutionProvider"] if provider == "CPUExecutionProvider" else self._providers
+        return ort.InferenceSession(
+            str(path), self._options(provider == "DmlExecutionProvider", batch=batch), providers=providers
+        )
+
+    def _bytes_session(self, session, batch: int):
+        """Remplace `session` par celle du même modèle recevant des octets (fiche V1), si elle se
+        charge sur le même moteur de calcul et donne les mêmes résultats sur un lot d'essai.
+
+        Renvoie (session retenue, vrai si elle reçoit des octets). En cas de doute (échec de la
+        fabrication, du chargement ou du calcul, calcul déplacé sur le processeur, résultat
+        différent), la session d'origine est gardée et la raison notée au journal : l'analyse
+        continue exactement comme avant.
+        """
+        provider = session.get_providers()[0]
+        try:
+            path = models.bytes_input(self.model_path)
+            candidate = self._session(path, provider, batch)
+            if candidate.get_providers()[0] != provider:
+                raise RuntimeError(f"calcul déplacé sur {candidate.get_providers()[0]}")
+            size = self.spec.input_size
+            images = np.random.default_rng(0).integers(0, 256, (batch, size, size, 3), dtype=np.uint8)
+            expected = self._run(self._blob(list(images)), session)
+            got = self._run(images, candidate)
+            if got.shape != expected.shape or not np.allclose(got, expected, rtol=1e-3, atol=1e-3):
+                raise ValueError("résultat différent de celui du modèle d'origine")
+        except Exception as exc:  # noqa: BLE001 - optimisation seulement : jamais un blocage
+            message = (f"{self.spec.name} : entrée en octets indisponible ({exc}), "
+                       "le modèle d'origine est gardé.")
+            _log.warning("%s", message)
+            print(message, file=sys.stderr)
+            return session, False
+        same = "identique" if np.array_equal(got, expected) else (
+            f"écart au plus {float(np.abs(got - expected).max()):.2g}")
+        _log.info("%s : entrée en octets, conversion faite dans le modèle (%s, résultat d'essai %s).",
+                  self.spec.name, provider.replace("ExecutionProvider", ""), same)
+        return candidate, True
+
+    def _give_up_bytes(self, exc: Exception, light: bool):
+        """Le modèle recevant des octets a échoué en cours d'analyse : retour au modèle d'origine
+        pour cette session (et pour toutes les images suivantes). Renvoie la nouvelle session."""
+        message = (f"{self.spec.name} : le calcul avec l'entrée en octets a échoué ({exc}), "
+                   "retour au modèle d'origine.")
+        _log.warning("%s", message)
+        print(message, file=sys.stderr)
+        old = self.light_session if light else self.session
+        session = self._session(self.model_path, old.get_providers()[0], 1 if light else self.batch)
+        if light:
+            self.light_session, self.light_raw = session, False
+        else:
+            self.session, self.raw = session, False
+        return session
 
     def _options(self, directml: bool, batch: int | None = None):
         import onnxruntime as ort
@@ -320,13 +395,19 @@ class Detector:
         session = session or self.session
         if session.get_providers()[0] == "CPUExecutionProvider":
             return session.run(None, {self.input_name: blob})[0]
+        t0 = time.perf_counter()
         with _GPU_LOCK:
+            self._waited += time.perf_counter() - t0
             return session.run(None, {self.input_name: blob})[0]
 
     def _blob(self, images: list[np.ndarray]) -> np.ndarray:
-        # Conversion en nombres flottants et passage au format lot-canaux-hauteur-largeur,
-        # faits par OpenCV : nettement plus rapide que les mêmes opérations avec NumPy.
-        return cv2.dnn.blobFromImages(images, 1 / 255.0, swapRB=False)
+        # Conversion en nombres flottants et passage au format lot-canaux-hauteur-largeur, pour le
+        # modèle d'origine. Le modèle recevant des octets les fait lui-même, bien plus vite.
+        return cv2.dnn.blobFromImages(images, models.BYTE_SCALE, swapRB=False)
+
+    def _feed(self, images: list[np.ndarray], raw: bool) -> np.ndarray:
+        """Entrée du modèle : zones empilées telles quelles (octets) ou converties (`_blob`)."""
+        return np.stack(images) if raw else self._blob(images)
 
     def _decode(self, output: np.ndarray) -> list[np.ndarray]:
         """Sortie du modèle -> une liste de boîtes (n, 5) par image du lot."""
@@ -357,8 +438,21 @@ class Detector:
             chunk = list(views[i : i + step])
             real = len(chunk)
             chunk += [np.full((size, size, 3), 114, dtype=np.uint8)] * (step - real)
-            out.extend(self._decode(self._run(self._blob(chunk)))[:real])
+            out.extend(self._decode(self._infer([self._feed(chunk, self.raw)], self.raw, False)[0])[:real])
         return out
+
+    def _infer(self, blobs: list[np.ndarray], raw: bool, light: bool) -> list[np.ndarray]:
+        """Sorties du modèle pour chaque lot. Si le modèle recevant des octets échoue, les mêmes
+        zones sont reconverties et passées au modèle d'origine : aucune image n'est perdue."""
+        session = self.light_session if light else self.session
+        try:
+            outputs = [self._run(blob, session) for blob in blobs]
+        except Exception as exc:
+            if not raw:
+                raise
+            session = self._give_up_bytes(exc, light)
+            outputs = [self._run(self._blob(list(blob)), session) for blob in blobs]
+        return outputs
 
     def detect(self, rgb: np.ndarray, light: bool = False) -> np.ndarray:
         """Détections (n, 5) x1,y1,x2,y2,score dans le repère de l'image entière.
@@ -366,24 +460,34 @@ class Detector:
         `light` : image entière seule, sans les tuiles (si la passe allégée est chargée)."""
         size = self.spec.input_size
         crops = self.crops
-        per_crop: list[np.ndarray] = []
-        if light and self.light_session is not None:
+        timings, waited = self.timings, self._waited
+        t0 = time.perf_counter()
+        light = light and self.light_session is not None
+        if light:
             crops = self.crops[-1:]
-            images = [render_crop(rgb, crops[0], size)]
-            per_crop = self._decode(self._run(self._blob(images), self.light_session))
-        elif self.batch == len(images := [render_crop(rgb, c, size) for c in self.crops]):
-            output = self._run(self._blob(images))
-            per_crop = self._decode(output)
+            raw = self.light_raw
+            blobs = [self._feed([render_crop(rgb, crops[0], size)], raw)]
         else:
-            for image in images:
-                output = self._run(self._blob([image]))
-                per_crop.extend(self._decode(output))
+            raw = self.raw
+            images = [render_crop(rgb, c, size) for c in self.crops]
+            blobs = [self._feed(images, raw)] if self.batch == len(images) else [self._feed([i], raw) for i in images]
+        t1 = time.perf_counter()
+        outputs = self._infer(blobs, raw, light)
+        t2 = time.perf_counter()
+        per_crop = [boxes for output in outputs for boxes in self._decode(output)]
         found = [to_frame_coords(b, c) for b, c in zip(per_crop, crops, strict=False) if len(b)]
         if not found:
-            return np.zeros((0, 5), dtype=np.float32)
-        boxes = merge_detections(np.concatenate(found))
-        h, w = rgb.shape[:2]
-        boxes[:, [0, 2]] = boxes[:, [0, 2]].clip(0, w)
-        boxes[:, [1, 3]] = boxes[:, [1, 3]].clip(0, h)
-        valid = (boxes[:, 2] - boxes[:, 0] >= 1) & (boxes[:, 3] - boxes[:, 1] >= 1)
-        return boxes[valid]
+            boxes = np.zeros((0, 5), dtype=np.float32)
+        else:
+            boxes = merge_detections(np.concatenate(found))
+            h, w = rgb.shape[:2]
+            boxes[:, [0, 2]] = boxes[:, [0, 2]].clip(0, w)
+            boxes[:, [1, 3]] = boxes[:, [1, 3]].clip(0, h)
+            valid = (boxes[:, 2] - boxes[:, 0] >= 1) & (boxes[:, 3] - boxes[:, 1] >= 1)
+            boxes = boxes[valid]
+        t3 = time.perf_counter()
+        timings["prep"] += t1 - t0
+        timings["model"] += t2 - t1
+        timings["wait"] += self._waited - waited
+        timings["post"] += t3 - t2
+        return boxes
