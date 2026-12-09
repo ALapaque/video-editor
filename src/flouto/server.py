@@ -589,6 +589,29 @@ def diagnostic() -> dict:
     return {"text": _short("\n".join(lines)), "log_folder": _short(str(log.parent))}
 
 
+# --- À propos ---------------------------------------------------------------------------------
+# Version, licence, adresse du code source et mentions des tiers. Les mentions sont un fichier du
+# paquet (`MENTIONS.md`, écrit par scripts/mentions.py, embarqué par PyInstaller avec les autres
+# fichiers de données de `flouto`) : elles se lisent hors ligne, dans l'application installée.
+
+SOURCE_URL = "https://github.com/ALapaque/video-editor"
+MENTIONS_FILE = Path(__file__).with_name("MENTIONS.md")
+
+
+def about() -> dict:
+    """{"version", "development", "license", "source", "mentions"} ; `development` : copie de
+    développement (numéro 0.0.0, voir `flouto/__init__.py`) ; `mentions` : texte Markdown des
+    licences des tiers, "" s'il manque (l'écran le dit, l'adresse du code source reste donnée)."""
+    from . import DEVELOPMENT
+
+    try:
+        mentions = MENTIONS_FILE.read_text(encoding="utf-8")
+    except OSError:
+        mentions = ""
+    return {"version": __version__, "development": DEVELOPMENT, "license": "AGPL-3.0-or-later",
+            "source": SOURCE_URL, "mentions": mentions}
+
+
 def open_folder(folder: Path) -> None:
     """Ouvre `folder` dans le gestionnaire de fichiers du système (ApiError sinon)."""
     if sys.platform == "win32":
@@ -2230,6 +2253,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"prefs": write_prefs(self._body())})
             elif route == "/api/diagnostic" and method == "GET":
                 self._json({**diagnostic(), "offline": offline_needs()})
+            elif route == "/api/about" and method == "GET":
+                self._json(about())
             elif route == "/api/journal/open" and method == "POST":
                 from . import journal
 

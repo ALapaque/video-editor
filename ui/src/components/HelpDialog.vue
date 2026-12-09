@@ -2,11 +2,12 @@
 // Aide, dans les deux modes : « Copier le diagnostic » (versions, accélération, modèles, fin du
 // journal, sans rien de la vidéo, dossier personnel abrégé en « ~ »), « Ouvrir le dossier du
 // journal », et « Préparer l'utilisation hors ligne » (modèles téléchargés d'un coup, la place
-// nécessaire annoncée avant).
+// nécessaire annoncée avant). En bas, « À propos » (version, licence, code source, mentions des tiers).
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ApiError, call } from "../api";
 import { bytesText } from "../notices";
 import { busy, startQuiet, state } from "../store";
+import AboutPanel from "./AboutPanel.vue";
 import Icon from "./Icon.vue";
 
 const emit = defineEmits<{ close: [] }>();
@@ -116,13 +117,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         </template>
       </section>
 
+      <AboutPanel />
+
       <div class="row end"><button @click="emit('close')">Fermer</button></div>
     </div>
   </div>
 </template>
 
 <style>
-.help-dialog { width: min(560px, calc(100vw - 32px)); }
+.help-dialog { width: min(560px, calc(100vw - 32px)); overflow-y: auto; }
 .help-part { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
 .help-part h4 { margin: 0; font-size: 13.5px; }
 .help-part p { margin: 0; line-height: 1.45; }

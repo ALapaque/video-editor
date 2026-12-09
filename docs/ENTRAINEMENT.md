@@ -19,7 +19,7 @@ marche à suivre raisonnable, pas comme une promesse de résultat.
 La qualité du modèle dépend entièrement de la qualité de vos corrections :
 
 - les plaques **gardées** (floutées) deviennent des exemples de plaques ;
-- les détections que vous avez **retirées** (« ce n'est pas à flouter ») deviennent des
+- les détections que vous avez **retirées** (flous en trop retirés à la relecture) deviennent des
   contre-exemples : le modèle apprend à ne plus s'y tromper ;
 - les détections écartées par leur score que vous n'avez pas examinées, et les flous ajoutés à
   la main, sont laissés de côté (on ne sait pas ce qu'ils montrent).
@@ -52,7 +52,8 @@ Ce qu'il faut savoir :
 
 - **La première fois, l'outil d'entraînement est téléchargé** (plusieurs centaines de Mo), puis
   le modèle de départ. C'est le seul moment où cette commande utilise le réseau. L'analyse et
-  le rendu de Flouto, eux, n'en font toujours aucun usage.
+  le rendu de Flouto n'envoient jamais rien : ils ne téléchargent que les modèles de
+  détection, la première fois qu'ils servent (voir `MODELS.md`).
 - **Les images exportées montrent des plaques non floutées.** Elles restent sur votre machine ;
   ne les publiez pas (le dossier `samples/` est déjà ignoré par git).
 - Avec moins de 50 plaques vérifiées, la commande refuse : ce serait du temps perdu.
