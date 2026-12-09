@@ -74,10 +74,16 @@ def _many(tmp_path, n=6):
     return project, clip
 
 
+def _watch_all(engine, project):
+    """Relecture complète telle que l'interface l'envoie : tout le clip lu, sur la relecture en cours."""
+    clip = project.clips[0]
+    engine.set_sweep({"position": 2.0, "run": project.sweep.get("run"), "seen": {clip.id: [[0, clip.video.duration_s]]}})
+
+
 def test_sweep_is_to_redo_after_many_blurs_are_removed(tmp_path):
     project, clip = _many(tmp_path)
     engine = Engine(project)
-    engine.set_sweep({"position": 2.0, "done": True})
+    _watch_all(engine, project)
     assert engine.state()["project"]["sweep"]["done"] is True
     # deux flous retirés : pas « en nombre », la relecture reste faite
     engine.patch_track({"clip": clip.id, "ids": [10, 11], "disabled": True})
@@ -88,7 +94,7 @@ def test_sweep_is_to_redo_after_many_blurs_are_removed(tmp_path):
     assert sweep["done"] is False and sweep["redo"] == 3
     assert pj.load(project.path).sweep["done"] is False
     # une relecture complète la remet « faite »
-    engine.set_sweep({"position": 2.0, "done": True})
+    _watch_all(engine, project)
     sweep = engine.state()["project"]["sweep"]
     assert sweep["done"] is True and "redo" not in sweep
 
@@ -98,7 +104,7 @@ def test_sweep_to_redo_never_breaks_the_state_when_the_project_cannot_be_saved(t
     et la relecture est bien « à refaire »."""
     project, clip = _many(tmp_path)
     engine = Engine(project)
-    engine.set_sweep({"position": 2.0, "done": True})
+    _watch_all(engine, project)
     engine.state()
     for track in project.analysis[clip.id].tracks:
         if track.id in (10, 11, 12):
@@ -116,7 +122,7 @@ def test_sweep_to_redo_never_breaks_the_state_when_the_project_cannot_be_saved(t
 def test_sweep_is_to_redo_after_stricter_settings(tmp_path):
     project, _clip = _many(tmp_path)
     engine = Engine(project)
-    engine.set_sweep({"position": 2.0, "done": True})
+    _watch_all(engine, project)
     engine.state()
     engine.set_settings({"blur": {"face_min_score": 0.9}})  # les visages à 0,85 ne sont plus floutés
     sweep = engine.state()["project"]["sweep"]
@@ -124,12 +130,15 @@ def test_sweep_is_to_redo_after_stricter_settings(tmp_path):
 
 
 def test_old_project_sweep_still_reads(tmp_path):
+    """Un ancien projet « relecture faite » se relit tel quel ; mais rien n'y dit ce qui a été
+    regardé (fiche I1) : la relecture est à refaire, et l'état dit pourquoi ("old")."""
     project, _clip = _many(tmp_path)
     project.sweep = {"position": 1.5, "done": True}
     pj.save(project)
     again = pj.load(project.path)
     assert again.sweep == {"position": 1.5, "done": True}
-    assert Engine(again).state()["project"]["sweep"]["done"] is True
+    sweep = Engine(again).state()["project"]["sweep"]
+    assert sweep["done"] is False and sweep["old"] is True and sweep["position"] == 1.5
 
 
 def test_state_gives_codes_of_lost_alerts(tmp_path):

@@ -5,14 +5,14 @@
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { startEngine, openUi, disabledIds, until } = require("./outils.cjs");
+const { startEngine, openUi, disabledIds, until, sweepWatched } = require("./outils.cjs");
 
 async function session(mode, work, before) {
   const engine = await startEngine();
   let ui;
   try {
-    // relecture déjà notée faite
-    const r = await engine.api("PUT", "/api/sweep", { position: 10, done: true });
+    // relecture déjà notée faite : toute la vidéo lue (un simple « faite » ne suffit plus, fiche I1)
+    const r = await sweepWatched(engine);
     assert.equal(r.body.project.sweep.done, true);
     if (before) await before(engine);
     ui = await openUi(engine, { mode });

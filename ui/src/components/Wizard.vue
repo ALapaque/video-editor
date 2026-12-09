@@ -13,12 +13,12 @@ import { call, type ExportPreset, type Job, type Preset, type RenderOptions, typ
 import { batch, batchItemText, batchPercent, batchRunning, openBatch } from "../batch";
 import {
   appliedBlurs, applyTune, exportPresets, followBlur, formatDuration, measureEstimate, neverBlurHere, presetInfo,
-  removeSimilar, render, renderExtract, restoreRemoved, type OutputExists, saveProfile, saveSweep, setBlurSpan, setPreset, thumbUrl, tuneGain, tuneSuggestion, undo,
+  removeSimilar, render, renderExtract, restoreRemoved, type OutputExists, saveProfile, setBlurSpan, setPreset, thumbUrl, tuneGain, tuneSuggestion, undo,
 } from "../extras";
 import { playback } from "../playback";
 import {
   addMark, almostItems, currentEntry, currentIndex, droppedInPassage, entries, explain, extra, forceZone, leave, loop, markEntries, next, objectHere,
-  plausibleItems, previous, redoCount, relocate, sweepRedo, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, validate,
+  plausibleItems, previous, redoCount, relocate, sweepRedo, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, sweepResume, validate,
 } from "../review";
 import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
@@ -40,6 +40,7 @@ import WizDoubts from "./WizDoubts.vue";
 import WizSheet from "./WizSheet.vue";
 import WizSpan from "./WizSpan.vue";
 import WizThumb from "./WizThumb.vue";
+import { OLD_TEXT, reading, sweepOld, unwatchedText, watchedAll } from "../watched";
 import WizTime from "./WizTime.vue";
 
 const stepOf: Record<Screen, number> = { video: 1, profile: 2, what: 2, object: 2, trim: 3, type: 4, analyse: 4, verify: 5, export: 6, done: 7 };
@@ -720,7 +721,15 @@ function spanText(from: number, to: number): string {
 function montageTime(clip: string, t: number): number | null {
   return mapRange({ clip, start: t, end: t })[0]?.start ?? null;
 }
-const handEnded = computed(() => vphase.value === "hand" && hstep.value === "watch" && sweepEnded.value);
+const handEnded = computed(() => vphase.value === "hand" && hstep.value === "watch" && sweepEnded.value && watchedAll.value);
+/** Fin de la vidéo atteinte en « Posez vos flous », mais des passages n'ont pas été regardés. */
+const handGaps = computed(() => vphase.value === "hand" && hstep.value === "watch" && sweepEnded.value && !watchedAll.value);
+/** « Regarder ce qui manque » (« Posez vos flous ») : lecture depuis le premier passage non regardé. */
+function handMissing(): void {
+  if (canResume.value) seekTime(Math.max(0, sweepAt.value - 0.5));
+  else seekTime(0);
+  void nextTick(() => void (alive && watching() && player.play()));
+}
 /** Ce que le logiciel floute tout seul, quand les deux façons sont mélangées. */
 const autoWords = computed(() => list(kinds.value.map((k) => (k === "face" ? "les visages" : "les plaques"))));
 
@@ -735,16 +744,13 @@ function enterHand(): void {
   state.lastRemoved = null;
   state.clickRemoves = kinds.value.length > 0; // mélange : un clic retire un flou automatique en trop
   if (canResume.value) seekTime(sweepAt.value); // on reprend là où on s'était arrêté
-  window.clearInterval(sweepTimer);
-  sweepTimer = window.setInterval(() => state.playing && watching() && keepSweep(), 5000);
 }
 /** L'écran « Posez vos flous » montre la vidéo en lecture libre (ni tracé ni réglage en cours). */
 function watching(): boolean {
   return wiz.screen === "verify" && vphase.value === "hand" && hstep.value === "watch";
 }
-watch(() => state.playing, (playing) => {
-  if (!playing && watching()) keepSweep(time.value >= duration.value - 0.2);
-});
+// ce qui est regardé ici compte pour la relecture (même règle, voir `watched.ts`)
+watch(() => alive && watching(), (on) => (reading.hand = on));
 
 /** « Flouter quelque chose ici » : la lecture s'arrête, l'utilisateur entoure. */
 function blurHere(): void {
@@ -757,7 +763,6 @@ function rememberPlace(): void {
   handBack.playing = state.playing;
   handBack.speed = review.speed;
   player.pause();
-  keepSweep();
   if (review.speed !== 1) review.speed = 1; // tracé et contrôle en boucle : à vitesse normale
 }
 function startHandDraw(): void {
@@ -944,25 +949,20 @@ function finishHand(): void {
 }
 
 // --- Relecture : à 2× par défaut ; un clic retire un flou, un bouton signale ce qui manque ------
-// Elle retient où elle s'arrête, et si elle est allée jusqu'au bout. En mode simple, la couche
-// commune laisse à l'assistant le réglage du clic-retrait et de la vitesse : il les remet en quittant.
-const sweepAt = computed(() => p.value?.sweep.position ?? 0);
+// Ce qui a été réellement regardé, son envoi au moteur et la règle « faite » sont communs aux deux
+// modes (`watched.ts`) : « faite » seulement si tout le montage a été lu, sans saut. En mode simple,
+// la couche commune laisse à l'assistant le réglage du clic-retrait et de la vitesse : il les remet
+// en quittant.
+/** Où reprendre : le premier passage non regardé (`sweepResume`, commun aux deux modes). */
+const sweepAt = computed(() => sweepResume.value ?? 0);
 const sweepDone = computed(() => p.value?.sweep.done ?? false);
-const canResume = computed(() => !sweepDone.value && sweepAt.value > 1 && sweepAt.value < duration.value - 1);
+const canResume = computed(() => sweepResume.value !== null);
 const sweepEnded = computed(() => !state.playing && time.value >= duration.value - 0.2);
 const fast = ref(true); // lecture à 2× ; le choix vaut pour toute la séance
-let sweepTimer = 0;
 let removedTimer = 0; // bandeau « Flou retiré »
-function keepSweep(ended = false): void {
-  if (!p.value) return;
-  void saveSweep(ended ? duration.value : time.value, sweepDone.value || ended);
-}
 /** Quitte la relecture : position retenue, vitesse normale, et un clic sur la vidéo ne retire plus rien. */
 function stopSweep(): void {
-  window.clearInterval(sweepTimer);
   window.clearTimeout(removedTimer);
-  if (wiz.screen === "verify" && vphase.value === "sweep" && review.mode === "sweep" && state.playing) keepSweep(); // à l'arrêt, la pause l'a déjà retenue
-  if (watching() && state.playing) keepSweep(); // « Posez vos flous » : même mémoire
   state.clickRemoves = false;
   state.lastRemoved = null;
   if (review.speed !== 1) review.speed = 1;
@@ -975,14 +975,9 @@ async function beginSweep(from: "start" | "resume"): Promise<void> {
   state.clickRemoves = true; // le lecteur retire d'un clic le flou touché, sans arrêter la lecture
   await nextTick(); // le lecteur doit être à l'écran avant de lancer la lecture
   if (!alive || wiz.screen !== "verify" || vphase.value !== "sweep") return;
-  if (from === "resume") seekTime(sweepAt.value);
+  if (from === "resume") seekTime(Math.max(0, sweepAt.value - 0.5)); // un peu avant le passage non regardé
   startSweep(from === "start");
-  window.clearInterval(sweepTimer);
-  sweepTimer = window.setInterval(() => state.playing && keepSweep(), 5000);
 }
-watch(() => state.playing, (playing) => {
-  if (!playing && wiz.screen === "verify" && vphase.value === "sweep" && review.mode === "sweep") keepSweep(time.value >= duration.value - 0.2);
-});
 function setFast(on: boolean): void {
   fast.value = on;
   review.speed = on ? 2 : 1;
@@ -1471,6 +1466,7 @@ onBeforeUnmount(() => {
   resizer.disconnect();
   quit();
   alive = false;
+  reading.hand = false;
   drop.target = null;
   state.preview = savedPreview === "blur" ? "boxes" : savedPreview;
 });
@@ -1934,6 +1930,7 @@ onBeforeUnmount(() => {
             <template v-else>
               <h1>{{ handEnded ? "Vous avez tout regardé" : "Posez vos flous" }}</h1>
               <p v-if="handEnded" class="wiz-lead">{{ handBlurs.length ? `Vous avez posé ${plural(handBlurs.length, "flou", "flous")}.` : "Vous n'avez posé aucun flou." }} Vous pouvez encore en ajouter.</p>
+              <p v-else-if="handGaps" class="wiz-note shown warn" data-gaps><Icon name="alert" /><span><strong>{{ unwatchedText }}.</strong> Une partie de la vidéo a été sautée.</span><button class="small" data-watch-missing @click="handMissing">Regarder ce qui manque</button></p>
               <template v-else>
                 <p class="wiz-lead">{{ kinds.length ? `Le logiciel a flouté ${autoWords}. Pour le reste, regardez la vidéo : quand` : "Regardez la vidéo. Quand" }} quelque chose doit être caché, appuyez sur le bouton.</p>
                 <ul v-if="kinds.length" class="wiz-rules compact">
@@ -1983,6 +1980,8 @@ onBeforeUnmount(() => {
             <template v-else>
               <h1>Tout ce dont le logiciel est sûr est flouté</h1>
               <p v-if="sweepRedo" class="wiz-note shown warn" data-redo><Icon name="alert" /><span>{{ redoCount ? `${redoCount} flous ont été retirés` : "Des flous ont été retirés" }} depuis que vous avez regardé la vidéo&nbsp;: regardez-la à nouveau.</span></p>
+              <p v-else-if="sweepOld" class="wiz-note shown warn" data-old><Icon name="alert" /><span>{{ OLD_TEXT }}</span></p>
+              <p v-else-if="canResume" class="wiz-note shown" data-gaps><Icon name="info" /><span>{{ unwatchedText }}&nbsp;: reprenez là où vous ne l'avez pas encore regardée.</span></p>
               <p v-if="almostItems.length" class="wiz-lead" data-unsure>{{ almostItems.length > 1 ? `${almostItems.length} détections moins sûres ne le sont pas.` : "1 détection moins sûre ne l'est pas." }} Regardez la vidéo une fois pour être sûr.</p>
               <p v-else class="wiz-lead">Regardez la vidéo une fois pour être sûr.</p>
               <ul class="wiz-rules">
@@ -2007,9 +2006,14 @@ onBeforeUnmount(() => {
 
           <!-- la relecture : un gros bouton ; un clic sur un flou de la vidéo le retire -->
           <template v-else-if="vphase === 'sweep'">
-            <template v-if="sweepEnded">
+            <template v-if="sweepEnded && watchedAll">
               <h1>Vous avez tout regardé</h1>
               <p class="wiz-lead">{{ markEntries.length ? `Vous avez signalé ${plural(markEntries.length, "endroit", "endroits")}. Réglons-${markEntries.length > 1 ? "les" : "le"} maintenant.` : "Vous n'avez rien signalé." }}</p>
+            </template>
+            <!-- fin atteinte par un saut (bande de montage, touche Fin) : ce qui a été sauté reste à voir -->
+            <template v-else-if="sweepEnded">
+              <h1>Une partie n'a pas été regardée</h1>
+              <p class="wiz-lead" data-gaps>{{ unwatchedText }}. Pour que la vérification compte, regardez-la sans sauter de passage.</p>
             </template>
             <template v-else>
               <h1>Regardez la vidéo</h1>
@@ -2020,10 +2024,12 @@ onBeforeUnmount(() => {
             </template>
             <div class="wiz-actions column">
               <button v-if="!sweepEnded" class="primary big signal" data-primary data-mark @click="addMark"><Icon name="flag" :size="20" />Il manque un flou ici<kbd>S</kbd></button>
-              <button v-else class="primary big" data-primary @click="afterSweep">Continuer<Icon name="arrowRight" :size="18" /></button>
+              <button v-else-if="watchedAll" class="primary big" data-primary @click="afterSweep">Continuer<Icon name="arrowRight" :size="18" /></button>
+              <button v-else class="primary big" data-primary data-watch-missing @click="beginSweep('resume')"><Icon name="play" :size="18" />Regarder ce qui manque</button>
               <p class="flash" :class="{ shown: !!review.flash }" role="status">{{ review.flash || " " }}</p>
               <p class="wiz-marks">{{ markEntries.length ? `${plural(markEntries.length, "endroit signalé", "endroits signalés")} : vous ${markEntries.length > 1 ? "les" : "le"} réglerez après` : "Aucun signalement pour l'instant" }}</p>
-              <button v-if="sweepEnded" class="big" data-again @click="beginSweep('start')"><Icon name="refresh" :size="18" />Tout regarder à nouveau</button>
+              <button v-if="sweepEnded && watchedAll" class="big" data-again @click="beginSweep('start')"><Icon name="refresh" :size="18" />Tout regarder à nouveau</button>
+              <button v-else-if="sweepEnded" class="big quiet" data-next @click="afterSweep">Continuer sans finir<Icon name="chevronRight" :size="18" /></button>
               <button v-else class="big quiet" data-next @click="afterSweep">Passer à la suite<Icon name="chevronRight" :size="18" /></button>
             </div>
             <!-- dernier flou retiré d'un clic : il s'efface seul, ou au retrait suivant -->
@@ -2175,7 +2181,7 @@ onBeforeUnmount(() => {
                 <button class="small" data-see-left @click="seeLeft">{{ leftCount > 1 ? "Les regarder" : "Le regarder" }}</button>
               </p>
               <p v-if="!remaining.swept" data-unwatched>
-                <Icon name="alert" /><span v-if="sweepRedo" data-redo><strong>Des flous ont été retirés depuis que vous avez regardé la vidéo.</strong> Regardez-la à nouveau pour vérifier ce qui reste visible.</span><span v-else><strong>Vous n'avez pas regardé la vidéo en entier.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
+                <Icon name="alert" /><span v-if="sweepRedo" data-redo><strong>Des flous ont été retirés depuis que vous avez regardé la vidéo.</strong> Regardez-la à nouveau pour vérifier ce qui reste visible.</span><span v-else-if="sweepOld" data-old>{{ OLD_TEXT }}</span><span v-else><strong>Vous n'avez pas regardé la vidéo en entier{{ canResume ? ` (${unwatchedText.replace(/^Il reste /, "il reste ")})` : "" }}.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
                 <button class="small" @click="watchAll">La regarder</button>
               </p>
               <label class="check"><input v-model="confirmed" type="checkbox" data-confirm /> Je crée la vidéo quand même</label>

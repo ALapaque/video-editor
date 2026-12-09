@@ -13,6 +13,7 @@ import Icon from "./Icon.vue";
 import { addIgnoreZone, confidence, confidenceInfo, removeBlur, snapshot } from "../extras";
 import { displayName, panels } from "../blurs";
 import { appliedIds, loop, objectHere, outline, rate, removalText, REMOVE_CONFIRM_FROM, removeZone, resume, review, speeds } from "../review";
+import { notePlayed } from "../watched";
 import { cancelFine, fineNow, finePercent, mediaUrl, playback, preparingFine, QUALITY_NOTE, setQuality, shownQuality, type Quality } from "../playback";
 import {
   start,
@@ -151,7 +152,10 @@ function onVideoFrame(_now: number, meta: { mediaTime: number }): void {
   }
   if (state.playing) {
     const frame = Math.round(meta.mediaTime * s.fps);
+    // relecture : seules comptent les images affichées par la lecture elle-même (pas un saut)
+    const byPlayback = state.frame === played.frame && state.seg === played.seg;
     if (frame >= s.outFrame) {
+      if (byPlayback) notePlayed(s.clip.id, s.fps, state.frame, s.outFrame, rate.value, flousShown());
       const next = segments.value[segments.value.indexOf(s) + 1];
       if (next) {
         state.seg = next.index;
@@ -164,7 +168,8 @@ function onVideoFrame(_now: number, meta: { mediaTime: number }): void {
         state.frame = s.outFrame - 1;
       }
     } else if (frame >= s.inFrame) {
-      if (state.frame === played.frame && state.seg === played.seg) {
+      if (byPlayback) {
+        notePlayed(s.clip.id, s.fps, state.frame, frame, rate.value, flousShown());
         state.frame = frame;
         played.frame = frame;
       }
@@ -480,6 +485,11 @@ const zonesNote = computed<"" | "loading" | "unavailable">(() => {
   if (waited >= NOTE_UNAVAILABLE_MS) return "unavailable";
   return waited >= NOTE_AFTER_MS ? "loading" : "";
 });
+/** L'image est montrée avec ses flous : ni « flous masqués », ni flous indisponibles (une lecture
+ *  qui ne les montre pas ne compte pas pour la relecture, voir `notePlayed`). */
+function flousShown(): boolean {
+  return state.preview !== "off" && zonesNote.value !== "unavailable";
+}
 // échec ou reprise du chargement des flous, sans nouvelle image dessinée : la mention suit
 watch(() => state.zonesUnavailable, () => zonesPending(pendingSince > 0));
 

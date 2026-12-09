@@ -478,13 +478,21 @@ class Engine:
             return label
 
     def set_sweep(self, body: dict) -> None:
-        """Avancement de la relecture complète : position atteinte et relecture terminée ou non."""
+        """Avancement de la relecture complète : position atteinte et passages réellement lus
+        (`seen`, voir `project.read_sweep`). L'interface propose, le moteur décide : la relecture
+        n'est « faite » que si ces passages couvrent tout le montage ; un `done` reçu est ignoré.
+        `run` : la relecture sur laquelle l'interface s'appuie. Si elle a été remise à zéro depuis
+        (nouvelle analyse, relecture « à refaire »), l'envoi est périmé : rien n'est retenu."""
         project = self.require()
         with self.lock:
+            sweep = project.sweep
+            if body.get("run") != sweep.get("run"):
+                return
             if "position" in body:
-                project.sweep["position"] = round(max(0.0, float(body["position"])), 3)
-            if "done" in body:
-                project.sweep["done"] = bool(body["done"])
+                sweep["position"] = round(max(0.0, float(body["position"])), 3)
+            pj.add_seen(project, body.get("seen"))
+            sweep.setdefault("run", secrets.token_hex(6))
+            sweep["done"] = pj.sweep_covered(project)
             self.save_review()
 
     def save_review(self) -> None:
@@ -747,7 +755,7 @@ class Engine:
                     "marks": [dict(m) for m in project.marks],
                     "conform": project.conform,
                     "preset": project.preset,
-                    "sweep": dict(project.sweep),
+                    "sweep": pj.sweep_state(project),  # "done" décidé sur le montage actuel
                     "ignore": project.ignore,
                     "history": self.history.labels(),
                     "estimate": self._current_estimate(),
