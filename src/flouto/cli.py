@@ -139,6 +139,17 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     return 0 if complete else 130
 
 
+def _keep_redo(project: pj.Project) -> None:
+    """Après un export refusé : garde dans le projet l'analyse marquée « à refaire » par l'export
+    (vidéo abîmée à un endroit que l'analyse avait lu, voir `render.Damage`), pour que la
+    prochaine analyse relise la vidéo."""
+    if any(a.redo for a in project.analysis.values()):
+        try:
+            pj.save(project)
+        except (OSError, pj.ProjectError) as exc:
+            print(f"Le projet n'a pas pu être enregistré : {exc}", file=sys.stderr)
+
+
 def cmd_render(args: argparse.Namespace) -> int:
     from .render import RenderError, render_project
 
@@ -150,6 +161,7 @@ def cmd_render(args: argparse.Namespace) -> int:
         render_project(project, Path(args.output), args.quality, args.codec, args.encoder, args.debug)
     except RenderError as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
+        _keep_redo(project)
         return 1
     return 0
 
@@ -166,6 +178,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         render_project(project, Path(args.output), args.quality, args.codec, args.encoder, args.debug)
     except RenderError as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
+        _keep_redo(project)
         return 1
     return 0
 

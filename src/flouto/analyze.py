@@ -50,6 +50,8 @@ READER_VERSION = 3
 OLD_READER_EXACT = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".wmv", ".3gp"})
 STALE_READING_NOTE = ("L'analyse de {name} avait été faite par une ancienne version de Flouto, qui "
                       "lisait mal ce type de fichier : elle est refaite en entier.")
+REDO_NOTE = ("L'analyse de {name} est refaite en entier : l'export a trouvé cette vidéo abîmée à un "
+             "endroit que l'analyse précédente avait lu sans rien remarquer.")
 
 
 def stale_reading(clip: pj.Clip, state: pj.ClipAnalysis) -> bool:
@@ -64,7 +66,12 @@ def stale_reading(clip: pj.Clip, state: pj.ClipAnalysis) -> bool:
     - Avant la version 3, sur une vidéo abîmée : les passages illisibles s'arrêtaient à la première
       image lue après l'erreur, et non à l'image clé suivante ; les images réparées entre les deux
       ont été montrées au détecteur, et l'export pourrait les écrire réparées autrement.
-    Une vidéo saine (aucun passage illisible) n'est pas touchée : son analyse est gardée."""
+    Une vidéo saine (aucun passage illisible) n'est pas touchée : son analyse est gardée.
+    - Quelle que soit la version : l'export a trouvé la vidéo abîmée à un endroit que cette
+      analyse avait lu sans rien noter (`ClipAnalysis.redo`, posé par `render.Damage`). Il
+      demande alors de relancer l'analyse : elle doit réellement relire la vidéo."""
+    if state.redo:
+        return True
     if not state.analyzed:
         return False
     if state.reader < 1 and Path(clip.path).suffix.lower() not in OLD_READER_EXACT:
@@ -817,7 +824,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
         stale = state is not None and stale_reading(clip, state)
         if state is None or state.signature != signature or stale:
             if stale:
-                note = STALE_READING_NOTE.format(name=Path(clip.path).name)
+                note = (REDO_NOTE if state.redo else STALE_READING_NOTE).format(name=Path(clip.path).name)
                 print(f"{clip.id} : {note}")
                 later_notes.append(note)
             elif state is not None and any(t.source == "auto" for t in state.tracks):

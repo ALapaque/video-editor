@@ -951,8 +951,8 @@ def estimated_bytes(plan: ExportPlan, quality: int = 80) -> int:
 
 ELSEWHERE = (
     "la vidéo « {name} » est abîmée vers {at} : une image n'a pas pu être lue à un endroit que "
-    "l'analyse avait pu lire. La vidéo a peut-être changé depuis l'analyse : relancez l'analyse, "
-    "puis l'export."
+    "l'analyse avait pu lire. La vidéo a peut-être changé depuis l'analyse : relancez l'analyse "
+    "(elle sera refaite en entier pour cette vidéo), puis l'export."
 )
 TOO_DAMAGED = (
     "la vidéo « {name} » est trop abîmée : trop d'images illisibles dans un même passage. "
@@ -980,6 +980,7 @@ class Damage:
     def __init__(self, project: pj.Project, clip: pj.Clip):
         state = project.analysis.get(clip.id)
         video = clip.video
+        self.state = state
         self.name = Path(clip.path).name
         self.video = video
         self.spans = [(int(a), int(b)) for a, b in state.unreadable] if state else []
@@ -1049,7 +1050,13 @@ class Damage:
             self._elsewhere(before)
 
     def _elsewhere(self, pts: int) -> None:
+        """L'export contredit l'analyse : il s'arrête, et l'analyse de ce clip est marquée à
+        refaire (`pj.ClipAnalysis.redo`). Sans cela, elle resterait « déjà faite » : relancer
+        l'analyse, comme le demande la phrase, ne lirait rien, et l'export refuserait toujours."""
         at = format_time(pts_to_sec(pts, self.video))
+        if self.state is not None:
+            with pj.LOCK:
+                self.state.redo = True
         raise RenderError(ELSEWHERE.format(name=self.name, at=at), code="video_unreadable")
 
 

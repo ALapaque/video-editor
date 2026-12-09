@@ -193,3 +193,26 @@ test("Mode « Je choisis moi-même » : une zone tracée à la main, puis la vid
     assert.equal(st.job.kind, "render");
     assert.deepEqual(Object.values(st.project.tracks).flat().map((t) => [t.id, t.source, t.disabled]), [[zone.id, "manual", false]]);
   }));
+
+test("Mode simple : export refusé sur une vidéo abîmée que l'analyse n'avait pas vue, l'analyse est proposée", { timeout: 90000 }, () =>
+  session(() => startEngineFrom("serveur_abime.py"), "simple", async ({ engine, page }) => {
+    assert.ok(engine.info.noted >= 1, "la vidéo d'essai est bien abîmée : sa vraie analyse note un passage illisible");
+    await screen(page, /Enregistrer la vidéo/);
+    let st = await engine.state();
+    assert.equal(st.project.clips[0].needs_analysis, false, "avant l'export, l'analyse passe pour faite");
+    const name = await page.locator(".wiz-field input[type=text]").inputValue();
+    await page.locator("[data-primary]", { hasText: "Créer la vidéo floutée" }).click();
+    const job = await jobDone(engine, "render");
+    assert.equal(job.state, "error", job.message);
+    assert.equal(job.code, "video_unreadable");
+    // l'écran dit pourquoi, et son bouton mène à ce que le message demande
+    await screen(page, /La vidéo n'a pas pu être créée/);
+    assert.match(await page.locator(".wiz-error").innerText(), /relancez l'analyse/);
+    st = await engine.state();
+    assert.equal(st.project.clips[0].needs_analysis, true, "le moteur donne l'analyse à refaire");
+    assert.equal(fs.existsSync(path.join(engine.info.dir, name)), false, "aucune vidéo à moitié écrite");
+    assert.equal(await page.locator("[data-primary]", { hasText: "Réessayer" }).count(), 0, "réessayer ne mènerait à rien");
+    await page.locator("[data-redo-analysis]").click();
+    await screen(page, /Lançons l'analyse/);
+    assert.equal(await page.locator("[data-primary]", { hasText: "Lancer l'analyse" }).isEnabled(), true);
+  }));

@@ -198,6 +198,62 @@ def test_the_server_job_ends_with_a_stable_code(tmp_path):
     assert not (tmp_path / "sortie.mp4").exists()
 
 
+# --- Raccord : « relancez l'analyse » refait réellement l'analyse ---------------------------------
+
+
+def _contradicted(tmp_path) -> pj.Project:
+    """Vidéo abîmée dont l'analyse n'a noté aucun passage illisible à l'endroit abîmé (analyse faite
+    avant le suivi des réparations du décodeur, ou signe que seule la lecture de l'export relève)."""
+    project = analyzed(tmp_path, damaged(tmp_path, audio=True))
+    project.analysis["c1"].unreadable = []
+    project.review = [r for r in project.review if not r.get("unreadable")]
+    return project
+
+
+def test_an_export_that_contradicts_the_analysis_has_it_redone(tmp_path):
+    """L'export s'arrête : la vidéo est abîmée à un endroit que l'analyse avait lu sans rien noter,
+    et il demande de relancer l'analyse. Avant, cette analyse restait « déjà faite » : la relancer
+    ne lisait rien, et l'export refusait indéfiniment."""
+    project = _contradicted(tmp_path)
+    clip = project.clips[0]
+    assert needed_intervals(project, clip) == []
+    pj.save(project)
+    assert "redo" not in json.loads(project.path.read_text())["analysis"]["c1"]  # écrit seulement s'il le faut
+    with pytest.raises(RenderError, match="relancez l'analyse"):
+        render_project(project, tmp_path / "out.mp4", encoder="software")
+    assert project.analysis["c1"].redo and needed_intervals(project, clip)
+    pj.save(project)  # gardé d'une séance à l'autre
+    again = pj.load(project.path)
+    assert again.analysis["c1"].redo and needed_intervals(again, again.clips[0])
+    detector = FakeDetector()
+    assert analyze_project(again, detect_fn=detector)
+    assert detector.calls > 250  # refaite en entier, pas seulement autour de l'endroit abîmé
+    state = again.analysis["c1"]
+    assert state.unreadable and not state.redo and needed_intervals(again, again.clips[0]) == []
+    assert any("refaite" in n and "abime.mp4" in n and "ancienne version" not in n for n in again.notes)
+    pj.save(again)
+    assert not pj.load(again.path).analysis["c1"].redo
+    render_project(again, tmp_path / "out.mp4", encoder="software")  # l'export aboutit
+
+
+def test_the_server_keeps_the_analysis_to_redo_and_offers_it(tmp_path):
+    """Par le serveur : après l'export refusé, l'état dit que la vidéo est à analyser (l'interface
+    propose alors l'analyse), et c'est enregistré dans le projet."""
+    from flouto.server import Engine
+
+    project = _contradicted(tmp_path)
+    pj.save(project)
+    engine = Engine(project)
+    assert not engine.state()["project"]["clips"][0]["needs_analysis"]
+    engine.start_render({"output": "sortie.mp4"})
+    deadline = time.time() + 120
+    while engine.job.state == "running" and time.time() < deadline:
+        time.sleep(0.05)
+    assert engine.job.state == "error" and engine.job.code == "video_unreadable"
+    assert engine.state()["project"]["clips"][0]["needs_analysis"]
+    assert pj.load(project.path).analysis["c1"].redo
+
+
 def _damaged_early(folder, rotation: int):
     """Clip de `clips.py` (MP4, image clé toutes les 30 images), abîmé vers son premier quart :
     l'objet est encore dans l'image après le passage abîmé. `rotation` : filmé téléphone tourné."""

@@ -2157,7 +2157,10 @@ onBeforeUnmount(() => {
             <h1>{{ extracting ? "L'extrait n'a pas pu être créé" : "La vidéo n'a pas pu être créée" }}</h1>
             <p class="wiz-error">{{ job?.message }}</p>
             <div class="wiz-actions">
-              <button class="primary big" data-primary @click="extracting ? exportExtract() : exportVideo()"><Icon name="refresh" :size="18" />Réessayer</button>
+              <!-- l'export a trouvé la vidéo abîmée là où l'analyse n'avait rien noté : l'analyse est à refaire,
+                   et réessayer ne mènerait à rien (le moteur le dit dans son message) -->
+              <button v-if="needsAnalysis" class="primary big" data-primary data-redo-analysis @click="show('analyse')">Analyser la vidéo<Icon name="arrowRight" :size="18" /></button>
+              <button v-else class="primary big" data-primary @click="extracting ? exportExtract() : exportVideo()"><Icon name="refresh" :size="18" />Réessayer</button>
             </div>
           </template>
           <template v-else-if="p">

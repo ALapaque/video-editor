@@ -263,6 +263,10 @@ class ClipAnalysis:
     # jamais été montrées au détecteur : l'export les floute en entier (voir `render`). Vidé
     # quand l'analyse du clip repart de zéro.
     unreadable: list[list[int]] = field(default_factory=list)
+    # Analyse à refaire : l'export a trouvé la vidéo abîmée à un endroit que cette analyse avait
+    # lu sans rien noter (voir `render.Damage`). L'analyse suivante repart de zéro pour ce clip
+    # (`analyze.stale_reading`). Écrit dans le projet seulement quand il est vrai.
+    redo: bool = False
 
 
 @dataclass
@@ -565,6 +569,7 @@ def dumps(project: Project) -> str:
     parts = []
     for clip_id, a in project.analysis.items():
         tracks = ",\n".join("        " + _track_to_json(t) for t in a.tracks)
+        redo = '      "redo": true,\n' if a.redo else ""  # écrit seulement quand il est vrai
         parts.append(
             f"    {json.dumps(clip_id)}: {{\n"
             f'      "signature": {json.dumps(a.signature)},\n'
@@ -572,6 +577,7 @@ def dumps(project: Project) -> str:
             f'      "confirmed": {json.dumps(a.confirmed)},\n'
             f'      "reader": {json.dumps(a.reader)},\n'
             f'      "unreadable": {json.dumps(a.unreadable)},\n'
+            f"{redo}"
             f'      "tracks": [\n{tracks}\n      ]\n'
             "    }"
         )
@@ -963,6 +969,7 @@ def _build(doc: dict, path: Path) -> Project:
             a.get("signature", ""), a.get("analyzed", []), tracks, int(a.get("confirmed", 0)),
             int(a.get("reader", 0)),  # champ absent : analyse faite avec l'ancienne lecture
             _unreadable_spans(a, clip_id, doc.get("review", [])),
+            redo=a.get("redo") is True,
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
     blur_settings = _known(BlurSettings, settings.get("blur", {}))

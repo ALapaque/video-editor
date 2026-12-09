@@ -1704,8 +1704,17 @@ class Engine:
             )
 
         def work(job: Job) -> str:
-            render_project(project, output, quality, codec, encoder, debug, window=window, max_side=max_side,
-                           keep_date=keep_date)
+            try:
+                render_project(project, output, quality, codec, encoder, debug, window=window,
+                               max_side=max_side, keep_date=keep_date)
+            except RenderError:
+                # L'export a pu marquer une analyse « à refaire » (vidéo abîmée à un endroit que
+                # l'analyse avait lu, voir `render.Damage`) : enregistré, pour que l'analyse soit
+                # proposée aussi après une fermeture. Un enregistrement raté ne cache pas l'erreur.
+                if any(a.redo for a in project.analysis.values()):
+                    with contextlib.suppress(OSError, pj.ProjectError):
+                        pj.save(project)
+                raise
             self.last_output = output.resolve()
             return f"{'Extrait écrit' if window else 'Vidéo écrite'} : {output}"
 
