@@ -875,7 +875,7 @@ def plan_export(
         })
     notes += unreadable_notes(project, segments)
     sources = [p for p in (project.clip_path(c) for c in clips) if p.exists()]
-    date =shooting_date(project.clip_path(first_clip)) if keep_date and sources else None
+    date = shooting_date(project.clip_path(first_clip)) if keep_date and sources else None
     removed = removed_items(sources, keep_date=bool(date))
     return ExportPlan(
         segments, clips, first_clip, video, color_clip, codec, has_audio, copy_audio, reduced, notes, traits,
