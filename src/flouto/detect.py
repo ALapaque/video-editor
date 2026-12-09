@@ -245,6 +245,11 @@ class Detector:
         self.provider = self.session.get_providers()[0]
         self.input_name = self.session.get_inputs()[0].name
         self.note = ""
+        # Temps cumulés par `detect` (secondes) : préparation des images, calcul du modèle (dont
+        # l'attente de la carte graphique occupée par l'autre modèle) et tri des détections.
+        # Simples additions de `time.perf_counter` : la mesure ne coûte rien.
+        self.timings = {"prep": 0.0, "model": 0.0, "wait": 0.0, "post": 0.0}
+        self._waited = 0.0
         # Accélération demandée et disponible, mais le modèle a fini sur le processeur : le
         # chargement sur la carte graphique a échoué (ONNX Runtime se replie sans erreur).
         self.fell_back = len(providers) > 1 and self.provider == "CPUExecutionProvider"
@@ -320,7 +325,9 @@ class Detector:
         session = session or self.session
         if session.get_providers()[0] == "CPUExecutionProvider":
             return session.run(None, {self.input_name: blob})[0]
+        t0 = time.perf_counter()
         with _GPU_LOCK:
+            self._waited += time.perf_counter() - t0
             return session.run(None, {self.input_name: blob})[0]
 
     def _blob(self, images: list[np.ndarray]) -> np.ndarray:
@@ -366,24 +373,33 @@ class Detector:
         `light` : image entière seule, sans les tuiles (si la passe allégée est chargée)."""
         size = self.spec.input_size
         crops = self.crops
-        per_crop: list[np.ndarray] = []
+        timings, waited = self.timings, self._waited
+        t0 = time.perf_counter()
         if light and self.light_session is not None:
             crops = self.crops[-1:]
-            images = [render_crop(rgb, crops[0], size)]
-            per_crop = self._decode(self._run(self._blob(images), self.light_session))
-        elif self.batch == len(images := [render_crop(rgb, c, size) for c in self.crops]):
-            output = self._run(self._blob(images))
-            per_crop = self._decode(output)
+            session = self.light_session
+            blobs = [self._blob([render_crop(rgb, crops[0], size)])]
         else:
-            for image in images:
-                output = self._run(self._blob([image]))
-                per_crop.extend(self._decode(output))
+            session = self.session
+            images = [render_crop(rgb, c, size) for c in self.crops]
+            blobs = [self._blob(images)] if self.batch == len(images) else [self._blob([i]) for i in images]
+        t1 = time.perf_counter()
+        outputs = [self._run(blob, session) for blob in blobs]
+        t2 = time.perf_counter()
+        per_crop = [boxes for output in outputs for boxes in self._decode(output)]
         found = [to_frame_coords(b, c) for b, c in zip(per_crop, crops, strict=False) if len(b)]
         if not found:
-            return np.zeros((0, 5), dtype=np.float32)
-        boxes = merge_detections(np.concatenate(found))
-        h, w = rgb.shape[:2]
-        boxes[:, [0, 2]] = boxes[:, [0, 2]].clip(0, w)
-        boxes[:, [1, 3]] = boxes[:, [1, 3]].clip(0, h)
-        valid = (boxes[:, 2] - boxes[:, 0] >= 1) & (boxes[:, 3] - boxes[:, 1] >= 1)
-        return boxes[valid]
+            boxes = np.zeros((0, 5), dtype=np.float32)
+        else:
+            boxes = merge_detections(np.concatenate(found))
+            h, w = rgb.shape[:2]
+            boxes[:, [0, 2]] = boxes[:, [0, 2]].clip(0, w)
+            boxes[:, [1, 3]] = boxes[:, [1, 3]].clip(0, h)
+            valid = (boxes[:, 2] - boxes[:, 0] >= 1) & (boxes[:, 3] - boxes[:, 1] >= 1)
+            boxes = boxes[valid]
+        t3 = time.perf_counter()
+        timings["prep"] += t1 - t0
+        timings["model"] += t2 - t1
+        timings["wait"] += self._waited - waited
+        timings["post"] += t3 - t2
+        return boxes
