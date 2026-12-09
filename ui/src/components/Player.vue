@@ -151,6 +151,16 @@ function onVideoFrame(_now: number, meta: { mediaTime: number }): void {
     return;
   }
   if (state.playing) {
+    // Saut en cours (clic dans la bande, touches Début et Fin, départ de la relecture, passage
+    // suivant) : la vidéo signale encore l'image affichée avant le saut. Elle ne dit pas où en est
+    // la lecture. La prendre pour telle ramenait la tête de lecture d'où elle venait, ou faisait
+    // croire le passage fini : lecture arrêtée, ou passage suivant lancé sans que celui-ci ait été
+    // montré (et compté comme regardé s'il dure moins d'une seconde).
+    if (el.seeking) {
+      draw();
+      schedule();
+      return;
+    }
     const frame = Math.round(meta.mediaTime * s.fps);
     // relecture : seules comptent les images affichées par la lecture elle-même (pas un saut)
     const byPlayback = state.frame === played.frame && state.seg === played.seg;
