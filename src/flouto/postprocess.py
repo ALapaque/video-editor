@@ -532,9 +532,10 @@ def _ordered(track: Track) -> list[list[float]]:
     return sorted(obs, key=lambda o: o[0])
 
 
-def _tip(track: Track, at_end: bool) -> tuple[int, Box, tuple[float, float]]:
-    """Bout d'une piste : (instant, boîte observée, vitesse du centre en pixels par PTS)."""
-    obs = _ordered(track)
+def _tip(track: Track, at_end: bool, obs: list[list[float]] | None = None) -> tuple[int, Box, tuple[float, float]]:
+    """Bout d'une piste : (instant, boîte observée, vitesse du centre en pixels par PTS).
+    `obs` : ses observations déjà triées (`_ordered`), pour ne pas refaire ce tri."""
+    obs = _ordered(track) if obs is None else obs
     part = obs[-5:] if at_end else obs[:5]
     o = part[-1] if at_end else part[0]
     a, b = part[0], part[-1]
@@ -545,9 +546,9 @@ def _tip(track: Track, at_end: bool) -> tuple[int, Box, tuple[float, float]]:
     return int(o[0]), (o[1], o[2], o[3], o[4]), v
 
 
-def _box_at(track: Track, pts: float) -> Box:
+def _box_at(track: Track, pts: float, obs: list[list[float]] | None = None) -> Box:
     """Boîte observée interpolée à `pts`, bornée aux deux bouts de la piste."""
-    obs = _ordered(track)
+    obs = _ordered(track) if obs is None else obs
     if pts <= obs[0][0]:
         return tuple(obs[0][1:5])  # type: ignore[return-value]
     if pts >= obs[-1][0]:
@@ -558,8 +559,11 @@ def _box_at(track: Track, pts: float) -> Box:
     return tuple(a[k] + (b[k] - a[k]) * w for k in range(1, 5))  # type: ignore[return-value]
 
 
-def _compatible(box: Box, velocity: tuple[float, float], dt: float, other: Box, video: VideoInfo) -> bool:
-    """Vrai si `other`, vue `dt` PTS après (ou avant, dt < 0) `box`, peut être le même objet."""
+def _compatible(
+    box: Box, velocity: tuple[float, float], dt: float, other: Box, video: VideoInfo, tb: float | None = None
+) -> bool:
+    """Vrai si `other`, vue `dt` PTS après (ou avant, dt < 0) `box`, peut être le même objet.
+    `tb` : `float(video.tb)` déjà calculé (appel répété des milliers de fois)."""
     wa, ha = box[2] - box[0], box[3] - box[1]
     wb, hb = other[2] - other[0], other[3] - other[1]
     if min(wa, ha, wb, hb) <= 0:
@@ -575,7 +579,7 @@ def _compatible(box: Box, velocity: tuple[float, float], dt: float, other: Box, 
     u = 0.0 if norm <= 0 else min(1.0, max(0.0, ((bx - ax) * ex + (by - ay) * ey) / norm))
     distance = float(np.hypot(bx - (ax + u * ex), by - (ay + u * ey)))
     unit = max(wa, ha, wb, hb)
-    seconds = abs(dt) * float(video.tb)
+    seconds = abs(dt) * (float(video.tb) if tb is None else tb)
     return distance <= unit * (BRIDGE_REACH + BRIDGE_REACH_PER_S * seconds)
 
 
@@ -592,17 +596,18 @@ def bridges(tracks: list[Track], settings: BlurSettings | None, video: VideoInfo
 
     Chaque piste a au plus une suivante et une précédente ; la reprise la plus proche dans le
     temps l'emporte."""
-    max_pts = BRIDGE_MAX_S / float(video.tb)
+    tb = float(video.tb)
+    max_pts = BRIDGE_MAX_S / tb
     out: list[tuple[Track, Track]] = []
     for kind in DETECTED_KINDS:
         # Observations triées une seule fois par piste (et non à chaque comparaison).
         ordered = {id(t): _ordered(t) for t in tracks if t.kind == kind and _eligible(t, settings)}
         pool = sorted((t for t in tracks if id(t) in ordered), key=lambda t: ordered[id(t)][0][0])
         firsts = [int(ordered[id(t)][0][0]) for t in pool]
-        starts = [_tip(t, at_end=False) for t in pool]
+        starts = [_tip(t, False, ordered[id(t)]) for t in pool]
         taken: set[int] = set()
         for a in sorted(pool, key=lambda t: ordered[id(t)][-1][0]):
-            at, box, v = _tip(a, at_end=True)
+            at, box, v = _tip(a, True, ordered[id(a)])
             lo = bisect.bisect_right(firsts, at)
             hi = bisect.bisect_right(firsts, at + max_pts)
             for j in range(lo, hi):  # par reprise de plus en plus tardive
@@ -610,7 +615,7 @@ def bridges(tracks: list[Track], settings: BlurSettings | None, video: VideoInfo
                 if b is a or id(b) in taken:
                     continue
                 bt, bbox, _ = starts[j]
-                if _compatible(box, v, bt - at, bbox, video):
+                if _compatible(box, v, bt - at, bbox, video, tb):
                     taken.add(id(b))
                     out.append((a, b))
                     break
@@ -769,6 +774,16 @@ def in_ignore_zone(track: Track, zones: list[list[int]], share: float = 0.8) -> 
 # --- Passages douteux -----------------------------------------------------
 
 
+def _median(values: list[float]) -> float:
+    """Médiane d'une courte liste, exactement celle de `np.median` (élément du milieu, ou demi-somme
+    des deux du milieu), sans le coût d'un appel à numpy : des milliers de pistes à chaque correction."""
+    ordered = sorted(float(x) for x in values)
+    n = len(ordered)
+    if n % 2:
+        return ordered[n // 2]
+    return (ordered[n // 2 - 1] + ordered[n // 2]) / 2
+
+
 @dataclass
 class ReviewThresholds:
     low_conf: float = 0.40  # score médian en dessous duquel la piste est douteuse
@@ -786,7 +801,7 @@ def track_reasons(
     obs = sorted(track.obs, key=lambda o: o[0])
     reasons = []
     scores = [o[5] for o in obs]
-    median_score = float(np.median(scores))
+    median_score = _median(scores)
     if median_score < thr.low_conf:
         reasons.append(f"confiance faible ({median_score:.2f})")
     step = float(video.frame_pts) * max(1, detect_every)
@@ -795,7 +810,7 @@ def track_reasons(
     if big:
         longest = float(Fraction(max(big)) * video.tb)
         reasons.append(f"suivi perdu puis retrouvé (trou de {longest:.2f} s comblé)")
-    small = float(np.median([min(o[3] - o[1], o[4] - o[2]) for o in obs]))
+    small = _median([min(o[3] - o[1], o[4] - o[2]) for o in obs])
     if small < thr.small_px:
         reasons.append(f"objet très petit ({small:.0f} px)")
     if len(obs) < thr.short_obs:
@@ -847,10 +862,12 @@ class _Spans:
 
     def __init__(self, tracks: list[Track], video: VideoInfo):
         self.bucket = max(1.0, float(1 / video.tb))
+        self.tb = float(video.tb)
         self.span: dict[int, tuple[float, float]] = {}
+        self.ordered: dict[int, list[list[float]]] = {}  # observations triées de chaque piste
         self.buckets: dict[int, list[Track]] = {}
         for t in tracks:
-            obs = _ordered(t)
+            obs = self.ordered[id(t)] = _ordered(t)
             first, last = obs[0][0], obs[-1][0]
             self.span[id(t)] = (first, last)
             for b in range(int(first // self.bucket), int(last // self.bucket) + 1):
@@ -872,9 +889,9 @@ def _continued(
 
     `spans` : index de `others` déjà construit (voir `_Spans`), pour ne pas le refaire à chaque
     bout de piste. Le résultat est le même avec ou sans lui."""
-    at, box, v = _tip(track, at_end)
-    reach = BRIDGE_MAX_S / float(video.tb)
     spans = spans or _Spans(others, video)
+    at, box, v = _tip(track, at_end, spans.ordered.get(id(track)))
+    reach = BRIDGE_MAX_S / spans.tb
     candidates = spans.near(at, at + reach) if at_end else spans.near(at - reach, at)
     for o in candidates:
         if o is track or o.kind != track.kind:
@@ -886,7 +903,7 @@ def _continued(
             when = min(at, last)
         else:
             continue
-        if _compatible(box, v, when - at, _box_at(o, when), video):
+        if _compatible(box, v, when - at, _box_at(o, when, spans.ordered[id(o)]), video, spans.tb):
             return True
     return False
 
@@ -916,7 +933,7 @@ def lost_alerts(
             False: settings.extend_s if t.extend_before_s is None else t.extend_before_s,
         }
         for at_end in (True, False):
-            at, box, v = _tip(t, at_end)
+            at, box, v = _tip(t, at_end, index.ordered[id(t)])
             w, h = box[2] - box[0], box[3] - box[1]
             if min(w, h) < SHARP_MIN_PX:
                 continue  # objet déjà trop petit pour être lisible
@@ -1077,7 +1094,7 @@ def plausibility(track: Track, settings: BlurSettings) -> float:
     best = clamp(max(scores) / max(minimum + STRONG_MARGIN, 1e-6))
     hits = clamp(sum(1 for x in scores if x >= minimum) / need)
     length = clamp(len(scores) / (2 * need))
-    side = float(np.median([min(o[3] - o[1], o[4] - o[2]) for o in track.obs]))
+    side = _median([min(o[3] - o[1], o[4] - o[2]) for o in track.obs])
     size = clamp(side / (2 * ReviewThresholds().small_px))
     p = 0.4 * best + 0.2 * hits + 0.2 * length + 0.2 * size
     if settings.confirm and track.confirm is not None:

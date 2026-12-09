@@ -55,6 +55,15 @@ def test_smoothing_gives_exactly_the_same_boxes_as_before():
             assert a == tuple(float(v) for v in b), (trial, n, half)  # et même au bit près
 
 
+def test_median_is_exactly_numpy_median():
+    rng = np.random.default_rng(3)
+    for _ in range(20000):
+        n = int(rng.integers(1, 90))
+        values = rng.uniform(0, 1, n) if rng.random() < 0.5 else rng.integers(0, 400, n) + rng.choice([0.0, 0.5], n)
+        values = [float(x) for x in values] if rng.random() < 0.8 else [int(x) for x in values]
+        assert postprocess._median(values) == float(np.median(values))
+
+
 def _all_zones(index: postprocess.ZoneIndex, video: pj.VideoInfo) -> list:
     out = []
     for k in range(video.frames):
@@ -119,9 +128,40 @@ def test_lost_alerts_are_the_same_as_with_the_full_scan(video_info, seed, monkey
     settings = pj.BlurSettings()
     new = postprocess.lost_alerts(tracks, video_info, settings)
     review = postprocess.build_review("c1", tracks, video_info, settings=settings)
+    pairs = [(a.id, b.id) for a, b in postprocess.bridges(tracks, settings, video_info)]
     monkeypatch.setattr(postprocess, "_continued", _old_continued)
+    monkeypatch.setattr(postprocess, "bridges", _old_bridges)
     assert postprocess.lost_alerts(tracks, video_info, settings) == new
     assert postprocess.build_review("c1", tracks, video_info, settings=settings) == review
+    assert [(a.id, b.id) for a, b in _old_bridges(tracks, settings, video_info)] == pairs
+    assert pairs
+
+
+def _old_bridges(tracks, settings, video):
+    """`bridges` d'avant (observations triées à chaque comparaison), pour comparaison."""
+    import bisect
+
+    p = postprocess
+    max_pts = p.BRIDGE_MAX_S / float(video.tb)
+    out = []
+    for kind in p.DETECTED_KINDS:
+        pool = sorted((t for t in tracks if t.kind == kind and p._eligible(t, settings)), key=lambda t: p._ordered(t)[0][0])
+        firsts = [int(p._ordered(t)[0][0]) for t in pool]
+        taken = set()
+        for a in sorted(pool, key=lambda t: p._ordered(t)[-1][0]):
+            at, box, v = p._tip(a, at_end=True)
+            lo = bisect.bisect_right(firsts, at)
+            hi = bisect.bisect_right(firsts, at + max_pts)
+            for j in range(lo, hi):
+                b = pool[j]
+                if b is a or id(b) in taken:
+                    continue
+                bt, bbox, _ = p._tip(b, at_end=False)
+                if p._compatible(box, v, bt - at, bbox, video):
+                    taken.add(id(b))
+                    out.append((a, b))
+                    break
+    return out
 
 
 # --- Corrections tirées au hasard sur un projet ouvert dans le moteur -------------------------
