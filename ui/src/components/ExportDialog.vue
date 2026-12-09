@@ -20,8 +20,10 @@ import { clearRefusal, exportRefusal } from "../notices";
 import ExportPlan from "./ExportPlan.vue";
 import ExportRecap from "./ExportRecap.vue";
 import { duration, formatTime, project, time } from "../store";
+import { getPref, setPref } from "../prefs";
 import Icon from "./Icon.vue";
 
+const REPORT_KEY = "moto-blur:compte-rendu";
 const emit = defineEmits<{ close: [] }>();
 const p = project.value!;
 // Nom proposé d'emblée : un nom libre, donné par le moteur (`trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…).
@@ -34,6 +36,11 @@ if (kept.path !== p.path) {
 // La vidéo de contrôle n'est pas floutée : elle n'est jamais gardée cochée d'une ouverture à l'autre.
 kept.debug = false;
 const form = kept;
+// Contrôle de la vidéo exportée : un filet, recoché à chaque ouverture (jamais mémorisé). Le compte
+// rendu, lui, garde le choix d'un lancement à l'autre (préférence `moto-blur:compte-rendu`).
+const check = ref(true);
+const report = ref(getPref(REPORT_KEY) !== false);
+watch(report, (on) => setPref(REPORT_KEY, on));
 const presetText = computed(() => exportPresets.find((e) => e.id === form.preset)?.text ?? "");
 
 // Export alors qu'il reste quelque chose (relecture non faite, alertes, signalements) : il faut
@@ -44,13 +51,13 @@ const confirmed = ref(false);
 function options(): RenderOptions {
   const output = form.debug && !/debug/i.test(form.output) ? form.output.replace(/(\.\w+)?$/, "_debug$1") : form.output;
   return {
-    output, preset: form.preset, encoder: form.encoder, debug: form.debug, keep_date: form.keepDate,
+    output, preset: form.preset, encoder: form.encoder, debug: form.debug, keep_date: form.keepDate, check: check.value, report: report.value,
     ...(form.custom ? { quality: form.quality, codec: form.codec } : {}),
   };
 }
 /** Réglages qui changent le plan de l'export (le plan est redemandé quand ils changent). */
 const planOptions = computed(() => {
-  const { encoder: _encoder, debug: _debug, keep_date: _keep, ...rest } = options();
+  const { encoder: _encoder, debug: _debug, keep_date: _keep, check: _check, report: _report, ...rest } = options();
   return rest;
 });
 
@@ -125,6 +132,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         </select>
         <span id="export-preset-text" class="preset-text">{{ presetText }}</span>
       </label>
+      <!-- après l'écriture : relire la vidéo avec le détecteur, écrire le compte rendu à côté -->
+      <label class="check" data-option="check"><input v-model="check" type="checkbox" /> Contrôler la vidéo exportée (recommandé)</label>
+      <label class="check" data-option="report"><input v-model="report" type="checkbox" /> Écrire un compte rendu à côté de la vidéo</label>
       <div class="fold" :class="{ open: form.details }">
         <button class="fold-head" type="button" :aria-expanded="form.details" @click="form.details = !form.details">
           <Icon :name="form.details ? 'chevronDown' : 'chevronRight'" :size="14" />Réglages détaillés
