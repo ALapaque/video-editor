@@ -20,8 +20,15 @@ async function session(mode, work, codes) {
     ui = await openUi(engine, { mode });
     if (codes) {
       // le texte de la raison change, son code reste : le libellé simple suit le code
-      await ui.page.route("**/api/state*", async (route) => {
-        const response = await route.fetch();
+      const page = ui.page;
+      await page.route("**/api/state*", async (route) => {
+        let response;
+        try {
+          response = await route.fetch();
+        } catch (e) {
+          if (page.isClosed() || /disposed|closed/i.test(String(e))) return; // fin du test
+          throw e;
+        }
         const body = await response.json();
         const map = body.project?.reason_codes;
         if (map) {
@@ -32,7 +39,9 @@ async function session(mode, work, codes) {
           }
           body.project.reason_codes = Object.fromEntries(Object.entries(map).map(([k, v]) => [swap(k), v]));
         }
-        await route.fulfill({ response, json: body });
+        await route.fulfill({ response, json: body }).catch((e) => {
+          if (!page.isClosed() && !/disposed|closed/i.test(String(e))) throw e;
+        });
       });
       await ui.page.reload();
     }

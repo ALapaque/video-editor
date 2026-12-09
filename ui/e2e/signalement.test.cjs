@@ -11,11 +11,16 @@ const { startEngine, openUi, until } = require("./outils.cjs");
 async function fakeJob(page, on) {
   const job = { kind: "proxy", label: "Préparation de l'aperçu net", done: 10, total: 300, fps: 30, state: "running", message: "", created: null, finished: null };
   await page.route(/\/api\/(state|progress|marks|sweep)(\?|$)/, async (route) => {
-    const response = await route.fetch();
-    if (!on.value) return route.fulfill({ response });
-    const body = await response.json().catch(() => null);
-    if (!body || !("job" in body)) return route.fulfill({ response });
-    return route.fulfill({ response, json: { ...body, job } });
+    try {
+      const response = await route.fetch();
+      if (!on.value) return await route.fulfill({ response });
+      const body = await response.json().catch(() => null);
+      if (!body || !("job" in body)) return await route.fulfill({ response });
+      return await route.fulfill({ response, json: { ...body, job } });
+    } catch (e) {
+      // page fermée en fin de test pendant une requête (enregistrement de la position) : sans objet
+      if (!page.isClosed() && !/disposed|closed/i.test(String(e))) throw e;
+    }
   });
 }
 
@@ -47,7 +52,9 @@ for (const mode of ["simple", "advanced"]) {
         : async () => {
           const reduce = page.getByRole("button", { name: "Réduire" });
           if (await reduce.count()) {
-            await reduce.dispatchEvent("click"); // dialogue de progression réduit, la relecture continue
+            // dialogue de progression réduit, la relecture continue (il peut se fermer entre-temps :
+            // on ne l'attend pas, la boucle regarde de nouveau)
+            await reduce.first().dispatchEvent("click", undefined, { timeout: 1000 }).catch(() => undefined);
             return false;
           }
           return (await page.getByRole("button", { name: "Ouvrir…" }).isDisabled()) && (await page.locator(".job-dialog, [role=dialog]").count()) === 0;
