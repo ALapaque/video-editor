@@ -19,6 +19,7 @@ import contextlib
 import io
 import math
 import platform
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -1093,15 +1094,22 @@ def render_project(
     window: tuple[float, float] | None = None,
     max_side: int = 0,
     keep_date: bool = False,
-) -> None:
-    """Produit la vidéo finale.
+    check: bool = False,
+    report: bool = False,
+    device: str = "auto",
+) -> dict:
+    """Produit la vidéo finale. Renvoie le résultat de l'export (voir `finish_export`).
 
     `window` : (début, fin) en secondes du montage, pour n'exporter qu'un extrait de contrôle.
     `max_side` : plus grand côté de la sortie en pixels (0 = taille de la source) ; l'image est
     floutée à sa résolution d'origine puis réduite.
     `keep_date` : la date de tournage du premier clip est recopiée dans la vidéo exportée ; toutes
     les autres métadonnées (GPS, appareil, titre…) sont toujours retirées.
+    `check` : une fois la vidéo écrite, repasser le détecteur sur le fichier produit (fiche Z7,
+    `device` : accélération). `report` : écrire le compte rendu `<vidéo>_flouto.txt` à côté
+    (fiche N2). Ni l'un ni l'autre pour un extrait ni pour la vidéo de contrôle (`debug`).
     """
+    started = time.monotonic()
     output = Path(output)
     names.check_name(output, ".partiel")  # nom trop long : message clair plutôt qu'erreur du système
     check_ready(project, resolve_segments(project), output)
@@ -1220,6 +1228,40 @@ def render_project(
     partial.replace(output)
     print(progress.close())
     print(f"Vidéo écrite : {output}")
+    final = window is None and not debug  # ni extrait, ni vidéo de contrôle non floutée
+    return finish_export(project, output, plan, time.monotonic() - started, check and final,
+                         report and final, device)
+
+
+def finish_export(
+    project: pj.Project, output: Path, plan: ExportPlan, export_seconds: float, check: bool, report: bool,
+    device: str = "auto",
+) -> dict:
+    """Après l'export (fichier écrit et renommé) : contrôle de la vidéo produite (fiche Z7), puis
+    compte rendu écrit à côté (fiche N2). Ni l'un ni l'autre ne modifie la vidéo ou le projet, et
+    leur échec se dit dans le résultat sans faire échouer l'export.
+
+    Résultat : {"output": chemin écrit, "check": voir `verify.check_export` (None si non demandé),
+    "report": chemin du compte rendu (None si non demandé ou pas écrit), "report_error": phrase
+    si le compte rendu n'a pas pu être écrit, sinon ""}."""
+    from . import summary, verify
+
+    result: dict = {"output": str(output), "check": None, "report": None, "report_error": ""}
+    if check:
+        print("Contrôle de la vidéo exportée…")
+        try:
+            result["check"] = verify.check_export(project, output, export_seconds, device)
+        except Exception:  # noqa: BLE001 - jamais d'échec de l'export à cause du contrôle
+            result["check"] = verify.failed("Contrôle de la vidéo exportée impossible.", export_seconds)
+        print(result["check"]["message"])
+    if report:
+        try:
+            result["report"] = str(summary.write_report(project, output, plan, result["check"]))
+            print(f"Compte rendu écrit : {result['report']}")
+        except OSError:
+            result["report_error"] = "Le compte rendu de l'export n'a pas pu être écrit à côté de la vidéo."
+            print(result["report_error"])
+    return result
 
 
 def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debug, size=None) -> None:

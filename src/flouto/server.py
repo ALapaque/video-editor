@@ -408,13 +408,16 @@ class Job:
         # Code stable d'un échec (« disk_full », « read_only »…, voir `describe_error`), sinon "".
         # Après « disk_full » ou « read_only », le travail fait reste en mémoire : POST /api/save.
         self.code = ""
+        # Export terminé : résultat de `render.finish_export` ({"output", "check", "report",
+        # "report_error"}), avec le contrôle de la vidéo exportée (fiche Z7). None sinon.
+        self.export: dict | None = None
 
     def to_json(self) -> dict:
         return {
             "kind": self.kind, "label": self.label, "done": self.done, "total": self.total,
             "fps": round(self.fps, 1), "state": self.state, "message": self.message,
             "created": self.created, "item": self.item, "results": self.results,
-            "finished": self.finished, "code": self.code,
+            "finished": self.finished, "code": self.code, "export": self.export,
         }
 
 
@@ -1680,6 +1683,11 @@ class Engine:
         encoder = body.get("encoder", "auto")
         debug = bool(body.get("debug", False))
         keep_date = bool(body.get("keep_date", False))  # garder la date de tournage
+        # Contrôle de la vidéo exportée (fiche Z7) et compte rendu écrit à côté (fiche N2) :
+        # cochés par défaut, jamais pour un extrait ni pour la vidéo de contrôle (`debug`).
+        check = body.get("check", True) is not False
+        report = body.get("report", True) is not False
+        device = body.get("device", "auto")
 
         # Ne jamais remplacer un fichier sans confirmation explicite (`overwrite: true`) : une autre
         # vidéo du dossier, ou un export précédent. Un extrait d'essai (`_extrait`) remplace en
@@ -1694,8 +1702,9 @@ class Engine:
             )
 
         def work(job: Job) -> str:
-            render_project(project, output, quality, codec, encoder, debug, window=window, max_side=max_side,
-                           keep_date=keep_date)
+            job.export = render_project(project, output, quality, codec, encoder, debug, window=window,
+                                        max_side=max_side, keep_date=keep_date, check=check, report=report,
+                                        device=device)
             self.last_output = output.resolve()
             return f"{'Extrait écrit' if window else 'Vidéo écrite'} : {output}"
 

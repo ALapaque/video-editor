@@ -1,0 +1,220 @@
+"""Contrôle de la vidéo réellement exportée (fiche Z7).
+
+Après un export, le détecteur repasse sur le FICHIER PRODUIT, une image de temps en temps, et
+signale tout visage ou toute plaque encore détecté nettement. Le flou rend un visage
+indétectable (l'image est réduite à quelques cases) : un objet encore trouvé nettement dans la
+sortie est donc un vrai signal (flou décalé, mauvaise orientation, image oubliée…). C'est le seul
+contrôle de bout en bout de ce qui sera publié ; il ne voit pas les objets que l'analyse n'a
+jamais détectés.
+
+Lecture seule : ce contrôle ne modifie ni la vidéo ni le projet. Son échec (fichier illisible,
+modèle absent) se dit en une phrase et ne fait jamais échouer l'export. Aucun téléchargement :
+un modèle absent n'est pas récupéré au milieu d'un export.
+
+Résultat (`check_export`), rangé avec le résultat de l'export et renvoyé à l'interface :
+
+    {"code": "check_clean" | "check_found" | "check_failed",
+     "message": phrase en français simple,
+     "found": [{"time": secondes du montage, "kind": "face" | "plate", "score": 0.0 à 1.0,
+                "box": [x1, y1, x2, y2] en pixels de la vidéo exportée}],
+     "looked": images regardées, "step_s": écart moyen entre deux images regardées,
+     "seconds": durée du contrôle, "export_seconds": durée de l'export (pour en dire le coût)}
+
+Seuils prudents, jamais mesurés sur de vraies vidéos (fiche Z6) : à régler par le propriétaire.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from fractions import Fraction
+from pathlib import Path
+
+import av
+import cv2
+import numpy as np
+
+from . import project as pj
+
+# Score à partir duquel un visage ou une plaque est « encore détecté nettement » dans la sortie :
+# au moins le score minimal de flou du projet augmenté de cette marge, et jamais moins que
+# CHECK_FLOOR. Mesuré sur la scène de référence (`tests/vraie_detection.py`, passe d'ensemble) :
+# visage net 0,87 à 0,88 ; visage flouté (mosaïque ou aplat) ou visage de `tests/data/` pixelisé
+# à 80, 160 ou 320 px : plus rien.
+CHECK_MARGIN = 0.25
+CHECK_FLOOR = 0.5
+# Mais une plaque floutée reste un rectangle clair sur un véhicule : le modèle de plaques la
+# trouve encore (0,3 à 0,74 sur la même scène, mosaïque comme aplat). Une détection n'est donc
+# retenue que si l'intérieur de sa boîte (60 % central) garde du détail fin : moyenne de la
+# valeur absolue du laplacien, en niveaux de gris. Mesuré : 0,0 dans une plaque floutée, 24 dans
+# un visage net. Seuil prudent, à régler sur de vraies vidéos (une scène de nuit très sombre
+# donne moins de détail).
+CHECK_MIN_DETAIL = 1.5
+# Part de la durée de l'export qu'on s'accorde pour le contrôle (objectif : moins de 10 %).
+CHECK_BUDGET = 0.08
+CHECK_MIN_IMAGES = 6  # images regardées au moins, même si le budget est dépassé (vidéo courte)
+CHECK_MIN_STEP_S = 0.5  # jamais plus d'une image toutes les 0,5 s
+CHECK_SEEK_S = 3.0  # au-delà de cet écart, on saute dans le fichier plutôt que de tout décoder
+MAX_FOUND = 50  # objets signalés au plus (les premiers dans le temps)
+
+CODES = ("check_clean", "check_found", "check_failed")
+
+DetectFn = Callable[[np.ndarray], dict[str, np.ndarray]]
+
+
+def failed(message: str, export_seconds: float = 0.0, started: float | None = None) -> dict:
+    """Résultat d'un contrôle qui n'a pas pu se faire (code "check_failed")."""
+    seconds = 0.0 if started is None else time.monotonic() - started
+    return {"code": "check_failed", "message": message, "found": [], "looked": 0, "step_s": 0.0,
+            "seconds": round(seconds, 2), "export_seconds": round(export_seconds, 2)}
+
+
+def _model_ready(project: pj.Project) -> bool:
+    """Vrai si les modèles de l'analyse sont déjà sur l'ordinateur (aucun téléchargement ici)."""
+    from .models import custom_dir, get_spec, models_dir
+
+    s = project.analysis_settings
+    for kind in s.kinds:
+        try:
+            spec = get_spec(s.face_model if kind == "face" else s.plate_model, kind)
+        except Exception:  # noqa: BLE001 - modèle personnel retiré : contrôle impossible
+            return False
+        folder = models_dir() if spec.url else custom_dir(kind)
+        if not (folder / f"{spec.name}.onnx").exists():
+            return False
+    return True
+
+
+def detector_for(project: pj.Project, video: pj.VideoInfo, device: str) -> DetectFn | None:
+    """Détecteur de l'analyse (mêmes modèles, mêmes seuils), à la taille de la vidéo exportée,
+    en passe d'ensemble seule (image entière, sans les tuiles fines) : dix fois moins chère, elle
+    tient dans le budget ; un visage resté net par erreur de flou est en général assez grand pour
+    elle. None si un modèle manque (on ne le télécharge pas pendant un export)."""
+    if not _model_ready(project):
+        return None
+    from .analyze import make_detect_fn
+
+    # Tuiles « une image sur deux » : charge aussi la passe d'ensemble seule (`detect.light`).
+    trial = pj.Project(analysis_settings=replace(project.analysis_settings, tile_every=2))
+    detect, _ = make_detect_fn(trial, pj.Clip("export", "", "", video), device)
+    return detect.light
+
+
+def thresholds(settings: pj.BlurSettings) -> dict[str, float]:
+    return {k: max(CHECK_FLOOR, settings.min_score_for(k) + CHECK_MARGIN) for k in ("face", "plate")}
+
+
+def detail(gray: np.ndarray, box) -> float:
+    """Détail fin au centre d'une boîte (60 % central) : moyenne de |laplacien|. Une zone floutée
+    (mosaïque de quelques cases, ou aplat) n'en a presque pas."""
+    h, w = gray.shape[:2]
+    x1, y1, x2, y2 = (float(v) for v in box)
+    dx, dy = 0.2 * (x2 - x1), 0.2 * (y2 - y1)
+    x1, x2 = max(0, int(round(x1 + dx))), min(w, int(round(x2 - dx)))
+    y1, y2 = max(0, int(round(y1 + dy))), min(h, int(round(y2 - dy)))
+    if x2 - x1 < 3 or y2 - y1 < 3:
+        return float("inf")  # trop petit pour juger : prudence, la détection est gardée
+    region = gray[y1:y2, x1:x2].astype(np.float32)
+    return float(np.abs(cv2.Laplacian(region, cv2.CV_32F)).mean())
+
+
+def _sharp(found: dict[str, np.ndarray], limits: dict[str, float], rgb: np.ndarray) -> list[tuple[str, float, list[int]]]:
+    out = []
+    gray = None
+    for kind, dets in found.items():
+        if kind not in limits or dets is None:
+            continue
+        for d in np.asarray(dets).reshape(-1, 5):
+            if float(d[4]) < limits[kind]:
+                continue
+            if gray is None:
+                gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+            if detail(gray, d[:4]) >= CHECK_MIN_DETAIL:
+                out.append((kind, round(float(d[4]), 3), [int(round(float(v))) for v in d[:4]]))
+    return out
+
+
+def check_export(
+    project: pj.Project,
+    output: Path,
+    export_seconds: float = 0.0,
+    device: str = "auto",
+    detect: DetectFn | None = None,
+) -> dict:
+    """Repasse le détecteur sur la vidéo exportée `output` (voir l'en-tête du module).
+
+    `export_seconds` : durée de l'export, qui fixe le budget du contrôle (CHECK_BUDGET).
+    `detect` : fonction image -> détections ; par défaut, les modèles de l'analyse.
+    """
+    from .video import probe, upright
+
+    started = time.monotonic()
+    try:
+        video, _ = probe(Path(output))
+    except Exception:  # noqa: BLE001 - fichier illisible : on le dit, l'export reste fait
+        return failed("Contrôle de la vidéo exportée impossible : le fichier n'a pas pu être relu.",
+                       export_seconds, started)
+    if detect is None:
+        try:
+            detect = detector_for(project, video, device)
+        except Exception:  # noqa: BLE001 - chargement raté : on le dit, l'export reste fait
+            detect = None
+        if detect is None:
+            return failed("Contrôle de la vidéo exportée non fait : le modèle de détection n'a pas pu "
+                           "être chargé sur cet ordinateur.", export_seconds, started)
+    limits = thresholds(project.blur_settings)
+    duration = max(float(video.duration_s), 1e-3)
+    found: list[dict] = []
+    looked = 0
+    step = CHECK_MIN_STEP_S
+    try:
+        with av.open(str(output)) as container:
+            stream = container.streams.video[0]
+            tb = Fraction(stream.time_base)
+            start = Fraction(video.start_pts) * tb
+            target = 0.0
+            frames = container.decode(stream)
+            while target < duration:
+                frame = None
+                for f in frames:
+                    if f.pts is not None and float(f.pts * tb - start) >= target - 1e-6:
+                        frame = f
+                        break
+                if frame is None:
+                    break
+                at = float(frame.pts * tb - start)
+                t0 = time.monotonic()
+                rgb = upright(frame).to_ndarray(format="rgb24")
+                for kind, score, box in _sharp(detect(rgb), limits, rgb):
+                    found.append({"time": round(at, 3), "kind": kind, "score": score, "box": box})
+                looked += 1
+                if looked == 1:
+                    # Écart entre deux images regardées : le budget divisé par le coût d'une image.
+                    cost = max(time.monotonic() - t0, 1e-3)
+                    images = max(CHECK_MIN_IMAGES, int(CHECK_BUDGET * export_seconds / cost))
+                    step = max(CHECK_MIN_STEP_S, duration / images)
+                target = at + step
+                if step >= CHECK_SEEK_S:
+                    # Loin devant : saut à l'image clé qui précède, puis décodage jusqu'à l'instant.
+                    container.seek(int((Fraction(target).limit_denominator(1_000_000) + start) / tb),
+                                   stream=stream, backward=True)
+                    frames = container.decode(stream)
+    except Exception:  # noqa: BLE001 - lecture interrompue : on dit ce qui a été regardé
+        if not looked:
+            return failed("Contrôle de la vidéo exportée impossible : le fichier n'a pas pu être relu.",
+                           export_seconds, started)
+    found.sort(key=lambda f: (f["time"], f["kind"]))
+    seconds = time.monotonic() - started
+    cost = f" ({looked} images regardées en {seconds:.0f} s)"
+    if found:
+        times = sorted({f["time"] for f in found})
+        shown = ", ".join(f"{t:.1f} s".replace(".", ",") for t in times[:5]) + (" …" if len(times) > 5 else "")
+        message = (f"Attention : dans la vidéo exportée, {len(found)} visage(s) ou plaque(s) restent "
+                   f"nettement reconnaissables (à {shown}). Vérifiez ces instants avant de publier{cost}.")
+        code = "check_found"
+    else:
+        message = f"Vidéo exportée contrôlée : aucun visage ni plaque net retrouvé{cost}."
+        code = "check_clean"
+    return {"code": code, "message": message, "found": found[:MAX_FOUND], "looked": looked,
+            "step_s": round(step, 2), "seconds": round(seconds, 2), "export_seconds": round(export_seconds, 2)}
