@@ -116,6 +116,24 @@ def test_preview_and_exact_frame_are_upright(clips, tmp_path):
     assert read_code(frame.to_ndarray(format="rgb24")) == 7
 
 
+def test_filmstrip_read_from_the_source_is_upright(clips, tmp_path):
+    """Bande d'images demandée avant que l'aperçu existe : lue dans la vidéo d'origine, elle doit
+    montrer la même scène que celle de la vidéo stockée droite, pas une image couchée."""
+    import cv2
+
+    strips = {}
+    for key in (0, 90, 180, 270):
+        (tmp_path / str(key)).mkdir()
+        project = make_project(tmp_path / str(key), clips[key])
+        data = media.filmstrip(project, project.clips[0], count=3, height=54)
+        strips[key] = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR).astype(int)
+    for key in (90, 180, 270):
+        assert strips[key].shape == strips[0].shape
+        assert np.abs(strips[key] - strips[0]).mean() < 6, f"bande couchée pour la consigne {key}"
+    # contre-épreuve : la même bande retournée s'écarte nettement de la bande droite
+    assert np.abs(strips[0][::-1, ::-1] - strips[0]).mean() > 12
+
+
 def test_upright_keeps_ten_bit_and_odd_chroma_formats():
     for fmt in ("yuv420p10le", "yuv422p", "nv12"):
         frame = av.VideoFrame(64, 32, fmt)

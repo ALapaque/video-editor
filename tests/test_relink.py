@@ -74,3 +74,4 @@ def test_replaced_video_gets_a_new_project(analyzed, tmp_path):
     assert fresh.path == project.path and fresh.clips[0].fingerprint == pj.fingerprint(video)
     assert fresh.clips[0].video.frames == 12 and not fresh.analysis
     assert (tmp_path / answer["set_aside"]).exists()
+    assert ".ancien-" in answer["set_aside"]  # projet lisible mis de côté : pas « illisible »

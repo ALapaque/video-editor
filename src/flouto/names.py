@@ -133,14 +133,26 @@ def project_for(video: Path) -> Path:
     mémoire verrouillée, partage réseau). Le projet et ses aperçus sont alors rangés dans le
     dossier de l'application, dans un sous-dossier nommé d'après l'empreinte de la vidéo : on le
     retrouve même si la vidéo est ouverte depuis un autre lecteur. Un projet déjà présent à côté de
-    la vidéo y est recopié (chemins des vidéos rendus complets)."""
+    la vidéo y est recopié (chemins des vidéos rendus complets). Si le dossier redevient
+    inscriptible, le projet rangé dans le dossier de l'application continue de servir."""
     beside = project_beside(video)
-    if writable(video.parent):
+    can_write = writable(video.parent)
+    if can_write and beside.exists():
         return beside
     from . import project as pj  # import tardif : `project` utilise ce module
 
-    folder = projects_home() / pj.fingerprint(video)
+    try:
+        folder = projects_home() / pj.fingerprint(video)
+    except OSError:
+        if can_write:
+            return beside  # vidéo illisible ou absente : son ouverture le dira
+        raise
     elsewhere = folder / (fit_stem(video.stem, PROJECT_SUFFIX) + PROJECT_SUFFIX)
+    if can_write:
+        # Dossier redevenu inscriptible (carte déverrouillée, disque rebranché autrement) : le
+        # projet déjà rangé dans le dossier de l'application reste celui de cette vidéo, sinon
+        # son analyse et ses corrections sembleraient perdues.
+        return elsewhere if elsewhere.exists() else beside
     folder.mkdir(parents=True, exist_ok=True)
     if not elsewhere.exists() and beside.exists():
         try:

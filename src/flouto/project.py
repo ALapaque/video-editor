@@ -346,7 +346,10 @@ def projects_with_video(video: Path, folders: list[Path], limit: int = 300) -> l
     found = []
     for path in list(dict.fromkeys(seen))[:limit]:
         try:
-            doc = json.loads(path.read_bytes().decode("utf-8"))
+            raw = path.read_bytes()
+            if print_.encode() not in raw:
+                continue  # pas cette vidéo : inutile de déchiffrer un projet de plusieurs mégaoctets
+            doc = json.loads(raw.decode("utf-8"))
             if any(c.get("fingerprint") == print_ for c in doc.get("clips", [])):
                 found.append(path)
         except (OSError, ValueError, AttributeError, TypeError):
@@ -701,15 +704,16 @@ def backup_info(path: Path) -> dict | None:
     return {"path": str(bak), "saved": saved}
 
 
-def set_aside(path: Path) -> Path:
-    """Met de côté un fichier projet illisible : il est renommé, jamais effacé. Renvoie le nouveau
-    chemin (`trajet.flouto.json.illisible-20261208-101500`)."""
+def set_aside(path: Path, why: str = "illisible") -> Path:
+    """Met de côté un fichier projet : il est renommé, jamais effacé. Renvoie le nouveau chemin
+    (`trajet.flouto.json.illisible-20261208-101500`). `why` : « illisible » (projet abîmé) ou
+    « ancien » (projet lisible, remplacé par un projet neuf à la demande de l'utilisateur)."""
     path = Path(path)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    target = path.with_name(f"{path.name}.illisible-{stamp}")
+    target = path.with_name(f"{path.name}.{why}-{stamp}")
     n = 2
     while target.exists():
-        target = path.with_name(f"{path.name}.illisible-{stamp}-{n}")
+        target = path.with_name(f"{path.name}.{why}-{stamp}-{n}")
         n += 1
     _replace(path, target)
     return target

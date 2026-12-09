@@ -69,3 +69,34 @@ def test_writable_folder_keeps_the_project_beside_the_video(tmp_path):
     video = make_video(tmp_path / "v.mp4", frames=5)
     assert names.project_for(video) == tmp_path / "v.flouto.json"
     assert names.writable(tmp_path)
+
+
+def test_folder_writable_again_keeps_the_project_made_elsewhere(locked, monkeypatch):
+    """Carte déverrouillée après coup : le projet rangé dans le dossier de l'application, avec son
+    analyse et ses corrections, reste celui de la vidéo (il n'en est pas créé un neuf à côté)."""
+    card, video, _ = locked
+    engine = Engine(None)
+    engine.open_project(video)
+    first = engine.project
+    analyze_project(first, detect_fn=FakeDetector())
+    first.analysis["c1"].tracks[0].disabled = True
+    pj.save(first)
+    monkeypatch.setattr(names, "writable", lambda folder: True)  # la carte est déverrouillée
+    assert names.project_for(video) == first.path
+    again = Engine(None)
+    again.open_project(video)
+    assert again.project.path == first.path
+    assert again.project.analysis["c1"].tracks[0].disabled
+    state = again.state()["project"]
+    assert [n["code"] for n in state["notices"]] == ["project_elsewhere"]
+    assert "était en lecture seule" in state["notices"][0]["message"]
+    assert state["export_folder"] == str(card)  # la vidéo floutée peut maintenant aller à côté
+    assert not list(card.glob("*.json"))
+
+
+def test_a_new_video_in_a_writable_folder_still_gets_its_project_beside_it(tmp_path):
+    video = make_video(tmp_path / "neuve.mp4", frames=5)
+    engine = Engine(None)
+    engine.open_project(video)
+    assert engine.project.path == tmp_path / "neuve.flouto.json"
+    assert engine.state()["project"]["notices"] == []

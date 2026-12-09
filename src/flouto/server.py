@@ -226,12 +226,16 @@ def place_notices(project: pj.Project) -> list[dict]:
     if not names.is_elsewhere(project.path):
         return []
     folder = export_folder(project)
+    beside = any(folder == project.clip_path(c).resolve().parent for c in project.clips)
+    why = (
+        "Le dossier de la vidéo était en lecture seule quand ce projet a été créé" if beside else
+        "Le dossier de la vidéo est en lecture seule (carte mémoire verrouillée, disque réseau)"
+    )
     return [{
         "code": "project_elsewhere", "folder": str(folder),
         "message": (
-            "Le dossier de la vidéo est en lecture seule (carte mémoire verrouillée, disque réseau) : "
-            "le projet et les aperçus sont rangés dans le dossier de Flouto, et la vidéo floutée sera "
-            f"enregistrée dans « {folder} »."
+            f"{why} : le projet et les aperçus sont rangés dans le dossier de Flouto, et la vidéo "
+            f"floutée sera enregistrée dans « {folder} »."
         ),
     }]
 
@@ -500,7 +504,7 @@ class Engine:
         with self.lock:
             self._busy_check()
             videos = [project.clip_path(c) for c in project.clips if project.clip_path(c).exists()]
-            aside = pj.set_aside(project.path) if project.path.exists() else None
+            aside = pj.set_aside(project.path, "ancien") if project.path.exists() else None
             self.project = pj.Project(path=project.path)
             for video in videos:
                 self.add_clip(video)
