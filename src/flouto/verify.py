@@ -17,8 +17,17 @@ Résultat (`check_export`), rangé avec le résultat de l'export et renvoyé à 
      "message": phrase en français simple,
      "found": [{"time": secondes du montage, "kind": "face" | "plate", "score": 0.0 à 1.0,
                 "box": [x1, y1, x2, y2] en pixels de la vidéo exportée}],
+     "chosen": choix reconnus parmi les objets nets (pistes retirées à la main, zones « à ne
+               jamais flouter », chacune comptée une fois), dont rien ne va dans "found",
      "looked": images regardées, "step_s": écart moyen entre deux images regardées,
      "seconds": durée du contrôle, "export_seconds": durée de l'export (pour en dire le coût)}
+
+Ce que la personne a CHOISI de laisser net ne donne pas d'alerte (une alerte qui sonne à chaque
+export pour une chose voulue apprend à l'ignorer) : un objet net dont le centre, ramené à la
+source, tombe dans la zone d'une piste retirée à la main (à ±CHOSEN_FRAMES images près, marge de
+flou comprise) ou dans une zone « à ne jamais flouter » du clip est compté dans "chosen". Un objet
+« vu mais non flouté » (score trop bas) retrouvé net reste une alerte : c'est ce que ce filet
+doit attraper.
 
 Seuils prudents, jamais mesurés sur de vraies vidéos (fiche Z6) : à régler par le propriétaire.
 """
@@ -60,6 +69,8 @@ CHECK_MIN_STEP_S = 0.5  # jamais plus d'une image toutes les 0,5 s
 CHECK_SEEK_S = 3.0  # au-delà de cet écart, on saute dans le fichier plutôt que de tout décoder
 MAX_FOUND = 50  # objets signalés au plus (les premiers dans le temps)
 
+CHOSEN_FRAMES = 2  # tolérance, en images, entre l'instant de la sortie et la piste retirée à la main
+
 CODES = ("check_clean", "check_found", "check_failed")
 
 DetectFn = Callable[[np.ndarray], dict[str, np.ndarray]]
@@ -68,7 +79,7 @@ DetectFn = Callable[[np.ndarray], dict[str, np.ndarray]]
 def failed(message: str, export_seconds: float = 0.0, started: float | None = None) -> dict:
     """Résultat d'un contrôle qui n'a pas pu se faire (code "check_failed")."""
     seconds = 0.0 if started is None else time.monotonic() - started
-    return {"code": "check_failed", "message": message, "found": [], "looked": 0, "step_s": 0.0,
+    return {"code": "check_failed", "message": message, "found": [], "chosen": 0, "looked": 0, "step_s": 0.0,
             "seconds": round(seconds, 2), "export_seconds": round(export_seconds, 2)}
 
 
@@ -137,17 +148,70 @@ def _sharp(found: dict[str, np.ndarray], limits: dict[str, float], rgb: np.ndarr
     return out
 
 
+class Chosen:
+    """Ce que la personne a choisi de laisser net dans un export : pistes retirées à la main
+    (`disabled`) et zones « à ne jamais flouter ». Un objet trouvé dans la sortie y est ramené
+    avec les fonctions du rendu : passages du montage (`timeline_to_source`), mise au format de
+    sortie (`render.output_to_source`, réduction `max_side` comprise), zones de flou des pistes
+    (`TrackZones`, marge comprise). Les images sont redressées des deux côtés."""
+
+    def __init__(self, project: pj.Project, plan) -> None:
+        from .postprocess import TrackZones
+
+        self.project = project
+        self.segments = plan.segments
+        self.size = (plan.video.width, plan.video.height)
+        self.tracks: dict[str, list] = {}
+        for clip_id in {s.clip_id for s in plan.segments}:
+            clip = project.clip(clip_id)
+            state = project.analysis.get(clip_id)
+            tracks = state.tracks if state is not None else []
+            self.tracks[clip_id] = [(t.id, TrackZones(t, project.blur_settings, clip.video))
+                                    for t in tracks if t.disabled and t.obs]
+
+    def holds(self, at: float, box) -> tuple | None:
+        """Choix qui laisse net l'objet de la sortie (instant `at` du montage, boîte en pixels de
+        la sortie) : ("track", clip, identifiant) ou ("ignore", clip, rang de la zone). None sinon."""
+        from .render import output_to_source
+        from .timeline import timeline_to_source
+
+        place = timeline_to_source(self.segments, Fraction(at).limit_denominator(1_000_000))
+        if place is None:
+            return None
+        clip_id, pts = place
+        clip = self.project.clip(clip_id)
+        x, y = output_to_source((box[0] + box[2]) / 2, (box[1] + box[3]) / 2,
+                                (clip.video.width, clip.video.height), self.size)
+
+        def inside(z) -> bool:
+            return z[0] <= x <= z[2] and z[1] <= y <= z[3]
+
+        for i, z in enumerate(self.project.ignore.get(clip_id, [])):
+            if inside(z):
+                return ("ignore", clip_id, i)
+        frame = float(clip.video.frame_pts)
+        for track_id, zones in self.tracks.get(clip_id, []):
+            for k in range(-CHOSEN_FRAMES, CHOSEN_FRAMES + 1):
+                z = zones.zone(pts + k * frame)
+                if z is not None and inside(z):
+                    return ("track", clip_id, track_id)
+        return None
+
+
 def check_export(
     project: pj.Project,
     output: Path,
     export_seconds: float = 0.0,
     device: str = "auto",
     detect: DetectFn | None = None,
+    plan=None,
 ) -> dict:
     """Repasse le détecteur sur la vidéo exportée `output` (voir l'en-tête du module).
 
     `export_seconds` : durée de l'export, qui fixe le budget du contrôle (CHECK_BUDGET).
     `detect` : fonction image -> détections ; par défaut, les modèles de l'analyse.
+    `plan` : l'`ExportPlan` de l'export (passages, taille de sortie) ; par défaut celui d'un export
+    entier à la taille de la vidéo écrite. Sert à reconnaître ce qui a été laissé net par choix.
     """
     from .video import probe, upright
 
@@ -166,6 +230,15 @@ def check_export(
             return failed("Contrôle de la vidéo exportée non fait : le modèle de détection n'a pas pu "
                            "être chargé sur cet ordinateur.", export_seconds, started)
     limits = thresholds(project.blur_settings)
+    try:
+        if plan is None:
+            from .render import plan_export
+
+            plan = plan_export(project, Path(output), max_side=max(video.width, video.height))
+        chosen: Chosen | None = Chosen(project, plan)
+    except Exception:  # noqa: BLE001 - montage illisible : tout objet net reste une alerte
+        chosen = None
+    kept: set[tuple] = set()  # choix reconnus (une piste retirée vue sur dix images compte une fois)
     duration = max(float(video.duration_s), 1e-3)
     found: list[dict] = []
     looked = 0
@@ -194,6 +267,10 @@ def check_export(
                 t0 = time.monotonic()
                 rgb = upright(frame).to_ndarray(format="rgb24")
                 for kind, score, box in _sharp(detect(rgb), limits, rgb):
+                    choice = chosen.holds(at, box) if chosen is not None else None
+                    if choice is not None:
+                        kept.add(choice)  # laissé net par choix : pas d'alerte
+                        continue
                     found.append({"time": round(at, 3), "kind": kind, "score": score, "box": box})
                 looked += 1
                 if looked == 1:
@@ -220,14 +297,15 @@ def check_export(
     found.sort(key=lambda f: (f["time"], f["kind"]))
     seconds = time.monotonic() - started
     cost = f" ({looked} images regardées en {seconds:.0f} s)"
+    besides = f", en dehors de {len(kept)} que vous avez choisi de laisser net(s)" if kept else ""
     if found:
         times = sorted({f["time"] for f in found})
         shown = ", ".join(f"{t:.1f} s".replace(".", ",") for t in times[:5]) + (" …" if len(times) > 5 else "")
         message = (f"Attention : dans la vidéo exportée, {len(found)} visage(s) ou plaque(s) restent "
-                   f"nettement reconnaissables (à {shown}). Vérifiez ces instants avant de publier{cost}.")
+                   f"nettement reconnaissables (à {shown}){besides}. Vérifiez ces instants avant de publier{cost}.")
         code = "check_found"
     else:
-        message = f"Vidéo exportée contrôlée : aucun visage ni plaque net retrouvé{cost}."
+        message = f"Vidéo exportée contrôlée : aucun visage ni plaque net retrouvé{besides}{cost}."
         code = "check_clean"
-    return {"code": code, "message": message, "found": found[:MAX_FOUND], "looked": looked,
+    return {"code": code, "message": message, "found": found[:MAX_FOUND], "chosen": len(kept), "looked": looked,
             "step_s": round(step, 2), "seconds": round(seconds, 2), "export_seconds": round(export_seconds, 2)}

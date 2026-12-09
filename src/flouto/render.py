@@ -1279,7 +1279,7 @@ def finish_export(
     if check:
         print("Contrôle de la vidéo exportée…")
         try:
-            result["check"] = verify.check_export(project, output, export_seconds, device)
+            result["check"] = verify.check_export(project, output, export_seconds, device, plan=plan)
         except Cancelled:
             result["check"] = verify.failed("Contrôle de la vidéo exportée interrompu.", export_seconds)
         except Exception:  # noqa: BLE001 - jamais d'échec de l'export à cause du contrôle
