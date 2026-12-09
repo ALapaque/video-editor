@@ -15,7 +15,9 @@ async function openVideo(page, mode, video) {
   await until(async () => {
     if (await page.locator("[data-recovery]").count()) return true;
     if (mode === "simple" && (await page.locator("[data-drop-open]").count())) {
-      await page.locator("[data-drop-open]").click(); // l'assistant demande avant de quitter la vidéo en cours
+      // l'assistant demande avant de quitter la vidéo en cours ; la question peut disparaître
+      // entre-temps : on ne l'attend pas, la boucle regarde de nouveau
+      await page.locator("[data-drop-open]").first().click({ timeout: 1000 }).catch(() => undefined);
       return false;
     }
     await page.evaluate((p) => window.motoBlurDrop([p]), video);
