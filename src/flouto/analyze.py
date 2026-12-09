@@ -888,7 +888,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             print(f"{clip.id} ({clip.path}) : {video.width}x{video.height}, {float(video.fps_fraction):.2f} i/s")
             print("\n".join(notes))
         total = round(intervals.total(todo) * video.tb * video.fps_fraction)
-        progress = Progress(f"Analyse {clip.id}", total, float(video.fps_fraction))
+        progress = Progress(f"Analyse {clip.id}", total, float(video.fps_fraction), stage="analyze", clip=clip.id)
         timings = {"decode": 0.0, "rgb": 0.0, "detect": 0.0, "track": 0.0, "near": 0.0}
         # Temps propres à chaque modèle (cumulés par le détecteur, gardé d'une analyse à l'autre) :
         # on en retient l'écart entre le début et la fin de cette analyse.

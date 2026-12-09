@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import json
 import logging
 import mimetypes
@@ -352,6 +353,7 @@ def sweep_watch(engine: Engine, project: pj.Project) -> None:
     elif seen[1] - count >= SWEEP_REDO_FROM:
         project.sweep = {"position": 0.0, "done": False, "redo": seen[1] - count}
         engine._sweep_applied = None
+        engine.changed()  # l'état qui sera envoyé diffère du précédent : nouvelle révision
         try:
             pj.save(project)
         except OSError as exc:
@@ -380,12 +382,217 @@ def _blurred_count(engine: Engine, project: pj.Project, settings: pj.BlurSetting
     return count
 
 
-def reason_codes() -> dict[str, str]:
-    """{texte exact d'une raison de relecture: code stable} (`postprocess.REASON_CODES`), exposé
-    dans l'état pour que l'interface reconnaisse ces raisons à leur code, jamais à leur texte."""
+# Codes stables des raisons de relecture (fiche I15). Les raisons sont des phrases rédigées par le
+# moteur (`postprocess.track_reasons`, `dash.build_dash_review`, l'analyse d'une vidéo abîmée…),
+# rangées telles quelles dans le projet ; l'interface les reconnaît à leur code, jamais à leur
+# texte. Toute reformulation d'une de ces phrases doit garder son début : le test
+# `test_codes.py::test_every_review_reason_has_a_code` le vérifie sur les vraies phrases.
+REASON_CODES = (
+    # (début de la phrase, code)
+    ("confiance faible", "low_confidence"),
+    ("suivi perdu puis retrouvé", "gap_filled"),
+    ("objet très petit", "tiny"),
+    ("piste très courte", "short"),
+    ("objet partiel au bord de l'image", "edge"),
+    ("le flou s'arrête en pleine image", "lost_end"),
+    ("le flou commence en pleine image", "lost_start"),
+    ("objet vu mais non flouté", "dropped"),
+    ("images illisibles (vidéo abîmée)", "unreadable"),
+    ("suivi de l'objet «", "object_uncertain"),
+    ("suivi du compteur incertain", "object_uncertain"),  # projets d'une ancienne version
+)
+# Objet suivi : « objet « nom » retrouvé automatiquement… » ou « objet « nom » non suivi… ».
+OBJECT_REASON_CODES = (("retrouvé automatiquement", "object_found"), ("non suivi", "object_lost"))
+REASON_CODE_LIST = sorted({code for _, code in REASON_CODES} | {code for _, code in OBJECT_REASON_CODES})
+
+
+@functools.lru_cache(maxsize=4096)
+def reason_info(text: str) -> tuple[str, str]:
+    """(code, nom de l'objet suivi concerné ou "") d'une raison de relecture ; code "" si elle
+    n'est pas connue (l'interface affiche alors la phrase telle quelle)."""
+    name = ""
+    if "«" in text and "»" in text:
+        name = text.split("«", 1)[1].split("»", 1)[0].strip()
+    for start, code in REASON_CODES:
+        if text.startswith(start):
+            return code, name
+    if text.startswith("objet «") and name:
+        rest = text.split("»", 1)[1].strip()
+        for start, code in OBJECT_REASON_CODES:
+            if rest.startswith(start):
+                return code, name
+    return "", name
+
+
+def reason_codes(review: list[dict]) -> tuple[dict[str, str], dict[str, str]]:
+    """({texte d'une raison: code}, {texte d'une raison: objet suivi}) pour les raisons des passages
+    à vérifier (raisons de chaque flou comprises), plus les deux alertes de perte, toujours
+    présentes (`postprocess.REASON_CODES`). Immédiat : `reason_info` garde ses réponses."""
     from . import postprocess
 
-    return dict(postprocess.REASON_CODES)
+    codes: dict[str, str] = dict(postprocess.REASON_CODES)
+    objects: dict[str, str] = {}
+    for r in review:
+        texts = list(r["reasons"])
+        for more in (r.get("reasons_by_track") or {}).values():
+            texts.extend(more)
+        for text in texts:
+            if text in codes:
+                continue
+            code, name = reason_info(text)
+            if code:
+                codes[text] = code
+            if name:
+                objects[text] = name
+    return codes, objects
+
+
+# --- Réglages de l'interface (fiche B2) ------------------------------------------------------
+#
+# Le port du moteur change à chaque lancement : ce que l'interface rangerait dans le navigateur
+# (mode simple ou avancé, qualité de lecture, volume, file d'attente, avertissements déjà vus)
+# serait perdu au lancement suivant. Ces réglages sont donc rangés ici, dans le dossier de
+# l'application (`preferences.json`). Un dictionnaire de valeurs JSON, dont le moteur ne connaît
+# pas le sens : les clés inconnues sont gardées telles quelles. Un fichier absent ou abîmé ne
+# donne jamais d'erreur : on repart de rien.
+
+PREFS_FILE = "preferences.json"
+PREFS_MAX_BYTES = 256_000  # taille maximale du fichier, une fois écrit
+PREFS_MAX_KEY = 120  # longueur maximale d'une clé
+_prefs_lock = threading.Lock()
+
+
+def prefs_path() -> Path:
+    return names.home() / PREFS_FILE
+
+
+def read_prefs() -> dict:
+    """Réglages enregistrés ({} si le fichier est absent, illisible ou n'est pas un dictionnaire)."""
+    try:
+        data = json.loads(prefs_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_prefs(changes: dict) -> dict:
+    """Ajoute ou remplace les réglages donnés (une valeur `null` retire la clé), les autres
+    restent tels quels. Écriture dans un fichier temporaire puis remplacement : un arrêt brutal
+    laisse l'ancien fichier ou le nouveau, jamais un fichier à moitié écrit. Renvoie le tout."""
+    if not isinstance(changes, dict):
+        raise ApiError("réglages attendus sous forme de dictionnaire.", 400, "invalid")
+    for key in changes:
+        if not isinstance(key, str) or not key or len(key) > PREFS_MAX_KEY:
+            raise ApiError("nom de réglage invalide.", 400, "invalid")
+    with _prefs_lock:
+        prefs = read_prefs()
+        for key, value in changes.items():
+            if value is None:
+                prefs.pop(key, None)
+            else:
+                prefs[key] = value
+        text = json.dumps(prefs, ensure_ascii=False, indent=1)
+        if len(text.encode("utf-8")) > PREFS_MAX_BYTES:
+            raise ApiError("réglages trop volumineux : ils n'ont pas été enregistrés.", 413, "too_large")
+        target = prefs_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            temp.write_text(text, encoding="utf-8")
+            os.replace(temp, target)
+        finally:
+            with contextlib.suppress(OSError):
+                temp.unlink()
+        return prefs
+
+
+# --- Diagnostic et utilisation hors ligne ------------------------------------------------------
+# « Copier le diagnostic » : de quoi comprendre un problème signalé (versions, accélération,
+# encodeurs, modèles présents, fin du journal), sans rien de la vidéo elle-même (ni image, ni
+# son) et avec le dossier personnel abrégé en « ~ ». « Préparer l'utilisation hors ligne » :
+# télécharge d'un coup les modèles qui manquent, la place nécessaire annoncée avant.
+
+DIAGNOSTIC_LOG_LINES = 80
+_ENCODERS = ("h264_videotoolbox", "hevc_videotoolbox", "h264_amf", "hevc_amf", "h264_nvenc", "hevc_nvenc",
+             "libx264", "libx265")
+
+
+def _short(text: str) -> str:
+    """`text` avec le dossier personnel abrégé en « ~ » (le nom de l'utilisateur n'y paraît pas)."""
+    home = str(Path.home())
+    return text.replace(home, "~") if home and home != os.sep else text
+
+
+def offline_needs() -> dict:
+    """Modèles qui manquent pour travailler sans Internet : {"missing": [{"name", "mb"}],
+    "missing_bytes", "free_bytes"} (place libre dans le dossier des modèles, null si inconnue)."""
+    from .models import missing, models_dir
+
+    absent = missing()
+    folder = models_dir()
+    probe_dir = next((p for p in (folder, *folder.parents) if p.exists()), folder)
+    return {
+        "missing": [{"name": name, "mb": round(size, 1)} for name, size in absent],
+        "missing_bytes": int(sum(size for _, size in absent) * 1e6),
+        "free_bytes": names.free_bytes(probe_dir),
+    }
+
+
+def diagnostic() -> dict:
+    """Diagnostic à copier : {"text", "log_folder"}. `text` : versions, accélération, encodeurs,
+    modèles, fin du journal ; chemins avec « ~ » à la place du dossier personnel ; rien de la
+    vidéo (seuls des noms de fichiers peuvent figurer dans le journal)."""
+    import platform
+
+    from . import journal
+    from .models import MODELS, models_dir
+
+    lines = [f"Flouto {__version__} — Python {platform.python_version()} — {platform.system()} "
+             f"{platform.release()} {platform.machine()}"]
+    try:
+        import onnxruntime as ort
+
+        providers = ", ".join(p.replace("ExecutionProvider", "") for p in ort.get_available_providers())
+        lines.append(f"ONNX Runtime {ort.__version__} : {providers}")
+    except Exception as exc:  # noqa: BLE001 - le diagnostic doit toujours se faire
+        lines.append(f"ONNX Runtime indisponible : {exc}")
+    present = []
+    for name in _ENCODERS:
+        with contextlib.suppress(Exception):
+            av.codec.Codec(name, "w")
+            present.append(name)
+    lines.append(f"PyAV {av.__version__}, encodeurs présents : {', '.join(present) or 'aucun'}")
+    folder = models_dir()
+    lines.append(f"Dossier des modèles : {folder}")
+    for spec in MODELS.values():
+        here = "présent" if (folder / f"{spec.name}.onnx").exists() else "absent"
+        lines.append(f"  {spec.name} ({spec.kind}) : {here}")
+    needs = offline_needs()
+    lines.append("Utilisation hors ligne : prête." if not needs["missing"] else
+                 f"Utilisation hors ligne : {len(needs['missing'])} modèle(s) à télécharger.")
+    log = journal.log_path()
+    lines.append(f"Journal : {log}")
+    lines.append(f"--- {DIAGNOSTIC_LOG_LINES} dernières lignes du journal ---")
+    lines.extend(journal.tail(DIAGNOSTIC_LOG_LINES) or ["(journal vide)"])
+    return {"text": _short("\n".join(lines)), "log_folder": _short(str(log.parent))}
+
+
+def open_folder(folder: Path) -> None:
+    """Ouvre `folder` dans le gestionnaire de fichiers du système (ApiError sinon)."""
+    if sys.platform == "win32":
+        command = ["explorer", str(folder)]
+    elif sys.platform == "darwin":
+        command = ["open", str(folder)]
+    else:
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            raise ApiError(f"impossible d'ouvrir le dossier sur cette machine (pas de bureau graphique) : "
+                           f"{folder}", 500, "no_desktop", folder=str(folder))
+        command = ["xdg-open", str(folder)]
+    try:
+        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603
+    except OSError as exc:
+        raise ApiError(f"impossible d'ouvrir le dossier ({exc}) : {folder}", 500, "file_error",
+                       folder=str(folder)) from exc
 
 
 class Job:
@@ -412,6 +619,15 @@ class Job:
         # "report_error", "pending"}), avec le contrôle de la vidéo exportée (fiche Z7). Tant que
         # "pending" est vrai, le contrôle et le compte rendu sont en cours. None sinon.
         self.export: dict | None = None
+        # Fiche I15 : ce que l'interface lisait dans les phrases, en champs. `stage` : étape en
+        # cours (voir `STAGES`), `clip` et `object` : clip et objet concernés ; `result` : issue
+        # (voir `RESULTS`) ; `output` : fichier écrit ; `notes` : {"code", "object", "message"}.
+        self.stage = ""
+        self.clip = ""
+        self.object = ""
+        self.result = ""
+        self.output = ""
+        self.notes: list[dict] = []
 
     def to_json(self) -> dict:
         return {
@@ -419,7 +635,19 @@ class Job:
             "fps": round(self.fps, 1), "state": self.state, "message": self.message,
             "created": self.created, "item": self.item, "results": self.results,
             "finished": self.finished, "code": self.code, "export": self.export,
+            "stage": self.stage, "clip": self.clip, "object": self.object, "result": self.result,
+            "output": self.output, "notes": self.notes,
         }
+
+
+# Étapes d'un traitement (`Job.stage`) : chargement des modèles, téléchargement d'un modèle,
+# analyse d'un clip, contre-vérification des flous douteux, aperçu (rapide ou net), recherche puis
+# suivi d'un objet du profil, suivi d'un objet désigné, suivi d'un flou ajouté.
+STAGES = ("models", "download", "analyze", "recheck", "proxy", "proxy_fine", "profile_search",
+          "follow_object", "follow")
+# Issue d'un traitement terminé (`Job.result`) : analyse complète ou interrompue, vidéo entière ou
+# extrait écrit, objet suivi en entier ou perdu en route (un passage où il n'est pas flouté).
+RESULTS = ("complete", "partial", "video", "extract", "followed", "lost")
 
 
 class Engine:
@@ -431,7 +659,12 @@ class Engine:
         # ce verrou ne se glisse jamais au milieu d'un enregistrement lancé par une tâche de fond.
         self.lock = pj.LOCK
         self.job: Job | None = None
-        self.version = 0  # incrémenté à chaque changement des zones (cache de l'interface)
+        # Numéro de révision de l'état : il monte à CHAQUE changement de ce que l'état contient
+        # (flous, position de relecture, passages validés, signalements, annuler / rétablir, début
+        # et fin d'un traitement, réglages, profil). L'interface écarte ainsi toute réponse plus
+        # ancienne que l'état affiché. `version`, lui, ne monte que quand les flous changent.
+        self.revision = 0
+        self._version = 0
         self._indexes: dict[str, tuple[int, ZoneIndex]] = {}
         self._dropped: dict[str, tuple[int, ZoneIndex]] = {}
         self._problem: tuple[int, str | None] = (-1, None)
@@ -446,6 +679,20 @@ class Engine:
         self.history = History()
         self._last_record = ("", 0.0)
         self._estimate: tuple[tuple, dict] | None = None  # (état mesuré, résultat)
+
+    @property
+    def version(self) -> int:
+        """Numéro des flous : incrémenté à chaque changement des zones (cache de l'interface)."""
+        return self._version
+
+    @version.setter
+    def version(self, value: int) -> None:
+        self._version = value
+        self.revision += 1  # un changement des flous est aussi un changement de l'état
+
+    def changed(self) -> None:
+        """Ce que l'état contient a changé, sans toucher aux flous (relecture, signalement…)."""
+        self.revision += 1
 
     # --- Projet -----------------------------------------------------------
 
@@ -471,6 +718,7 @@ class Engine:
             "ok": True,
             "job": None if job is None else job.to_json(),
             "state_version": self.version,
+            "state_revision": self.revision,
             "engine": ENGINE_ID,
         }
 
@@ -537,8 +785,11 @@ class Engine:
 
     def save_review(self) -> None:
         """Enregistre l'état de la vérification. Les zones ne changent pas : `version` reste
-        tel quel, l'interface garde donc son cache de zones (important pendant la lecture)."""
-        pj.save(self.require())
+        tel quel, l'interface garde donc son cache de zones (important pendant la lecture) ;
+        `revision` monte (l'état a changé)."""
+        project = self.require()
+        self.changed()
+        pj.save(project)
 
     def open_project(self, path: Path, recover: str | None = None) -> dict | None:
         """Ouvre une vidéo (et le projet rangé à côté d'elle) ou un fichier projet.
@@ -724,7 +975,7 @@ class Engine:
             job = self.job.to_json() if self.job else None
             if project is None:
                 return {
-                    "project": None, "job": job, "version": self.version,
+                    "project": None, "job": job, "version": self.version, "revision": self.revision,
                     "profile": library.profile_summary(), "features": {"contour": True},
                     "models": {"face": available("face"), "plate": available("plate")},
                 }
@@ -773,9 +1024,12 @@ class Engine:
                     # Vrai : quelque chose peut rester visible ici (objet suivi perdu…). Faux :
                     # flou douteux mais appliqué, donc sans risque ; le vérifier est facultatif.
                     "risk": bool(r.get("risk", False)),
+                    # Vrai : images illisibles (vidéo abîmée) que l'analyse a sautées ici.
+                    "unreadable": bool(r.get("unreadable", False)),
                 }
                 for r in project.review
             ]
+            codes, objects = reason_codes(project.review)
             if self._problem[0] != self.version:
                 problem = None
                 try:
@@ -818,11 +1072,14 @@ class Engine:
                     "export_folder": str(folder),
                     # Objets vus mais non floutés, par clip (voir `unblurred_summary`).
                     "unblurred": unblurred_summary(self, project),
-                    # Codes des raisons de relecture qui en ont un (voir `reason_codes`).
-                    "reason_codes": reason_codes(),
+                    # Codes des raisons de relecture, et objet suivi qu'elles nomment, par texte
+                    # exact de la raison (voir `reason_codes`).
+                    "reason_codes": codes,
+                    "reason_objects": objects,
                 },
                 "job": job,
                 "version": self.version,
+                "revision": self.revision,  # lu après `sweep_watch`, qui peut changer le projet
                 "profile": library.profile_summary(),
                 "features": {"contour": True},
                 "models": {"face": available("face"), "plate": available("plate")},
@@ -1344,17 +1601,24 @@ class Engine:
         if self.busy():
             raise ApiError("un traitement est déjà en cours.", 409, "busy")
 
-    def start(self, kind: str, label: str, work, undo: str | None = None) -> None:
-        """Lance un traitement en arrière-plan. `undo` : nom sous lequel il pourra être annulé."""
+    def start(self, kind: str, label: str, work, undo: str | None = None, stage: str = "",
+              object_name: str = "") -> None:
+        """Lance un traitement en arrière-plan. `undo` : nom sous lequel il pourra être annulé ;
+        `stage` et `object_name` : étape de départ et objet concerné (voir `Job`)."""
         with self.lock:
             self._busy_check()
             undo_size = self.begin(undo) if undo else None
             job = Job(kind, label)
+            job.stage, job.object = stage, object_name
             self.job = job
+            self.changed()  # début d'un traitement
 
         def on_progress(p: progress.Progress) -> None:
             job.done, job.total, job.label = p.done, p.total, p.label
             job.fps = p.fps if p.unit == "images" else 0.0
+            job.stage, job.clip = p.stage, p.clip  # étape sans code : "" (le libellé suffit)
+            if p.item:
+                job.object = p.item
             if job.cancel:
                 raise progress.Cancelled()
 
@@ -1401,18 +1665,20 @@ class Engine:
                 if proxy_path(project, clip, fine).exists():
                     continue
                 label = "Préparation de l'aperçu net de" if fine else "Préparation de l'aperçu de"
-                p = progress.Progress(f"{label} {Path(clip.path).name}", clip.video.frames, 0)
+                p = progress.Progress(f"{label} {Path(clip.path).name}", clip.video.frames, 0,
+                                      stage="proxy_fine" if fine else "proxy", clip=clip.id)
                 build_proxy(project, clip, p, fine)
             return "Aperçus nets prêts." if fine else "Aperçus prêts."
 
-        self.start("proxy", "Préparation des aperçus nets" if fine else "Préparation des aperçus", work)
+        self.start("proxy", "Préparation des aperçus nets" if fine else "Préparation des aperçus", work,
+                   stage="proxy_fine" if fine else "proxy")
 
     def start_analysis(self, device: str) -> None:
         project = self.require()
         self._require_space(project.path.parent, ANALYSIS_SPACE, "enregistrer l'analyse")
 
         def work(job: Job) -> str:
-            job.label = "Chargement des modèles"
+            job.label, job.stage = "Chargement des modèles", "models"
             if frames_to_analyze(project):
                 # Nouvelles détections : l'historique ne peut plus être rejoué, et la relecture
                 # complète est à refaire.
@@ -1422,10 +1688,13 @@ class Engine:
             if apply_ignore_zones(project):  # les nouvelles détections des zones à ne jamais flouter
                 refresh_review(project)
                 pj.save(project)
-            note = " ".join(getattr(project, "notes", []))
+            notes = list(getattr(project, "notes", []))
             if not complete:
+                job.result = "partial"
                 return "Analyse interrompue : ce qui est fait est conservé."
-            return f"Analyse terminée. {note}".strip()
+            job.result = "complete"
+            job.notes = [{"code": "analysis", "object": "", "message": n} for n in notes]
+            return f"Analyse terminée. {' '.join(notes)}".strip()
 
         self.start("analyze", "Analyse", work)
 
@@ -1459,13 +1728,19 @@ class Engine:
             if span is None:
                 raise ApiError("ce clip n'a aucun passage gardé.")
             total = round((span[1] - span[0]) * clip.video.tb * clip.video.fps_fraction)
-            p = progress.Progress(f"Suivi : {name}", total, float(clip.video.fps_fraction))
+            p = progress.Progress(f"Suivi : {name}", total, float(clip.video.fps_fraction),
+                                  stage="follow_object", clip=clip.id, item=name)
             tracks = dash.track_from_click(project, clip, seed, box, direction, p, name, scope, reacquire)
             refresh_review(project)
             pj.save(project)
+            # Objet perdu en route : une alerte « non suivi » le dit, et le flou y manque.
+            lost = any(reason_info(text) == ("object_lost", name)
+                       for r in project.review if r["clip"] == clip.id for text in r["reasons"])
+            job.result = "lost" if lost else "followed"
             return dash.describe(name, tracks, clip)
 
-        self.start("dash", f"Suivi : {name}", work, undo=f"suivi de « {name} »")
+        self.start("dash", f"Suivi : {name}", work, undo=f"suivi de « {name} »", stage="follow_object",
+                   object_name=name)
 
     def start_follow(self, body: dict) -> None:
         """Flou ajouté à la main qui suit ce qui a été entouré, dans une portion du clip."""
@@ -1483,7 +1758,7 @@ class Engine:
 
         def work(job: Job) -> str:
             total = round((end - start) * v.tb * v.fps_fraction)
-            p = progress.Progress("Suivi du flou ajouté", total, float(v.fps_fraction))
+            p = progress.Progress("Suivi du flou ajouté", total, float(v.fps_fraction), stage="follow", clip=clip.id)
             track = dash.follow_region(project, clip, seed, box, start, end, p)
             refresh_review(project)
             pj.save(project)
@@ -1583,11 +1858,37 @@ class Engine:
 
         self.start("estimate", "Mesure de la vitesse d'analyse", work)
 
+    def start_offline(self) -> None:
+        """« Préparer l'utilisation hors ligne » : télécharge les modèles qui manquent. Refus
+        immédiat (507 « disk_full », avec `needed_bytes` et `free_bytes`) s'il n'y a pas la place.
+        Fonctionne sans projet ouvert."""
+        from .models import download_all, models_dir
+
+        needs = offline_needs()
+        if needs["missing"]:
+            folder = models_dir()
+            with contextlib.suppress(OSError):
+                folder.mkdir(parents=True, exist_ok=True)
+            self._require_space(folder, needs["missing_bytes"], "les modèles")
+
+        def work(job: Job) -> str:
+            failed = [(name, error) for name, error in download_all() if error]
+            job.notes = [{"code": "download_failed", "object": name, "message": error} for name, error in failed]
+            job.result = "partial" if failed else "complete"
+            if failed:
+                return (f"{len(failed)} modèle(s) non téléchargé(s). Recommencez : le téléchargement reprendra"
+                        " là où il s'est arrêté.")
+            return "Tout est prêt : Flouto fonctionne maintenant sans Internet."
+
+        self.start("offline", "Préparation de l'utilisation hors ligne", work, stage="download")
+
     def start_profile(self) -> None:
         project = self.require()
 
         def work(job: Job) -> str:
-            notes = library.apply_profile(project)
+            report: list[dict] = []
+            notes = library.apply_profile(project, report=report)
+            job.notes = report  # un objet par ligne, avec son code (`library.PROFILE_NOTE_CODES`)
             self.history.clear()  # les réglages d'analyse ont pu changer
             refresh_review(project)
             pj.save(project)
@@ -1732,6 +2033,7 @@ class Engine:
             # la vidéo est écrite, l'export est fait.
             job.cancel = False
             self.last_output = output.resolve()
+            job.result, job.output = ("extract" if window else "video"), str(output)
             return f"{'Extrait écrit' if window else 'Vidéo écrite'} : {output}"
 
         self.start("render", "Rendu", work)
@@ -1909,6 +2211,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(engine.progress())
             elif route == "/api/state" and method == "GET":
                 self._json(engine.state())
+            elif route == "/api/prefs" and method == "GET":
+                self._json({"prefs": read_prefs()})
+            elif route == "/api/prefs" and method == "PUT":
+                self._json({"prefs": write_prefs(self._body())})
+            elif route == "/api/diagnostic" and method == "GET":
+                self._json({**diagnostic(), "offline": offline_needs()})
+            elif route == "/api/journal/open" and method == "POST":
+                from . import journal
+
+                folder = journal.log_path().parent
+                folder.mkdir(parents=True, exist_ok=True)
+                open_folder(folder)
+                self._json({"ok": True, "folder": _short(str(folder))})
+            elif route == "/api/offline" and method == "POST":
+                engine.start_offline()
+                self._json(engine.state())
             elif route == "/api/browse" and method == "GET":
                 self._json(browse(query.get("dir"), engine))
             elif route == "/api/open" and method == "POST":
@@ -2012,7 +2330,9 @@ class Handler(BaseHTTPRequestHandler):
                 freed = library.delete_previews(query["path"], engine.project)
                 self._json({**library.storage(engine.project), "freed": freed})
             elif route == "/api/profile/save" and method == "POST":
-                self._json({"profile": library.save_profile(engine.require())})
+                saved = library.save_profile(engine.require())
+                engine.changed()  # le profil fait partie de l'état
+                self._json({"profile": saved})
             elif route == "/api/profile/apply" and method == "POST":
                 engine.start_profile()
                 self._json(engine.state())

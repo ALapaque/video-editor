@@ -80,11 +80,10 @@ async function launch(): Promise<void> {
 }
 
 // --- La file en cours ---
-const downloading = computed(() => batchJob.value?.label.startsWith("Téléchargement") ?? false);
+const downloading = computed(() => batchJob.value?.stage === "download");
 const phase = computed(() => {
-  const label = batchJob.value?.label ?? "";
   if (downloading.value) return "Téléchargement des modèles… (une seule fois, puis ils restent sur cet ordinateur)";
-  if (/^(Recherche|Suivi)/.test(label)) return "Recherche de vos objets dans la vidéo.";
+  if (["profile_search", "follow_object"].includes(batchJob.value?.stage ?? "")) return "Recherche de vos objets dans la vidéo.";
   return "Analyse de la vidéo, image par image.";
 });
 const left = computed(() => {
@@ -143,17 +142,16 @@ const resultLead = computed(() => {
 /** Résultat d'une vidéo, en clair. Le détail technique d'une erreur reste dans l'infobulle. */
 function resultText(r: BatchResult): string {
   if (r.ok) {
-    const notes = r.message.replace(/^Analysée\.\s*/, "");
+    const notes = (r.notes ?? []).join(" "); // objets du profil non retrouvés
     return nb(`Analysée${r.seconds >= 1 ? ` en ${took(r.seconds)}` : ""}.${notes ? ` ${notes}` : ""}`);
   }
-  const text = r.message.replace(/^Erreur : /, "");
-  if (/^vidéo illisible/.test(text)) return "Vidéo illisible : le fichier est abîmé, ou ce n'est pas une vidéo.";
-  if (/^fichier introuvable/.test(text)) return "Fichier introuvable : il a été déplacé ou renommé.";
-  return nb(text.charAt(0).toUpperCase() + text.slice(1));
+  if (r.code === "unreadable") return "Vidéo illisible : le fichier est abîmé, ou ce n'est pas une vidéo.";
+  if (r.code === "not_found") return "Fichier introuvable : il a été déplacé ou renommé.";
+  return nb(r.message); // phrase du moteur, telle quelle
 }
 /** Une analyse arrêtée en route a son projet : on peut l'ouvrir pour la reprendre. */
 function canOpen(r: BatchResult): boolean {
-  return r.ok || (/\.json$/i.test(r.path) && r.message.startsWith("Analyse interrompue"));
+  return r.ok || r.code === "interrupted";
 }
 /** Vidéos de la file que l'arrêt a empêché d'analyser. */
 const skipped = computed(() => {

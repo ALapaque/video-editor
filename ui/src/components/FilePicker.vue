@@ -8,7 +8,8 @@ import Icon from "./Icon.vue";
 // `simple` : présentation du mode simple, vidéos seulement, sans saisie de chemin.
 // `multiple` : on coche plusieurs vidéos (dans un ou plusieurs dossiers), puis on les ajoute
 // d'un coup ; `taken` : chemins déjà choisis ailleurs, montrés cochés et non modifiables.
-const props = defineProps<{ title: string; start?: string; simple?: boolean; multiple?: boolean; taken?: string[] }>();
+// `folder` : on choisit un dossier (bouton « Choisir ce dossier »), les fichiers sont seulement montrés.
+const props = defineProps<{ title: string; start?: string; simple?: boolean; multiple?: boolean; taken?: string[]; folder?: boolean }>();
 const emit = defineEmits<{ pick: [path: string]; pickMany: [paths: string[]]; close: [] }>();
 const listing = ref<Browse | null>(null);
 const error = ref("");
@@ -35,7 +36,7 @@ function size(bytes: number): string {
 }
 function submitTyped(): void {
   const value = typed.value.trim();
-  if (/\.(mp4|mov|mkv|m4v|avi|mts|webm|json)$/i.test(value)) {
+  if (/\.(mp4|mov|mkv|m4v|avi|mts|m2ts|ts|webm|json)$/i.test(value)) {
     if (props.multiple) emit("pickMany", [value]);
     else emit("pick", value);
   } else void go(value);
@@ -102,7 +103,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           </li>
         </template>
         <template v-else>
-          <li v-for="f in shownFiles" :key="'f' + f.name" class="file" @click="emit('pick', join(f.name))">
+          <li v-for="f in shownFiles" :key="'f' + f.name" class="file" :class="{ shown: folder }" @click="!folder && emit('pick', join(f.name))">
             <Icon name="film" /><span class="fname">{{ f.name }}</span> <span class="dim mono">{{ size(f.size) }}</span>
           </li>
         </template>
@@ -115,6 +116,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           <span class="spacer"></span>
         </template>
         <button @click="emit('close')">Annuler</button>
+        <button v-if="folder" class="primary" data-pick-folder :disabled="!listing" @click="listing && emit('pick', listing.dir)"><Icon name="folder" />Choisir ce dossier</button>
         <button v-if="multiple" class="primary" data-add :disabled="!chosen.length" @click="addChosen"><Icon name="plus" />{{ chosen.length > 1 ? `Ajouter les ${chosen.length} vidéos` : "Ajouter à la liste" }}</button>
       </div>
     </div>
@@ -131,4 +133,5 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 .files li.pickable.taken .fname { color: var(--dim); }
 .picker .row.end { align-items: center; }
 .picker-count { font-size: 12.5px; }
+.files li.file.shown { cursor: default; color: var(--dim); }
 </style>

@@ -357,7 +357,8 @@ def _fetch(url: str, tmp: Path, label: str, size_mb: float) -> None:
             have = 0  # le serveur renvoie tout le fichier : on repart de zéro
         length = int(response.headers.get("Content-Length") or 0)
         total = have + length if length else int(size_mb * 1e6)
-        progress = Progress(f"Téléchargement du modèle {label}", max(1, total // CHUNK), 0, unit="x 100 ko")
+        progress = Progress(f"Téléchargement du modèle {label}", max(1, total // CHUNK), 0, unit="x 100 ko",
+                            stage="download")
         progress.done = have // CHUNK
         with open(tmp, "ab" if resumed else "wb") as out:
             while chunk := response.read(CHUNK):

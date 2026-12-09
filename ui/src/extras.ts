@@ -4,6 +4,7 @@
 
 import { ApiError, call, type ExportPreset, type Preset, type Recent, type RenderOptions, type Storage, type State, type Track, type Tune } from "./api";
 import { computed } from "vue";
+import { clearRefusal, refusalShown } from "./notices";
 import { apply, busy, mapRange, notify, project, refresh, send, start, state, trackById } from "./store";
 
 // --- Annuler / rétablir -------------------------------------------------------
@@ -132,18 +133,6 @@ export function thumbUrl(clip: string, id: number, width = 220): string {
   return `/api/thumb?clip=${encodeURIComponent(clip)}&id=${id}&w=${width}&v=${state.data.version}`;
 }
 
-// --- Relecture complète mémorisée --------------------------------------------------
-
-/** Mémorise où en est la relecture complète (secondes du montage) et si elle est terminée.
- *  N'entre pas dans l'historique d'annulation. */
-export async function saveSweep(position: number, done: boolean): Promise<void> {
-  try {
-    state.data = { ...state.data, ...(await call<State>("PUT", "/api/sweep", { position, done })) };
-  } catch {
-    /* sans gravité : la position sera renvoyée au prochain arrêt */
-  }
-}
-
 // --- Timeline : bande d'images et forme d'onde --------------------------------------
 
 /** Bande de `count` vignettes du clip, côte à côte dans une seule image (hauteur `height`). */
@@ -199,12 +188,15 @@ export interface OutputExists {
 /** Lance l'export. Ne remplace jamais un fichier existant sans `overwrite: true` : ce refus (reconnu
  *  par son code, `exists`) est renvoyé sans message, les autres erreurs sont affichées. */
 export async function render(options: RenderOptions): Promise<OutputExists | null> {
+  clearRefusal();
   try {
     apply(await call<State>("POST", "/api/render", options));
   } catch (error) {
     if (error instanceof ApiError && error.code === "exists") {
       return { path: String(error.data.path ?? options.output), suggested: String(error.data.suggested ?? "") };
     }
+    // nom trop long, disque plein : dit à côté du nom et de la taille (voir notices.ts)
+    if (refusalShown(error)) return null;
     // liaison perdue : l'écran « Flouto ne répond plus » le dit déjà, pas de second message
     if (!(error instanceof ApiError && error.code === "unreachable")) notify((error as Error).message, "error");
     return null;
@@ -434,7 +426,7 @@ export async function removeBlur(clip: string, id: number, group: number[] = [])
   // Un flou que vous avez posé vous-même ne part pas d'un clic ; un morceau que le logiciel a
   // « retrouvé » tout seul (une supposition), si.
   if (track.source !== "auto" && !track.reacquired) {
-    notify("Ce flou a été ajouté par vous : supprimez-le depuis la liste des flous.");
+    notify("Ce flou a été ajouté par vous : supprimez-le depuis la liste des flous.", "info", false, "own_blur");
     return;
   }
   // `group` : les flous réunis à l'écran dans la même tache que celui-ci. On les retire ensemble,

@@ -394,8 +394,9 @@ def test_progress_is_light_and_gives_job_and_state_number(api, monkeypatch):
     from flouto import server
 
     idle = api("GET", "/api/progress")
-    assert idle == {"ok": True, "job": None, "state_version": api("GET", "/api/state")["version"],
-                    "engine": server.ENGINE_ID}
+    state = api("GET", "/api/state")
+    assert idle == {"ok": True, "job": None, "state_version": state["version"],
+                    "state_revision": state["revision"], "engine": server.ENGINE_ID}
     started, release = threading.Event(), threading.Event()
 
     def work(job):

@@ -124,12 +124,14 @@ function lasting(s: number): string {
   const r = Math.round(s);
   return `${Math.floor(r / 60)} min ${String(r % 60).padStart(2, "0")}`;
 }
-/** « Il reste 3 min 20 non regardées » ; vide si tout a été regardé. */
-export const unwatchedText = computed(() => {
+/** « 3 min 20 non regardées » ; vide si tout a été regardé. */
+export const unwatchedLeft = computed(() => {
   const s = unwatched.value;
   if (!gaps.value.length) return "";
-  return `Il reste ${lasting(s)} non regardée${s >= 1.5 ? "s" : ""}`;
+  return `${lasting(s)} non regardée${s >= 1.5 ? "s" : ""}`;
 });
+/** « Il reste 3 min 20 non regardées » ; vide si tout a été regardé. */
+export const unwatchedText = computed(() => (unwatchedLeft.value ? `Il reste ${unwatchedLeft.value}` : ""));
 /** La relecture avait été notée faite par une ancienne version de Flouto, qui ne retenait pas ce
  *  qui avait été regardé : elle est à refaire, on dit pourquoi. */
 export const sweepOld = computed(() => !!project.value?.sweep.old && !begun.value);

@@ -4,11 +4,14 @@
 import { reactive } from "vue";
 import type { ReviewItem, Track } from "./api";
 import { blurName, blurSpan, confidence, confidenceInfo, type Confidence } from "./extras";
+import { getPref, setPref } from "./prefs";
+import { reasonCode, reasonKind, reasonObject } from "./reasons";
 import { notify, state } from "./store";
 
 /** Dialogues propres au mode avancé dont le clavier ne doit pas atteindre le lecteur. */
 export const panels = reactive({
   shortcuts: false,
+  help: false, // aide : diagnostic, utilisation hors ligne
   // outil « Ne jamais flouter ici » : le prochain rectangle tracé devient une zone à ne jamais flouter
   ignoring: false,
   // zone à ne jamais flouter à faire ressortir sur la vidéo (rang dans `project.ignore[clip]`), sinon null
@@ -19,12 +22,8 @@ const IGNORE_WARNED = "moto-blur:zone-avertie";
 /** Avertissement donné une fois, à la première zone à ne jamais flouter créée depuis la relecture :
  *  il complète le message qui vient d'annoncer la zone, et reste affiché jusqu'au clic. */
 export function warnIgnoreOnce(): void {
-  try {
-    if (localStorage.getItem(IGNORE_WARNED)) return;
-    localStorage.setItem(IGNORE_WARNED, "1");
-  } catch {
-    /* stockage indisponible : l'avertissement est simplement redonné */
-  }
+  if (getPref(IGNORE_WARNED)) return; // déjà donné, à ce lancement ou à un précédent
+  setPref(IGNORE_WARNED, 1);
   const said = state.toastKind === "info" && state.toast ? `${state.toast} ` : "";
   notify(`${said}Attention : un visage ou une plaque qui se tiendrait à cet endroit ne serait pas flouté non plus. La zone se retire dans l'onglet « Flous ».`, "info", true);
 }
@@ -82,10 +81,11 @@ export function matchesKind(track: Track, filter: KindFilter): boolean {
 
 /** Raison s'appliquant à ce flou, d'après ce que l'on sait de lui (null : impossible à dire). */
 function appliesTo(raw: string, track: Track): boolean | null {
-  const named = raw.match(/«\s*(.+?)\s*»/)?.[1];
+  const named = reasonObject(raw);
   if (named) return track.kind === "dash" && track.name.toLowerCase() === named.toLowerCase();
-  if (raw.startsWith("confiance faible")) return track.source === "auto" && track.score < 0.4;
-  if (raw.startsWith("piste très courte")) return track.source === "auto" && track.count < 4;
+  const code = reasonCode(raw);
+  if (code === "low_confidence") return track.source === "auto" && track.score < 0.4;
+  if (code === "short") return track.source === "auto" && track.count < 4;
   return null;
 }
 
@@ -101,8 +101,9 @@ export function splitReasons(item: ReviewItem, tracks: Track[]): { byTrack: Map<
       if (ids.has(Number(id)) && reasons.length) byTrack.set(Number(id), [...reasons]);
     }
     // Raisons qui ne viennent d'aucun flou détaillé (objet suivi, par exemple) : sous la liste.
-    const attached = new Set([...byTrack.values()].flat().map((r) => r.split(" (")[0]));
-    for (const raw of item.reasons) if (!attached.has(raw.split(" (")[0])) rest.push(raw);
+    // (une même raison peut porter d'autres chiffres dans le passage : on la reconnaît à son code)
+    const attached = new Set([...byTrack.values()].flat().map(reasonKind));
+    for (const raw of item.reasons) if (!attached.has(reasonKind(raw))) rest.push(raw);
     return { byTrack, rest };
   }
   for (const raw of item.reasons) {

@@ -13,6 +13,7 @@ import Icon from "./Icon.vue";
 import { addIgnoreZone, confidence, confidenceInfo, removeBlur, snapshot } from "../extras";
 import { displayName, panels } from "../blurs";
 import { appliedIds, loop, objectHere, outline, rate, removalText, REMOVE_CONFIRM_FROM, removeZone, resume, review, speeds } from "../review";
+import { getPref, setPref } from "../prefs";
 import { notePlayed } from "../watched";
 import { cancelFine, fineNow, finePercent, mediaUrl, playback, preparingFine, QUALITY_NOTE, setQuality, shownQuality, type Quality } from "../playback";
 import {
@@ -43,18 +44,14 @@ const droppedCount = ref(0); // nombre de contours gris (non floutés) tracés a
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 // Volume de l'aperçu : ne concerne que l'écoute dans le lecteur, jamais le projet ni l'export.
-// Mémorisé dans le navigateur ; 50 % à la première utilisation.
+// Gardé d'un lancement à l'autre (prefs.ts) ; 50 % à la première utilisation.
 const VOLUME_KEY = "moto-blur:volume-apercu";
 function storedVolume(): { level: number; muted: boolean } {
-  try {
-    const saved = JSON.parse(localStorage.getItem(VOLUME_KEY) ?? "null");
-    if (saved && typeof saved.level === "number" && saved.level >= 0 && saved.level <= 100) {
-      return { level: Math.round(saved.level), muted: saved.muted === true };
-    }
-  } catch {
-    /* stockage indisponible ou valeur illisible : réglage par défaut */
+  const saved = getPref(VOLUME_KEY) as { level?: unknown; muted?: unknown } | null | undefined;
+  if (saved && typeof saved === "object" && typeof saved.level === "number" && saved.level >= 0 && saved.level <= 100) {
+    return { level: Math.round(saved.level), muted: saved.muted === true };
   }
-  return { level: 50, muted: false };
+  return { level: 50, muted: false }; // rien de gardé, ou valeur illisible : réglage par défaut
 }
 const initialVolume = storedVolume();
 const volume = ref(initialVolume.level); // 0 à 100
@@ -1079,11 +1076,7 @@ async function snap(): Promise<void> {
 }
 watch([volume, userMuted], () => {
   applyVolume();
-  try {
-    localStorage.setItem(VOLUME_KEY, JSON.stringify({ level: volume.value, muted: userMuted.value }));
-  } catch {
-    /* stockage indisponible : le volume n'est simplement pas mémorisé */
-  }
+  setPref(VOLUME_KEY, { level: volume.value, muted: userMuted.value });
 });
 
 // Taille de l'image dans la scène : la plus grande qui garde les proportions de la vidéo. Calculée
