@@ -42,7 +42,7 @@ def test_old_analysis_is_redone_only_where_the_old_reading_was_wrong(tmp_path, o
     project = make_project(tmp_path, old_clips[name])
     assert analyze_project(project, detect_fn=FakeDetector())
     fresh = pj.load(project.path)
-    assert fresh.analysis["c1"].reader == 2 and needed_intervals(fresh, fresh.clips[0]) == []
+    assert fresh.analysis["c1"].reader == 3 and needed_intervals(fresh, fresh.clips[0]) == []
 
     old = _as_old_project(project)
     assert old.analysis["c1"].reader == 0
@@ -54,7 +54,7 @@ def test_old_analysis_is_redone_only_where_the_old_reading_was_wrong(tmp_path, o
         assert detector.calls == N
         assert any("ancienne version de Flouto" in n and "camescope.mts" in n for n in old.notes)
         again = pj.load(old.path)
-        assert again.analysis["c1"].reader == 2 and needed_intervals(again, again.clips[0]) == []
+        assert again.analysis["c1"].reader == 3 and needed_intervals(again, again.clips[0]) == []
     else:
         # MP4 et MOV : l'ancienne lecture était exacte, rien n'est refait
         assert needed_intervals(old, old.clips[0]) == [] and frames_to_analyze(old) == 0
@@ -273,7 +273,11 @@ def test_unreadable_frames_are_skipped_and_flagged(tmp_path):
     flagged = [r for r in project.review if r.get("unreadable")]
     assert len(flagged) >= 1 and all(r["risk"] for r in flagged)
     missing = sorted(set(range(150)) - set(seen))  # le carré sort de l'image vers l'image 150
-    assert missing and any(i > max(missing) for i in seen)  # l'analyse a repris après le trou
+    # L'analyse a repris après le trou : chaque image qui suit le passage illisible (qui va jusqu'à
+    # l'image clé suivante, lot R2) a été montrée au détecteur. Le carré étant sorti de l'image
+    # avant cette image clé, on le vérifie par le nombre d'images analysées et non par les pistes.
+    end = max(r["end_pts"] for r in flagged) // 512
+    assert missing and end < 300 and detector.calls >= 134 + (300 - end)
     assert all(any(r["start_pts"] < i * 512 < r["end_pts"] for r in flagged) for i in missing)
     assert any("illisibles" in n for n in project.notes)
     # gardé après rechargement et après une nouvelle vérification
