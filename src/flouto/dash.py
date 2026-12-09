@@ -42,7 +42,7 @@ from . import project as pj
 from .models import ensure_model, get_spec
 from .progress import Progress
 from .timeline import kept_intervals, resolve_segments
-from .video import iter_frames
+from .video import readable
 
 TRACK_WIDTH = 640
 LOST_SCORE = 0.30
@@ -181,7 +181,7 @@ def _reverse_frames(
     hi = end_pts
     while hi > start_pts:
         lo = max(start_pts, hi - chunk)
-        frames = [(f.pts, _small(f, size)) for f in iter_frames(container, lo, hi)]
+        frames = [(f.pts, _small(f, size)) for f in readable(container, lo, hi)]
         yield from reversed(frames)
         hi = lo
 
@@ -465,7 +465,7 @@ def track_from_click(
     forward: list[_Piece] = []
     backward: list[_Piece] = []
     with av.open(str(project.clip_path(clip))) as container:
-        seed_frame = next(iter_frames(container, seed_pts, v.end_pts), None)
+        seed_frame = next(readable(container, seed_pts, v.end_pts), None)
         if seed_frame is None:
             raise ValueError("image de départ introuvable.")
         seed_pts = seed_frame.pts
@@ -473,7 +473,7 @@ def track_from_click(
         lo = hi = seed_pts
         if direction in ("both", "forward"):
             step = round(v.frame_pts / 2) + 1
-            frames = ((f.pts, _small(f, size)) for f in iter_frames(container, seed_pts + step, span[1]))
+            frames = ((f.pts, _small(f, size)) for f in readable(container, seed_pts + step, span[1]))
             forward, end = _follow(frames, seed_image, init, scale, clip, progress, search)
             hi = span[1] - 1 if whole else (end if end is not None else seed_pts)
         if direction in ("both", "backward"):
@@ -548,13 +548,13 @@ def follow_region(
         max(2, round((box[2] - box[0]) * scale)), max(2, round((box[3] - box[1]) * scale)),
     )
     with av.open(str(project.clip_path(clip))) as container:
-        seed_frame = next(iter_frames(container, seed_pts, v.end_pts), None)
+        seed_frame = next(readable(container, seed_pts, v.end_pts), None)
         if seed_frame is None:
             raise ValueError("image de départ introuvable.")
         seed_pts = seed_frame.pts
         seed_image = _small(seed_frame, size)
         step = round(v.frame_pts / 2) + 1
-        frames = ((f.pts, _small(f, size)) for f in iter_frames(container, seed_pts + step, end_pts))
+        frames = ((f.pts, _small(f, size)) for f in readable(container, seed_pts + step, end_pts))
         forward, _ = _follow(frames, seed_image, init, scale, clip, progress, search=False)
         frames = _reverse_frames(container, start_pts, seed_pts, size, v.tb)
         backward, _ = _follow(frames, seed_image, init, scale, clip, progress, search=False)

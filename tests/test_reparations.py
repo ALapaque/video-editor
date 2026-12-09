@@ -221,3 +221,98 @@ def test_invariant_holds_on_healthy_clips(tmp_path, monkeypatch, name):
         assert written and not [w for w in written if w[2]]
         assert leaks(seen, written) == []
 
+
+# --- Suivi d'un objet (compteur, téléphone…) sur une vidéo abîmée ------------------------------
+
+
+@pytest.fixture
+def tracker_available():
+    import urllib.error
+
+    from flouto import dash
+
+    try:
+        dash._new_tracker()
+    except (urllib.error.URLError, OSError) as exc:
+        pytest.skip(f"modèle de suivi indisponible (pas de réseau) : {exc}")
+
+
+@pytest.mark.parametrize("name", ["mp4", "sans-b-mts"])
+def test_object_tracking_goes_through_a_damaged_place(tmp_path, tracker_available, name):
+    """Suivi d'un objet désigné avant l'endroit abîmé, puis prolongé par l'analyse quand le passage
+    gardé grandit : le traitement aboutit (avant : une image illisible le faisait échouer en
+    entier). Les images du passage illisible ne sont pas montrées au suiveur ; au-delà, faute de
+    recherche automatique, l'objet est perdu comme après une coupure, et c'est signalé. L'export
+    floute l'objet suivi, et toute l'image dans le passage illisible."""
+    from clips import object_box as box
+    from conftest import detail
+    from flouto import dash
+
+    _, broken = damage(tmp_path / "v", name, 0.25, 30000)
+    project = make_project(tmp_path, broken)
+    clip = project.clips[0]
+    v = clip.video
+    project.timeline[0] = pj.Segment(clip.id, 0.0, 0.5)
+    empty = FakeDetector(skip=set(range(10000)))
+    assert analyze_project(project, detect_fn=empty)
+    dash.track_from_click(project, clip, v.start_pts + round(10 * v.frame_pts), box(10))
+    # Le montage garde maintenant tout le clip : l'analyse lit la suite et prolonge le suivi à
+    # travers l'endroit abîmé.
+    project.timeline[0] = pj.Segment(clip.id, 0.0, v.duration_s)
+    assert dash.missing_span(project, clip)
+    assert analyze_project(project, detect_fn=empty)
+    assert dash.missing_span(project, clip) == []
+    spans = project.analysis[clip.id].unreadable
+    assert spans
+    tracked = {round((o[0] - v.start_pts) / v.frame_pts) for t in dash.dash_tracks(project, clip) for o in t.obs}
+    first = min(a for a, _ in spans)
+    assert max(tracked) >= round((first - v.start_pts) / v.frame_pts)  # suivi jusqu'à l'endroit abîmé
+    after = max(b for _, b in spans)
+    lost = [r for r in project.review if r["kinds"] == ["dash"] and r["risk"] and r["end_pts"] > after]
+    assert lost and "non suivi" in lost[0]["reasons"][0]  # la suite est signalée
+    render_project(project, tmp_path / "out.mp4", encoder="software")
+    with av.open(str(tmp_path / "out.mp4")) as c:
+        # numéro de l'image source, d'après l'instant de l'image exportée (le trou d'une image
+        # illisible est une image figée : il ne décale pas la suite)
+        frames = [(round(f.pts * f.time_base * 30), f.to_ndarray(format="rgb24")) for f in c.decode(video=0)]
+    assert len(frames) > 100
+    for i, rgb in frames:
+        pts = v.start_pts + round(i * v.frame_pts)
+        x1, y1, x2, y2 = box(i)
+        if any(a < pts < b for a, b in spans):
+            assert detail(rgb) < 1.0, i  # jamais vue par le détecteur : toute l'image floutée
+        elif i in tracked and x2 < 310:
+            assert detail(rgb[y1 + 6 : y2 - 6, x1 + 6 : x2 - 6]) < 8, i  # l'objet suivi est flouté
+
+
+# --- Image exacte près d'une image clé abîmée (`server.frame_image`) ------------------------------
+
+
+def test_exact_frame_of_a_damaged_video(tmp_path):
+    """Image exacte demandée par l'interface (relecture, image enregistrée) dans une vidéo abîmée :
+    toute image lisible s'obtient, même si la lecture part d'une image clé abîmée (avant : erreur
+    pour les images que l'analyse avait pourtant lues), et une image du passage illisible, jamais
+    montrée au détecteur, est rendue entièrement floutée quand le flou est demandé."""
+    from conftest import detail
+    from flouto.server import Engine
+    from flouto.video import readable
+    from test_video_abimee import analyzed, damaged
+
+    project = analyzed(tmp_path, damaged(tmp_path))
+    spans = project.analysis["c1"].unreadable
+    assert spans
+    pj.save(project)
+    engine = Engine(project)
+    v = project.clips[0].video
+    a, b = spans[0]
+    first, last = round(a / v.frame_pts), round(b / v.frame_pts)
+    path = project.clip_path(project.clips[0])
+    for i in range(max(0, first - 20), min(v.frames, last + 20)):
+        image = engine.frame_image("c1", i, True)
+        # image rendue : celle de l'instant demandé, ou la suivante qui se lit (image illisible)
+        with av.open(str(path)) as c:
+            pts = next(readable(c, v.start_pts + round((i - 0.5) * v.frame_pts), v.end_pts + 1, set())).pts
+        if any(x < pts < y for x, y in spans):
+            assert detail(image) < 1.0, i  # jamais vue par le détecteur : toute l'image floutée
+        else:
+            assert detail(image) > 20, i  # vue par le détecteur : seul l'objet est flouté
