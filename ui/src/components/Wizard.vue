@@ -26,6 +26,7 @@ import {
   setMode, start, state, time, trackById,
 } from "../store";
 import { openProject } from "../recovery";
+import { dialogOpen, useDialog } from "../dialog";
 import { clock, dayText, drop, droppedFile, hands, rememberHand, wiz, type Screen } from "../wizard";
 import BatchDialog from "./BatchDialog.vue";
 import FilePicker from "./FilePicker.vue";
@@ -321,6 +322,9 @@ function retryPreview(): void {
 
 // Glisser-déposer : l'application installée donne les chemins des fichiers déposés sur la fenêtre.
 const dropAsk = ref(""); // fichier déposé alors qu'une vidéo est en cours : on demande avant d'ouvrir
+// comportement commun des dialogues ; Échap annule, Entrée ouvre (comme avant, voir onKey)
+const dropBox = ref<HTMLDivElement>();
+useDialog(dropBox, { open: () => !!dropAsk.value, escape: () => (dropAsk.value = ""), initial: "[data-drop-open]" });
 function dropped(paths: string[]): void {
   const file = droppedFile(paths);
   if (!file) return notify("Déposez une vidéo (mp4, mov…) pour l'ouvrir.");
@@ -1412,6 +1416,7 @@ function onKey(event: KeyboardEvent): void {
     else dropAsk.value = "";
     return;
   }
+  if (dialogOpen()) return; // un dialogue est ouvert (détail du récapitulatif, vidéo introuvable…) : le clavier lui appartient
   const target = event.target as HTMLElement;
   const tag = target.tagName;
   const typing = tag === "TEXTAREA" || tag === "SELECT" || (tag === "INPUT" && (target as HTMLInputElement).type === "text");
@@ -1538,7 +1543,7 @@ onBeforeUnmount(() => {
         <svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3.25 2.75 6.5 6 9.75M3 6.5h6.25a3.5 3.5 0 0 1 0 7H7" /></svg>
         <span class="wiz-undo-label">Annuler la dernière action</span>
       </button>
-      <button class="mode-switch" data-help title="Aide : diagnostic, utilisation hors ligne" aria-label="Aide : diagnostic, utilisation hors ligne" @click="helpOpen = true"><Icon name="info" /></button>
+      <button class="mode-switch" data-help title="Aide : diagnostic, utilisation hors ligne, à propos" aria-label="Aide : diagnostic, utilisation hors ligne, à propos" @click="helpOpen = true"><Icon name="info" /></button>
       <button class="mode-switch" title="Tous les outils : timeline, plusieurs vidéos, réglages. Le projet ouvert est conservé." @click="toAdvanced"><Icon name="sliders" />Passer en mode avancé</button>
     </header>
 
@@ -2347,7 +2352,7 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="modal">
       <div v-if="dropAsk" class="modal" @pointerdown.self="dropAsk = ''">
-        <div class="dialog wiz-drop" role="alertdialog" aria-modal="true" aria-labelledby="wiz-drop-title">
+        <div ref="dropBox" class="dialog wiz-drop" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="wiz-drop-title">
           <h3 id="wiz-drop-title"><Icon name="film" :size="18" />Ouvrir cette vidéo ?</h3>
           <p><strong>{{ fileName(dropAsk) }}</strong></p>
           <p>La vidéo en cours est enregistrée telle qu'elle est : vous la retrouverez dans vos vidéos récentes.</p>

@@ -2,6 +2,7 @@
 // Projet abîmé ou venu d'une version plus récente de Flouto (fiche R8) : ce qui s'est passé en
 // une phrase, puis les issues que le moteur propose. Commun aux deux modes (monté dans App).
 import { computed, nextTick, ref, watch } from "vue";
+import { useDialog } from "../dialog";
 import { closeRecovery, recover, recovery, savedText } from "../recovery";
 import Icon from "./Icon.vue";
 
@@ -14,15 +15,18 @@ const what = computed(() => {
   return `Le fichier qui garde les corrections de cette vidéo ${state} : il ne peut pas être relu.`;
 });
 const box = ref<HTMLDivElement | null>(null);
-watch(() => [!!ask.value, !!recovery.done], () => void nextTick(() => box.value?.querySelector<HTMLButtonElement>("button.primary, button")?.focus()));
+// comportement commun des dialogues ; Échap revient à « Ne pas ouvrir cette vidéo » (rien n'est
+// changé sur le disque), jamais pendant une reprise en cours
+useDialog(box, { open: () => !!ask.value, escape: () => !recovery.working && closeRecovery(), initial: "button.primary:not(:disabled), button:not(:disabled)" });
+watch(() => !!recovery.done, () => void nextTick(() => box.value?.querySelector<HTMLButtonElement>("button.primary, button")?.focus()));
 function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 </script>
 
 <template>
-  <div v-if="ask" class="modal recovery" data-recovery @keydown.esc="!recovery.working && closeRecovery()">
-    <div ref="box" class="dialog recovery-dialog" role="alertdialog" aria-modal="true" aria-labelledby="recovery-title" aria-describedby="recovery-what">
+  <div v-if="ask" class="modal recovery" data-recovery>
+    <div ref="box" class="dialog recovery-dialog" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="recovery-title" aria-describedby="recovery-what">
       <template v-if="recovery.done">
         <h3 id="recovery-title"><Icon name="check" :size="18" />La vidéo est ouverte</h3>
         <p id="recovery-what">{{ recovery.done.action === "backup" ? "Vos corrections ont été reprises depuis la copie de secours." : "La vidéo repart de zéro, sans correction : il faudra l'analyser à nouveau." }}</p>

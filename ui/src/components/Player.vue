@@ -14,6 +14,9 @@ import { addIgnoreZone, confidence, confidenceInfo, removeBlur, snapshot } from 
 import { displayName, panels } from "../blurs";
 import { appliedIds, loop, objectHere, outline, rate, removalText, REMOVE_CONFIRM_FROM, removeZone, resume, review, speeds } from "../review";
 import { getPref, setPref } from "../prefs";
+import { dialogOpen } from "../dialog";
+/** Libellé de l'image pour le clavier et les lecteurs d'écran : ce qu'elle est, et ses touches. */
+const FRAME_LABEL = "Image de la vidéo. Espace : lecture ou pause. Flèches gauche et droite : image par image. Plus et moins : zoom.";
 import { notePlayed } from "../watched";
 import { cancelFine, fineNow, finePercent, mediaUrl, playback, preparingFine, QUALITY_NOTE, setQuality, shownQuality, type Quality } from "../playback";
 import {
@@ -1015,7 +1018,7 @@ async function pointerUp(event: PointerEvent): Promise<void> {
 function onKey(event: KeyboardEvent): void {
   const target = event.target as HTMLElement;
   if (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA") return;
-  if (state.jobOpen || state.pendingBlur || review.sheet || panels.shortcuts || playback.open) return; // un dialogue est ouvert : le clavier lui appartient
+  if (dialogOpen() || state.jobOpen || state.pendingBlur || review.sheet || panels.shortcuts || playback.open) return; // un dialogue est ouvert : le clavier lui appartient
   const s = current.value;
   if (!s) return;
   if (asking.value) {
@@ -1198,8 +1201,9 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
             <video ref="video" playsinline preload="auto" @seeked="draw" @loadeddata="sync" @ended="onEnded"></video>
             <img v-if="exactUrl && !state.playing" class="exact" :src="exactUrl" alt="" @load="exactLoading = false" />
           </div>
+          <!-- atteignable au clavier (Tab) : une fois l'image choisie, les raccourcis du lecteur s'y appliquent -->
           <canvas
-            ref="canvas" :data-dropped="state.showDropped ? droppedCount : undefined"
+            ref="canvas" tabindex="0" role="img" data-frame :aria-label="FRAME_LABEL" :data-dropped="state.showDropped ? droppedCount : undefined"
             @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp" @pointerleave="pointerLeave" @auxclick.prevent
           ></canvas>
           <!-- flous de cette image pas encore connus : ne pas laisser croire qu'il n'y en a aucun -->

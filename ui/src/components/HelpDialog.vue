@@ -3,7 +3,8 @@
 // journal, sans rien de la vidéo, dossier personnel abrégé en « ~ »), « Ouvrir le dossier du
 // journal », et « Préparer l'utilisation hors ligne » (modèles téléchargés d'un coup, la place
 // nécessaire annoncée avant). En bas, « À propos » (version, licence, code source, mentions des tiers).
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
+import { useDialog } from "../dialog";
 import { ApiError, call } from "../api";
 import { bytesText } from "../notices";
 import { busy, startQuiet, state } from "../store";
@@ -71,16 +72,14 @@ watch(() => job.value?.state, (now, before) => {
   if (before === "running" && now !== "running") void load();
 });
 
-function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape") emit("close");
-}
-onMounted(() => window.addEventListener("keydown", onKey));
-onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+// clavier : comportement commun des dialogues, Échap ferme l'aide
+const box = ref<HTMLDivElement>();
+useDialog(box, { escape: () => emit("close") });
 </script>
 
 <template>
   <div class="modal" @pointerdown.self="emit('close')">
-    <div class="dialog help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" data-help-dialog>
+    <div ref="box" class="dialog help-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="help-title" data-help-dialog>
       <h3 id="help-title"><Icon name="info" :size="18" />Aide</h3>
       <p v-if="error" class="error">{{ error }}</p>
 

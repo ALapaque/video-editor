@@ -20,6 +20,7 @@ import WelcomeArt from "./WelcomeArt.vue";
 import { batch, batchItemText, batchJob, batchRunning, openBatch } from "../batch";
 import { followBlur, formatDuration, manualOnly, MANUAL_WARNING, measureEstimate, redo, undo } from "../extras";
 import { panels } from "../blurs";
+import { dialogOpen, useDialog } from "../dialog";
 import { openProject } from "../recovery";
 import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepRedo, sweepResume, validate } from "../review";
 import { begun, OLD_TEXT, sweepOld, unwatchedText } from "../watched";
@@ -230,9 +231,12 @@ async function dashChoice(mode: "track" | "fixed" | "cancel"): Promise<void> {
 const followButton = ref<HTMLButtonElement>();
 /** Suivi lancé depuis le dialogue : clip du flou à sélectionner à la fin, et retour à la boucle de vérification. */
 let followed: { clip: string; guided: boolean } | null = null;
-watch(() => state.pendingBlur, (pending) => {
-  if (pending) void nextTick(() => followButton.value?.focus()); // Entrée = le choix par défaut
-});
+// les deux questions posées après un tracé : comportement commun des dialogues ; Échap annule le
+// tracé (rien n'est ajouté ni retiré), Entrée choisit le bouton qui a le focus
+const dashBox = ref<HTMLDivElement>();
+const blurBox = ref<HTMLDivElement>();
+useDialog(dashBox, { open: () => !!state.pendingDash, escape: () => void dashChoice("cancel"), initial: "input[type='text']" });
+useDialog(blurBox, { open: () => !!state.pendingBlur, escape: () => void blurChoice("cancel"), initial: "button.primary" }); // Entrée = le choix par défaut
 
 async function blurChoice(mode: "follow" | "fixed" | "cancel"): Promise<void> {
   const pending = state.pendingBlur;
@@ -340,16 +344,8 @@ function toSimple(): void {
 
 function onKey(event: KeyboardEvent): void {
   const target = event.target as HTMLElement;
-  if (event.key === "Escape" && state.pendingDash) {
-    void dashChoice("cancel");
-    return;
-  }
-  if (event.key === "Escape" && state.pendingBlur) {
-    void blurChoice("cancel");
-    return;
-  }
   if (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA") return;
-  if (picker.value || exporting.value || state.pendingDash || state.pendingBlur || review.sheet || state.jobOpen || panels.shortcuts || panels.help || batch.open) return; // un dialogue est ouvert
+  if (dialogOpen() || picker.value || exporting.value || state.pendingDash || state.pendingBlur || review.sheet || state.jobOpen || panels.shortcuts || panels.help || batch.open) return; // un dialogue est ouvert
   if (event.key === "?" && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
     panels.shortcuts = true;
@@ -446,7 +442,7 @@ onBeforeUnmount(() => {
           :aria-label="project.history?.redo ? `Rétablir : ${project.history.redo}` : 'Rétablir (rien à rétablir)'" @click="redo()"
         ><Icon name="redo" /></button>
       </span>
-      <button class="icon-btn" data-help title="Aide : diagnostic, utilisation hors ligne" aria-label="Aide : diagnostic, utilisation hors ligne" @click="panels.help = true"><Icon name="info" /></button>
+      <button class="icon-btn" data-help title="Aide : diagnostic, utilisation hors ligne, à propos" aria-label="Aide : diagnostic, utilisation hors ligne, à propos" @click="panels.help = true"><Icon name="info" /></button>
       <button class="icon-btn keys-btn" title="Raccourcis clavier (?)" aria-label="Raccourcis clavier" @click="panels.shortcuts = true">?</button>
       <button :disabled="busy" @click="picker = 'open'"><Icon name="folder" />Ouvrir…</button>
       <button v-if="project" :disabled="busy" @click="picker = 'add'"><Icon name="plus" />Ajouter un clip…</button>
@@ -596,7 +592,7 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="modal">
       <div v-if="state.pendingDash" class="modal">
-        <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dash-title">
+        <div ref="dashBox" class="dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="dash-title">
           <h3 id="dash-title"><Icon name="target" :size="18" />Flouter un objet</h3>
           <label>Quel est cet objet ?
             <span class="row quick">
@@ -617,7 +613,7 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="modal">
       <div v-if="state.pendingBlur" class="modal">
-        <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="blur-title">
+        <div ref="blurBox" class="dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="blur-title">
           <h3 id="blur-title"><Icon name="plus" :size="18" />Ajouter un flou</h3>
           <p>Que faire du rectangle que vous venez de tracer ?</p>
           <div class="choices">

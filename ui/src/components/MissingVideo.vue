@@ -3,6 +3,7 @@
 // moteur vérifie que c'est bien la même vidéo), ou recréer le projet à partir des vidéos encore
 // présentes, après confirmation (l'ancien projet est mis de côté, jamais effacé).
 import { computed, ref } from "vue";
+import { useDialog } from "../dialog";
 import type { Clip } from "../api";
 import { recreateProject, relinkClip } from "../notices";
 import { busy, notify } from "../store";
@@ -16,6 +17,11 @@ const picking = ref(false);
 const asking = ref(false);
 const error = ref("");
 const working = ref(false);
+
+// confirmation « Recréer le projet ? » : comportement commun des dialogues, le focus sur
+// « Annuler », Échap annule
+const askBox = ref<HTMLDivElement>();
+useDialog(askBox, { open: () => asking.value, escape: () => (asking.value = false), initial: "[data-recreate-cancel]" });
 
 /** Dossier de départ du sélecteur : celui où la vidéo était. */
 const start = computed(() => clip.value?.path.replace(/[\\/][^\\/]*$/, "") || undefined);
@@ -52,12 +58,12 @@ async function recreate(): Promise<void> {
     </div>
     <FilePicker v-if="picking" :title="`Où est « ${clip.name} » ?`" :start="start" :simple="props.simple" @pick="picked" @close="picking = false" />
     <div v-if="asking" class="modal" @pointerdown.self="asking = false">
-      <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="recreate-title" data-recreate-ask>
+      <div ref="askBox" class="dialog" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="recreate-title" data-recreate-ask>
         <h3 id="recreate-title"><Icon name="alert" :size="18" />Recréer le projet&nbsp;?</h3>
         <p>Un projet neuf sera créé à partir des vidéos encore présentes. L'analyse et vos corrections seront à refaire.</p>
         <p class="dim">Le projet actuel est mis de côté, jamais effacé.</p>
         <div class="row end">
-          <button @click="asking = false">Annuler</button>
+          <button data-recreate-cancel @click="asking = false">Annuler</button>
           <button class="primary" data-recreate-confirm @click="recreate">Recréer le projet</button>
         </div>
       </div>

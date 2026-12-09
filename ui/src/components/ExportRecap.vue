@@ -4,6 +4,7 @@
 // retirés (à remettre), les objets vus mais non floutés (à flouter), les zones « à ne jamais
 // flouter » (à lever). Rien n'est affiché si tout ce que le logiciel a vu est flouté.
 import { computed, ref } from "vue";
+import { useDialog } from "../dialog";
 import type { Track } from "../api";
 import { blurAllDoubtful, blurAnyway, blurName, blurSpan, nothingThere, removeIgnoreZone, setTracksDisabled, thumbUrl } from "../extras";
 import { exportRecap, plausibleItems } from "../review";
@@ -48,6 +49,10 @@ const others = computed(() => Math.max(0, r.value.unblurred - r.value.plausible)
 function close(): void {
   open.value = "";
 }
+// détail ouvert par-dessus le dialogue d'export ou l'écran du mode simple : comportement commun
+// des dialogues, Échap le ferme et rend le focus à la ligne cliquée
+const box = ref<HTMLDivElement>();
+useDialog(box, { open: () => !!open.value, escape: close });
 </script>
 
 <template>
@@ -63,8 +68,8 @@ function close(): void {
     <button v-if="r.doubtful" class="small recap-all" data-blur-all :disabled="busy" title="Les objets douteux comptés par le logiciel seront floutés" @click="blurAllDoubtful()">Flouter quand même {{ r.doubtful > 1 ? `les ${r.doubtful} objets douteux` : "l'objet douteux" }}</button>
   </div>
 
-  <div v-if="open" class="modal recap-modal" @pointerdown.self="close" @keydown.esc.stop="close">
-    <div class="dialog recap-dialog" role="dialog" aria-modal="true" aria-labelledby="recap-title" :data-recap-detail="open">
+  <div v-if="open" class="modal recap-modal" @pointerdown.self="close">
+    <div ref="box" class="dialog recap-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="recap-title" :data-recap-detail="open">
       <template v-if="open === 'removed'">
         <h3 id="recap-title"><Icon name="close" :size="18" />Flous retirés à la main</h3>
         <p>Le logiciel les avait posés ; vous les avez retirés. Ils ne seront pas dans la vidéo.</p>
