@@ -55,13 +55,15 @@ async function startEngine() {
   return { url, info, api, stop, state: async () => (await api("GET", "/api/state")).body };
 }
 
-/** Ouvre l'interface dans Chromium, dans le mode demandé ("simple" ou "advanced"). */
-async function openUi(engine, { mode = "simple", width = 1280, height = 800 } = {}) {
+/** Ouvre l'interface dans Chromium, dans le mode demandé ("simple" ou "advanced"). `init` :
+ *  fonction exécutée dans la page avant le chargement de l'interface (sonde, navigateur simulé). */
+async function openUi(engine, { mode = "simple", width = 1280, height = 800, init = null } = {}) {
   const browser = await playwright.chromium.launch();
   const context = await browser.newContext({ viewport: { width, height } });
   await context.addInitScript((m) => {
     try { localStorage.setItem("moto-blur:mode", m); } catch { /* sans stockage : mode par défaut */ }
   }, mode);
+  if (init) await context.addInitScript(init);
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
