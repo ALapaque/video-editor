@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 import urllib.error
+from pathlib import Path
 
 import pytest
 
@@ -91,7 +92,9 @@ def test_each_version_of_a_personal_model_has_its_own_coreml_cache(tmp_path, mon
 
     monkeypatch.setattr(detect.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(ort, "get_available_providers", lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"])
-    name, options = detect._providers("auto", target)[0]
-    assert name == "CoreMLExecutionProvider" and options["ModelCacheDirectory"] == str(second)
-    assert detect._providers("auto")[0][1]["ModelCacheDirectory"] == str(common)
+    name, options = detect._providers("auto", target, (9, 640))[0]
+    given = Path(options["ModelCacheDirectory"])  # un sous-dossier par forme d'entrée (lot, côté)
+    assert name == "CoreMLExecutionProvider" and given.parent == second and given.is_dir()
+    assert Path(detect._providers("auto")[0][1]["ModelCacheDirectory"]).parent == common
+    assert kept.is_dir() and second.is_dir()  # les dossiers des modèles personnels sont gardés
     assert detect._providers("cpu", target) == ["CPUExecutionProvider"]
