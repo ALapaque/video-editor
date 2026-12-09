@@ -1103,7 +1103,7 @@ watch(() => review.mode, (mode) => {
   const phase = vphase.value;
   leave();
   if (phase === "marks") afterMarks();
-  else afterRisks();
+  else if (phase === "risks") afterRisks(); // hors de la file (réponse tardive du moteur) : aucune étape n'est sautée
 });
 
 // --- Se déplacer dans le passage affiché (endroit signalé, alerte) ---------------------------

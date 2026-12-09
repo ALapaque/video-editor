@@ -97,10 +97,15 @@ test("Mode avancé : couper, retirer un flou puis l'annuler, exporter", { timeou
     // réellement lu, une pause avant que l'écran ait suivi le retour à 0 ne compte plus, fiche I1)
     const paused = () => page.evaluate(() => document.querySelector(".frame video")?.paused ?? true);
     await page.locator('[data-entry="sweep"]').click();
-    await until(() => page.evaluate(() => {
-      const v = document.querySelector(".frame video");
-      return !!v && !v.paused && v.currentTime > 0.1 && v.currentTime < 4;
-    }), "la relecture démarre au début");
+    // en cas de délai dépassé, le message dit ce que faisait la vidéo (en pause ? à quel instant ?)
+    let seen = null;
+    await until(async () => {
+      seen = await page.evaluate(() => {
+        const v = document.querySelector(".frame video");
+        return v ? { paused: v.paused, at: v.currentTime, ended: v.ended, ready: v.readyState } : null;
+      });
+      return !!seen && !seen.paused && seen.at > 0.1 && seen.at < 4;
+    }, () => `la relecture démarre au début (vidéo : ${JSON.stringify(seen)})`);
     await page.locator('button[title="Lecture / pause (Espace)"]').click();
     await until(paused, "la relecture est en pause");
     await clickSource(page, engine, PAIR_BOX);

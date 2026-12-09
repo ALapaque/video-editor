@@ -244,18 +244,27 @@ export function previous(): void {
   if (currentIndex.value > 0) showAt(currentIndex.value - 1);
 }
 
+/** Passages dont la réponse du moteur est attendue : un second clic ne renvoie pas la demande. */
+const validating = new Set<string>();
+
 /** « Oui, c'est bon » : l'alerte est regardée, ou le signalement réglé est retiré, puis on passe au suivant. */
 export async function validate(): Promise<void> {
   const e = currentEntry.value;
-  if (!e || review.sub !== "ask") return;
+  if (!e || review.sub !== "ask" || validating.has(e.id)) return;
   const index = currentIndex.value;
-  if (e.type === "doubt") {
-    if (!e.done && !(await send("PUT", "/api/review", { key: e.id, done: true }))) return;
-    showAt(index + 1);
-  } else if (e.mark) {
-    if (!(await send("DELETE", `/api/marks?id=${e.mark.id}`))) return;
-    showAt(index); // le suivant a pris sa place
+  let settled = false;
+  validating.add(e.id);
+  try {
+    if (e.type === "doubt") settled = e.done || !!(await send("PUT", "/api/review", { key: e.id, done: true }));
+    else if (e.mark) settled = !!(await send("DELETE", `/api/marks?id=${e.mark.id}`));
+  } finally {
+    validating.delete(e.id);
   }
+  // Le moteur a pu tarder à répondre : si l'on est passé à autre chose entre-temps (autre passage,
+  // file quittée ou finie), on ne déplace personne. Sans cela, deux clics rapprochés finissaient la
+  // file deux fois, et l'assistant sautait l'étape suivante.
+  if (!settled || review.mode !== "queue" || review.current !== e.id) return;
+  showAt(e.type === "doubt" ? index + 1 : index); // signalement retiré : le suivant a pris sa place
 }
 
 export async function unvalidate(): Promise<void> {
