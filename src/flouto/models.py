@@ -223,6 +223,18 @@ def _fingerprint(path: Path) -> str:
     return f"{info.st_size}:{info.st_mtime_ns}"
 
 
+def model_version(spec: ModelSpec) -> str:
+    """Version du fichier d'un modèle personnel (taille et date) ; "" pour un modèle de Flouto,
+    qui ne change jamais sous un même nom. Sert à recharger un modèle personnel que l'utilisateur
+    a remplacé par un autre du même nom pendant que Flouto est ouvert."""
+    if spec.url:
+        return ""
+    try:
+        return _fingerprint(custom_dir(spec.kind) / f"{spec.name}.onnx")
+    except OSError:
+        return ""
+
+
 def bytes_input(path: Path) -> Path:
     """Version du modèle qui reçoit les images telles quelles, en octets (fiche V1).
 

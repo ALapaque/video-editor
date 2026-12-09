@@ -22,7 +22,7 @@ import numpy as np
 from . import confirm, context, dash, intervals
 from . import project as pj
 from .detect import Detector, gpu_has_worked
-from .models import batchable, ensure_model, get_spec
+from .models import batchable, ensure_model, get_spec, model_version
 from .postprocess import build_review
 from .progress import Progress
 from .timeline import kept_intervals, pts_to_sec, resolve_segments
@@ -187,7 +187,8 @@ def make_detect_fn(project: pj.Project, clip: pj.Clip, device: str) -> tuple[Det
     wanted = {}
     for kind in s.kinds:
         spec = get_spec(s.face_model if kind == "face" else s.plate_model, kind)
-        key = (kind, spec.name, size, s.conf_keep, s.tile_size, s.tile_overlap, s.full_pass, device, s.tile_every > 1)
+        key = (kind, spec.name, model_version(spec), size, s.conf_keep, s.tile_size, s.tile_overlap, s.full_pass,
+               device, s.tile_every > 1)
         wanted[key] = (kind, spec)
     # Les modèles déjà chargés sont réutilisés d'une analyse à l'autre : c'est plus rapide, et
     # recharger un modèle sur la carte graphique alors que l'ancien y est encore peut échouer.

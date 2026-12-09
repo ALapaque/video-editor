@@ -27,7 +27,7 @@ function fileName(path: string): string {
         <h3 id="recovery-title"><Icon name="check" :size="18" />La vidéo est ouverte</h3>
         <p id="recovery-what">{{ recovery.done.action === "backup" ? "Vos corrections ont été reprises depuis la copie de secours." : "La vidéo repart de zéro, sans correction : il faudra l'analyser à nouveau." }}</p>
         <p v-if="recovery.done.set_aside" class="recovery-aside" data-set-aside>
-          <Icon name="folder" /><span>L'ancien fichier n'a pas été effacé : il a été rangé à côté de la vidéo, sous le nom <strong class="mono">{{ fileName(recovery.done.set_aside) }}</strong>.<small class="mono dim">{{ recovery.done.set_aside }}</small></span>
+          <Icon name="folder" /><span>L'ancien fichier n'a pas été effacé : il a été mis de côté, sous le nom <strong class="mono">{{ fileName(recovery.done.set_aside) }}</strong>.<small class="mono dim">{{ recovery.done.set_aside }}</small></span>
         </p>
         <div class="row end"><button class="primary" data-recovery-close @click="closeRecovery">Continuer</button></div>
       </template>

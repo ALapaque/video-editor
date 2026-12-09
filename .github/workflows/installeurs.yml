@@ -254,11 +254,23 @@ jobs:
           CODE=$?
           set -e
           cat essai_vrai.txt
+          # Pour information, jamais bloquant : le journal du moteur dit si chaque modèle reçoit
+          # bien les images en octets sur ce système (sinon il garde l'ancien chemin, plus lent
+          # mais identique), et où passe le temps de l'analyse.
+          grep -E "entrée en octets|temps par poste|ms par image" "$HOME/.flouto/journal/moteur.log" \
+            > essai_vrai_journal.txt 2>/dev/null || true
+          tail -30 essai_vrai_journal.txt
           {
             echo "### Essai du moteur sur un vrai visage et une plaque (${{ runner.os }}) : $([ "$CODE" -eq 0 ] && echo réussi || echo ÉCHEC)"
             echo
             echo '```'
             tail -20 essai_vrai.txt
+            echo '```'
+            echo
+            echo "Journal du moteur (entrée des modèles, temps par poste) :"
+            echo
+            echo '```'
+            tail -30 essai_vrai_journal.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$CODE"

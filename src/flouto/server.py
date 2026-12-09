@@ -339,7 +339,12 @@ def sweep_watch(engine: Engine, project: pj.Project) -> None:
     elif seen[1] - count >= SWEEP_REDO_FROM:
         project.sweep = {"position": 0.0, "done": False, "redo": seen[1] - count}
         engine._sweep_applied = None
-        pj.save(project)
+        try:
+            pj.save(project)
+        except OSError as exc:
+            # Disque plein, dossier protégé : l'état doit rester lisible. La relecture est déjà
+            # « à refaire » en mémoire ; elle sera écrite au prochain enregistrement réussi.
+            log.warning("Relecture à refaire : enregistrement du projet impossible (%s).", exc)
 
 
 def reason_codes() -> dict[str, str]:

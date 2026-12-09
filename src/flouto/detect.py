@@ -11,9 +11,11 @@ et les doublons fusionnés.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import platform
+import shutil
 import sys
 import threading
 import time
@@ -168,7 +170,34 @@ def available_devices() -> list[str]:
     return ort.get_available_providers()
 
 
-def _providers(device: str) -> list:
+def _coreml_cache(model_path: Path | None = None) -> Path:
+    """Dossier où CoreML garde les modèles compilés (sans lui, il recompile à chaque lancement).
+
+    CoreML retrouve une compilation d'après le seul chemin du fichier du modèle : un modèle
+    personnel remplacé par un autre du même nom reprendrait donc, sans rien dire, la compilation
+    de l'ancien. Chaque version d'un modèle personnel (taille et date du fichier) a donc son
+    propre dossier, et ceux de ses versions précédentes sont supprimés. Les modèles de Flouto ne
+    changent jamais sous un même nom : ils gardent le dossier commun.
+    """
+    common = models_dir() / "coreml-cache"
+    cache = common
+    try:
+        if model_path is not None and model_path.parent.parent == models_dir() / "perso":
+            info = model_path.stat()
+            who = hashlib.sha256(f"{model_path.parent.name}/{model_path.name}".encode()).hexdigest()[:12]
+            version = hashlib.sha256(f"{info.st_size}:{info.st_mtime_ns}".encode()).hexdigest()[:12]
+            cache = common / f"perso-{who}-{version}"
+            for old in common.glob(f"perso-{who}-*"):
+                if old != cache:
+                    shutil.rmtree(old, ignore_errors=True)
+        cache.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        cache = common
+        cache.mkdir(parents=True, exist_ok=True)
+    return cache
+
+
+def _providers(device: str, model_path: Path | None = None) -> list:
     """Fournisseurs d'exécution par ordre de préférence, selon la machine.
 
     - macOS : CoreML (GPU et Neural Engine d'Apple Silicon).
@@ -181,8 +210,7 @@ def _providers(device: str) -> list:
     chosen: list = []
     if device != "cpu":
         if "CoreMLExecutionProvider" in available and platform.system() == "Darwin":
-            cache = models_dir() / "coreml-cache"
-            cache.mkdir(parents=True, exist_ok=True)
+            cache = _coreml_cache(model_path)
             chosen.append(
                 (
                     "CoreMLExecutionProvider",
@@ -231,7 +259,7 @@ class Detector:
         self.crops = make_crops(width, height, spec.input_size, tile_size, tile_overlap, full_pass)
         self.batch = len(self.crops) if spec.dynamic else 1
 
-        providers = _providers(device)
+        providers = _providers(device, model_path)
         self._providers = providers
         accelerated = "DmlExecutionProvider" in providers
         try:

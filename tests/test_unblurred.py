@@ -93,6 +93,26 @@ def test_sweep_is_to_redo_after_many_blurs_are_removed(tmp_path):
     assert sweep["done"] is True and "redo" not in sweep
 
 
+def test_sweep_to_redo_never_breaks_the_state_when_the_project_cannot_be_saved(tmp_path, monkeypatch):
+    """Disque plein ou dossier protégé au moment de noter « à refaire » : l'état reste lisible,
+    et la relecture est bien « à refaire »."""
+    project, clip = _many(tmp_path)
+    engine = Engine(project)
+    engine.set_sweep({"position": 2.0, "done": True})
+    engine.state()
+    for track in project.analysis[clip.id].tracks:
+        if track.id in (10, 11, 12):
+            track.disabled = True
+
+    def full(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(pj, "save", full)
+    sweep = engine.state()["project"]["sweep"]
+    assert sweep["done"] is False and sweep["redo"] == 3
+    assert engine.state()["project"]["sweep"]["redo"] == 3  # et l'état suivant aussi
+
+
 def test_sweep_is_to_redo_after_stricter_settings(tmp_path):
     project, _clip = _many(tmp_path)
     engine = Engine(project)
