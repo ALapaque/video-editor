@@ -86,7 +86,9 @@ for (const mode of ["simple", "advanced"]) {
       assert.doesNotMatch(shown, /Calcul du temps restant|Écriture de la vidéo/);
       if (mode === "simple") {
         assert.equal(await text(page.locator(".wiz-panel h1")), "Contrôle de la vidéo créée…");
-        assert.match(await text(page.locator(".wiz-left")), /^\d+ images? regardées? sur \d+$/);
+        // la page peut avoir encore l'état d'avant la première image (« Préparation du contrôle… ») :
+        // le faux détecteur retient le contrôle après la première image, état durable qu'on attend
+        await until(async () => /^\d+ images? regardées? sur \d+$/.test(await text(page.locator(".wiz-left"))), "images regardées");
       } else {
         assert.equal(await text(page.locator("[data-job-cancel]")), "Passer le contrôle", "indicateur réduit aussi");
       }
