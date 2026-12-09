@@ -683,9 +683,15 @@ class ZoneIndex:
             self.memo = previous.memo if same and previous.memo is not None else {}
         self.known: dict[int, tuple[Track, tuple, TrackZones]] = {}
         self.corridors: dict[tuple, TrackZones] = {}
+        # Empreintes exactes des pistes, pour l'index suivant : seulement pour un index destiné à
+        # être repris (moteur de l'interface), pas pour celui de l'export.
+        keep = previous is not None or remember
         self.items = []
         for t in tracks:
             if not is_blurred(t, settings):
+                continue
+            if not keep:  # index fait pour servir une fois (export, réglage automatique)
+                self.items.append(TrackZones(t, settings, video))
                 continue
             key = _zones_key(t)
             entry = known.get(id(t))
@@ -696,6 +702,9 @@ class ZoneIndex:
         # Couloirs entre une piste perdue et celle qui la reprend (fiche Z2).
         for a, b in bridges(tracks, settings, video):
             way = corridor(a, b)
+            if not keep:
+                self.items.append(TrackZones(way, settings, video))
+                continue
             key = _zones_key(way)
             item = corridors.get(key) or TrackZones(way, settings, video)
             self.corridors[key] = item
