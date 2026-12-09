@@ -26,6 +26,8 @@ from dataclasses import asdict, dataclass, field, fields
 from fractions import Fraction
 from pathlib import Path
 
+from . import intervals
+
 PROJECT_VERSION = 1
 KINDS = ("face", "plate")  # catégories détectées automatiquement
 DEFAULT_OBJECT = "compteur"  # nom d'un objet suivi quand aucun n'est donné
@@ -250,6 +252,11 @@ class ClipAnalysis:
     # exact dans le fichier (projet ancien, champ absent), inexact sur certains conteneurs ;
     # 1 : saut vérifié. Voir `analyze.stale_reading`.
     reader: int = 1
+    # Passages illisibles (vidéo abîmée) sautés par l'analyse : couples [a, b] de PTS, la dernière
+    # image lue avant et la première image lue après. Les images strictement entre les deux n'ont
+    # jamais été montrées au détecteur : l'export les floute en entier (voir `render`). Vidé
+    # quand l'analyse du clip repart de zéro.
+    unreadable: list[list[int]] = field(default_factory=list)
 
 
 @dataclass
@@ -439,6 +446,7 @@ def dumps(project: Project) -> str:
             f'      "analyzed": {json.dumps(a.analyzed)},\n'
             f'      "confirmed": {json.dumps(a.confirmed)},\n'
             f'      "reader": {json.dumps(a.reader)},\n'
+            f'      "unreadable": {json.dumps(a.unreadable)},\n'
             f'      "tracks": [\n{tracks}\n      ]\n'
             "    }"
         )
@@ -796,6 +804,19 @@ def bounded(settings: AnalysisSettings | BlurSettings) -> None:
         setattr(settings, f.name, value)
 
 
+def _unreadable_spans(a: dict, clip_id: str, review: list) -> list[list[int]]:
+    """Passages illisibles d'un clip. Un projet d'avant ce champ ne les gardait que dans `review`
+    (entrées marquées `unreadable`) : ils en sont repris, pour que l'export les reconnaisse sans
+    refaire l'analyse."""
+    if "unreadable" in a:
+        return [[int(x), int(y)] for x, y in a["unreadable"]]
+    found = [
+        (r["start_pts"], r["end_pts"]) for r in review
+        if isinstance(r, dict) and r.get("unreadable") and r.get("clip") == clip_id
+    ]
+    return [list(span) for span in intervals.normalize(found)]
+
+
 def _build(doc: dict, path: Path) -> Project:
     clips = []
     for c in doc["clips"]:
@@ -816,6 +837,7 @@ def _build(doc: dict, path: Path) -> Project:
         analysis[clip_id] = ClipAnalysis(
             a.get("signature", ""), a.get("analyzed", []), tracks, int(a.get("confirmed", 0)),
             int(a.get("reader", 0)),  # champ absent : analyse faite avec l'ancienne lecture
+            _unreadable_spans(a, clip_id, doc.get("review", [])),
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
     blur_settings = _known(BlurSettings, settings.get("blur", {}))

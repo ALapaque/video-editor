@@ -22,6 +22,7 @@ import av
 
 from . import names
 from . import project as pj
+from .analyze import MAX_UNREADABLE
 from .progress import Progress
 from .video import upright
 
@@ -117,11 +118,23 @@ def build_proxy(
                 resampler = av.AudioResampler(format="fltp", layout="stereo", rate=48000)
                 streams.append(ain)
             samples = 0
+            errors = 0
+            last = None  # PTS de la dernière image écrite
             for packet in src.demux(*streams):
+                try:
+                    decoded = packet.decode()
+                except av.FFmpegError:
+                    # Vidéo abîmée : ce qui est illisible est sauté, comme à l'analyse, pour que la
+                    # vidéo puisse être regardée (l'aperçu ne sort pas de l'ordinateur).
+                    errors += 1
+                    if errors > MAX_UNREADABLE:
+                        raise
+                    continue
                 if packet.stream is vin:
-                    for frame in packet.decode():
-                        if frame.pts is None:
+                    for frame in decoded:
+                        if frame.pts is None or (errors and last is not None and frame.pts <= last):
                             continue
+                        last = frame.pts
                         small = upright(frame).reformat(width=width, height=height, format="yuv420p")
                         small.pts = frame.pts - v.start_pts
                         small.time_base = v.tb
@@ -131,7 +144,7 @@ def build_proxy(
                         if progress:
                             progress.step()
                 elif ain is not None:
-                    for frame in packet.decode():
+                    for frame in decoded:
                         for chunk in resampler.resample(frame):
                             chunk.pts = samples
                             chunk.time_base = Fraction(1, 48000)

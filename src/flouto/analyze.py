@@ -493,10 +493,16 @@ def _close_gap(before: int | None, after: int, begin: int | None, out: list) -> 
 
 
 def _flag_unreadable(project: pj.Project, clip: pj.Clip, spans: list[intervals.Interval]) -> None:
-    """Passages illisibles à vérifier, marqués à risque (gardés par `refresh_review`)."""
+    """Passages illisibles à vérifier, marqués à risque (gardés par `refresh_review`), et rangés
+    dans l'analyse du clip (`pj.ClipAnalysis.unreadable`, sans doublon, passages qui se touchent
+    réunis) : l'export les reconnaît et floute en entier toute image qu'il y trouverait."""
     if not spans:
         return
     with pj.LOCK:
+        state = project.analysis.get(clip.id)
+        if state is not None:
+            joined = intervals.union([tuple(s) for s in state.unreadable], list(spans))
+            state.unreadable = [list(s) for s in joined]
         for a, b in spans:
             entry = {
                 "clip": clip.id, "start_pts": int(a), "end_pts": int(b),
