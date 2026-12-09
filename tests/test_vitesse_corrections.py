@@ -286,3 +286,57 @@ def test_one_correction_recomputes_only_the_changed_track(tmp_path, monkeypatch)
     blurred = [t for t in engine.project.analysis[clip.id].tracks
                if postprocess.is_blurred(t, engine.project.blur_settings)]
     assert len(built) == len(blurred) + corridors
+
+
+# --- Annuler / rétablir (étape d) --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_undo_then_redo_gives_back_exactly_the_same_project(tmp_path, seed):
+    engine, clip, rng = long_engine(tmp_path, 20 + seed)
+    checked = 0
+    for _ in range(30):
+        before = pj.dumps(engine.project)
+        size = len(engine.history.undo)
+        label = random_correction(engine, clip, rng)
+        if label in ("annuler", "rétablir") or len(engine.history.undo) <= size:
+            continue  # rien de mémorisé (action refusée, ou qui n'a rien changé)
+        after = pj.dumps(engine.project)
+        engine.step(False)
+        assert pj.dumps(engine.project) == before, label
+        engine.step(True)
+        assert pj.dumps(engine.project) == after, label
+        checked += 1
+    assert checked >= 10
+
+
+def test_undo_steps_share_what_did_not_change(tmp_path):
+    """40 corrections : l'objet suivi sur toute la durée n'est copié qu'une fois pour toutes les
+    étapes d'annulation (mémoire stable), et chaque étape garde sa propre copie, jamais la piste
+    vivante (modifier la piste ne change pas ce qu'« Annuler » remettra)."""
+    import tracemalloc
+
+    engine, clip, _ = long_engine(tmp_path, 5)
+    tracks = engine.project.analysis[clip.id].tracks
+    follow = next(t for t in tracks if t.source == "tracker")
+    follow.obs = [list(o) for o in follow.obs * 40]  # objet suivi lourd (12 000 observations)
+    autos = [t for t in tracks if t.source == "auto" and not t.disabled]
+    tracemalloc.start()
+    try:
+        sizes = []
+        for n, t in enumerate(autos[:40], 1):
+            size = engine.begin("flou retiré")
+            engine.delete_track(clip.id, t.id)
+            engine.settle(size)
+            if n in (10, 40):
+                sizes.append(tracemalloc.get_traced_memory()[0])
+    finally:
+        tracemalloc.stop()
+    copies = [s["extra"][clip.id] for _, s in engine.history.undo]
+    tracked = [next(t for t in c if t.source == "tracker") for c in copies]
+    assert all(t is tracked[0] for t in tracked)  # une seule copie pour toutes les étapes
+    assert tracked[0] is not follow and tracked[0].obs is not follow.obs
+    # 30 corrections de plus n'ont pas recopié l'objet suivi (12 000 observations : plus de 2 Mo)
+    assert sizes[1] - sizes[0] < 1_000_000
+    follow.obs[0][1] += 50  # même modifiée sur place, la piste vivante n'atteint pas les copies
+    assert tracked[0].obs[0][1] != follow.obs[0][1]

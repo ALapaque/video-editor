@@ -13,23 +13,64 @@ ne pourrait plus être restauré fidèlement.
 from __future__ import annotations
 
 import copy
-from dataclasses import asdict
+import marshal
+import pickle
+import threading
+from dataclasses import asdict, fields
 
 from . import project as pj
 
 MAX_STEPS = 60
 
+# Copies des pistes dessinées ou suivies déjà mémorisées : {id(piste): (piste, contenu exact,
+# copie)}. Une piste inchangée depuis l'instantané précédent n'est pas recopiée : les instantanés
+# partagent la même copie, qui n'est jamais modifiée (« Annuler » en refait une copie). Sur un
+# long projet, un objet suivi sur toute la durée pèse des dizaines de milliers d'observations :
+# le recopier à chaque clic coûtait du temps et de la mémoire (fiche V2).
+_COPIES: dict[int, tuple[pj.Track, bytes, pj.Track]] = {}
+_COPIES_LOCK = threading.Lock()
+
+
+def _exact(track: pj.Track) -> bytes:
+    """Contenu exact d'une piste (tous ses champs), sous forme d'octets : deux pistes au contenu
+    égal donnent les mêmes octets, et des octets égaux un contenu égal. Format 2 de `marshal`,
+    sans renvois internes : les mêmes octets d'un appel à l'autre."""
+    values = [getattr(track, f.name) for f in fields(track)]
+    try:
+        return b"m" + marshal.dumps(values, 2)
+    except ValueError:  # nombre d'un autre type (numpy) : encodage plus lent, tout aussi exact
+        return b"p" + pickle.dumps(values, protocol=5)
+
+
+def _copies(tracks: list[pj.Track], known: dict, fresh: dict) -> list[pj.Track]:
+    out = []
+    for t in tracks:
+        key = _exact(t)
+        entry = known.get(id(t))
+        if entry is None or entry[0] is not t or entry[1] != key:
+            entry = (t, key, copy.deepcopy(t))
+        fresh[id(t)] = entry
+        out.append(entry[2])
+    return out
+
 
 def snapshot(project: pj.Project) -> dict:
-    """État modifiable du projet (tout sauf les détections automatiques et les réglages d'analyse)."""
+    """État modifiable du projet (tout sauf les détections automatiques et les réglages d'analyse).
+
+    Les pistes dessinées ou suivies y sont des copies, partagées avec l'instantané précédent tant
+    que leur contenu n'a pas changé (voir `_COPIES`) : un instantané ne doit jamais être modifié."""
     edits: dict[str, dict[int, tuple]] = {}
     extra: dict[str, list[pj.Track]] = {}
-    for clip_id, state in project.analysis.items():
-        edits[clip_id] = {
-            t.id: (t.disabled, t.forced, t.extend_before_s, t.extend_after_s)
-            for t in state.tracks if t.source == "auto"
-        }
-        extra[clip_id] = [copy.deepcopy(t) for t in state.tracks if t.source != "auto"]
+    with _COPIES_LOCK:
+        fresh: dict[int, tuple] = {}
+        for clip_id, state in project.analysis.items():
+            edits[clip_id] = {
+                t.id: (t.disabled, t.forced, t.extend_before_s, t.extend_after_s)
+                for t in state.tracks if t.source == "auto"
+            }
+            extra[clip_id] = _copies([t for t in state.tracks if t.source != "auto"], _COPIES, fresh)
+        _COPIES.clear()
+        _COPIES.update(fresh)
     return {
         "timeline": [asdict(s) for s in project.timeline],
         "mutes": [asdict(m) for m in project.mutes],
