@@ -58,6 +58,24 @@ def isolated_app_dir(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("FLOUTO_HOME", str(tmp_path_factory.mktemp("flouto-home")))
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_check: le contrôle de la vidéo exportée (fiche Z7) charge les vrais modèles"
+    )
+
+
+@pytest.fixture(autouse=True)
+def quiet_export_check(request, monkeypatch):
+    """Le contrôle de la vidéo exportée (fiche Z7) relit chaque vidéo exportée par les essais, avec
+    un détecteur qui ne trouve rien : la relecture est un filet gratuit, sans charger les modèles
+    (plusieurs secondes) à chaque export. Un essai marqué `real_check` garde les vrais modèles."""
+    if request.node.get_closest_marker("real_check"):
+        return
+    from flouto import verify
+
+    monkeypatch.setattr(verify, "detector_for", lambda project, video, device: lambda rgb: {})
+
+
 @pytest.fixture(autouse=True)
 def closed_journal():
     """Un test qui lance une commande longue ouvre le journal (dans son dossier isolé) :

@@ -25,6 +25,7 @@ Seuils prudents, jamais mesurés sur de vraies vidéos (fiche Z6) : à régler p
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -36,6 +37,7 @@ import cv2
 import numpy as np
 
 from . import project as pj
+from .progress import Progress
 
 # Score à partir duquel un visage ou une plaque est « encore détecté nettement » dans la sortie :
 # au moins le score minimal de flou du projet augmenté de cette marge, et jamais moins que
@@ -168,6 +170,7 @@ def check_export(
     found: list[dict] = []
     looked = 0
     step = CHECK_MIN_STEP_S
+    bar: Progress | None = None
     try:
         with av.open(str(output)) as container:
             stream = container.streams.video[0]
@@ -175,6 +178,10 @@ def check_export(
             start = Fraction(video.start_pts) * tb
             target = 0.0
             frames = container.decode(stream)
+            # Avancement (barre de l'interface, annulation par le crochet habituel) : le nombre
+            # d'images à regarder n'est connu qu'après la première ; unité autre que « images »,
+            # pour ne pas afficher d'images par seconde.
+            bar = Progress("Contrôle de la vidéo exportée", CHECK_MIN_IMAGES, 0, unit="vues")
             while target < duration:
                 frame = None
                 for f in frames:
@@ -194,6 +201,8 @@ def check_export(
                     cost = max(time.monotonic() - t0, 1e-3)
                     images = max(CHECK_MIN_IMAGES, int(CHECK_BUDGET * export_seconds / cost))
                     step = max(CHECK_MIN_STEP_S, duration / images)
+                    bar.total = max(1, math.ceil((duration - at) / max(step, 1e-3)))
+                bar.step()
                 target = at + step
                 if step >= CHECK_SEEK_S:
                     # Loin devant : saut à l'image clé qui précède, puis décodage jusqu'à l'instant.
@@ -201,9 +210,13 @@ def check_export(
                                    stream=stream, backward=True)
                     frames = container.decode(stream)
     except Exception:  # noqa: BLE001 - lecture interrompue : on dit ce qui a été regardé
+        if bar is not None:
+            bar.clear()
         if not looked:
             return failed("Contrôle de la vidéo exportée impossible : le fichier n'a pas pu être relu.",
                            export_seconds, started)
+    if bar is not None:
+        bar.clear()
     found.sort(key=lambda f: (f["time"], f["kind"]))
     seconds = time.monotonic() - started
     cost = f" ({looked} images regardées en {seconds:.0f} s)"

@@ -20,7 +20,7 @@ import io
 import math
 import platform
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
@@ -36,7 +36,7 @@ from .analyze import MAX_UNREADABLE, WATCH_S, needed_intervals, unanalyzed_edge_
 from .blur import SUPPORTED_FORMATS, blur_frame, plane_array
 from .dash import missing_span
 from .postprocess import ZoneIndex
-from .progress import Progress
+from .progress import Cancelled, Progress
 from .timeline import ResolvedSegment, format_time, mute_intervals, pts_to_sec, resolve_segments
 from .video import iter_frames, upright
 
@@ -137,15 +137,34 @@ def target_format(project: pj.Project, clips: list[pj.Clip]) -> tuple[pj.VideoIn
     return base.video, base
 
 
+def fit_geometry(w: int, h: int, width: int, height: int) -> tuple[int, int, int, int]:
+    """Place d'une image source `w`×`h` dans une sortie `width`×`height` (`fit_frame`) : taille de
+    l'image mise à l'échelle et décalage de son coin haut gauche, (fw, fh, ox, oy). Sans mise à
+    l'échelle (même taille, ou une colonne ou une ligne de pixels rognée) : (w, h, 0, 0)."""
+    if (w, h) == (width, height) or (0 <= w - width <= 1 and 0 <= h - height <= 1):
+        return w, h, 0, 0
+    scale = min(width / w, height / h)
+    fw = min(width, max(2, round(w * scale / 2) * 2))
+    fh = min(height, max(2, round(h * scale / 2) * 2))
+    if (fw, fh) == (width, height):
+        return fw, fh, 0, 0
+    return fw, fh, (width - fw) // 4 * 2, (height - fh) // 4 * 2  # décalage pair : plans de couleur alignés
+
+
+def output_to_source(x: float, y: float, source: tuple[int, int], size: tuple[int, int]) -> tuple[float, float]:
+    """Point de l'image exportée (taille `size`) ramené dans l'image source (taille `source`),
+    selon la mise au format de `fit_frame` (les images sont déjà redressées des deux côtés)."""
+    fw, fh, ox, oy = fit_geometry(*source, *size)
+    return (x - ox) * source[0] / fw, (y - oy) * source[1] / fh
+
+
 def fit_frame(frame: av.VideoFrame, width: int, height: int) -> av.VideoFrame:
     """Met une image planaire aux dimensions voulues, sans la déformer (bandes noires)."""
     if (frame.width, frame.height) == (width, height):
         return frame
     if 0 <= frame.width - width <= 1 and 0 <= frame.height - height <= 1:
         return crop_frame(frame, width, height)
-    scale = min(width / frame.width, height / frame.height)
-    fw = min(width, max(2, round(frame.width * scale / 2) * 2))
-    fh = min(height, max(2, round(frame.height * scale / 2) * 2))
+    fw, fh, ox, oy = fit_geometry(frame.width, frame.height, width, height)
     scaled = frame.reformat(width=fw, height=fh)
     if (fw, fh) == (width, height):
         return scaled
@@ -156,7 +175,6 @@ def fit_frame(frame: av.VideoFrame, width: int, height: int) -> av.VideoFrame:
     bits = frame.format.components[0].bits
     bps = 2 if bits > 8 else 1
     full_range = frame.format.name.startswith("yuvj")
-    ox, oy = (width - fw) // 4 * 2, (height - fh) // 4 * 2  # décalage pair : plans de couleur alignés
     for i, plane in enumerate(canvas.planes):
         target = plane_array(plane, bps)
         black = (0 if full_range else 16 << (bits - 8)) if i == 0 else 128 << (bits - 8)
@@ -1097,6 +1115,7 @@ def render_project(
     check: bool = False,
     report: bool = False,
     device: str = "auto",
+    on_written: Callable[[dict], None] | None = None,
 ) -> dict:
     """Produit la vidéo finale. Renvoie le résultat de l'export (voir `finish_export`).
 
@@ -1108,6 +1127,8 @@ def render_project(
     `check` : une fois la vidéo écrite, repasser le détecteur sur le fichier produit (fiche Z7,
     `device` : accélération). `report` : écrire le compte rendu `<vidéo>_flouto.txt` à côté
     (fiche N2). Ni l'un ni l'autre pour un extrait ni pour la vidéo de contrôle (`debug`).
+    `on_written` : appelée une fois la vidéo écrite et renommée, avant le contrôle et le compte
+    rendu, avec le résultat en attente ("pending": True, "check" et "report" à None).
     """
     started = time.monotonic()
     output = Path(output)
@@ -1229,33 +1250,38 @@ def render_project(
     print(progress.close())
     print(f"Vidéo écrite : {output}")
     final = window is None and not debug  # ni extrait, ni vidéo de contrôle non floutée
-    return finish_export(project, output, plan, time.monotonic() - started, check and final,
-                         report and final, device)
+    seconds = time.monotonic() - started
+    if on_written is not None:
+        on_written({"output": str(output), "check": None, "report": None, "report_error": "",
+                    "pending": bool(final and (check or report))})
+    return finish_export(project, output, plan, seconds, check and final, report and final, device)
 
 
 def finish_export(
     project: pj.Project, output: Path, plan: ExportPlan, export_seconds: float, check: bool, report: bool,
     device: str = "auto",
-    checked: dict | None = None,
 ) -> dict:
     """Après l'export (fichier écrit et renommé) : contrôle de la vidéo produite (fiche Z7), puis
     compte rendu écrit à côté (fiche N2). Ni l'un ni l'autre ne modifie la vidéo ou le projet, et
     leur échec se dit dans le résultat sans faire échouer l'export.
 
-    `checked` : résultat d'un contrôle déjà fait (avec `check=False`), repris dans le compte rendu.
+    Une annulation pendant le contrôle (`progress.Cancelled`) n'interrompt que lui : la vidéo est
+    écrite, le contrôle est dit interrompu et le compte rendu est écrit quand même.
 
     Résultat : {"output": chemin écrit, "check": voir `verify.check_export` (None si non demandé),
     "report": chemin du compte rendu (None si non demandé ou pas écrit), "report_error": phrase
-    si le compte rendu n'a pas pu être écrit, sinon "", "pending": False}. Le serveur renvoie
-    d'abord ce résultat avec "pending": True et "check" à None, le temps du contrôle."""
+    si le compte rendu n'a pas pu être écrit, sinon "", "pending": False}. Avant, `render_project`
+    annonce la vidéo écrite avec "pending": True (`on_written`)."""
     from . import summary, verify
 
-    result: dict = {"output": str(output), "check": checked, "report": None, "report_error": "",
+    result: dict = {"output": str(output), "check": None, "report": None, "report_error": "",
                     "pending": False}
     if check:
         print("Contrôle de la vidéo exportée…")
         try:
             result["check"] = verify.check_export(project, output, export_seconds, device)
+        except Cancelled:
+            result["check"] = verify.failed("Contrôle de la vidéo exportée interrompu.", export_seconds)
         except Exception:  # noqa: BLE001 - jamais d'échec de l'export à cause du contrôle
             result["check"] = verify.failed("Contrôle de la vidéo exportée impossible.", export_seconds)
         print(result["check"]["message"])

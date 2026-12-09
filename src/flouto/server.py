@@ -72,7 +72,6 @@ from .render import (
     check_ready,
     estimated_bytes,
     export_space,
-    finish_export,
     formats_differ,
     plan_export,
     render_project,
@@ -447,7 +446,6 @@ class Engine:
         self.history = History()
         self._last_record = ("", 0.0)
         self._estimate: tuple[tuple, dict] | None = None  # (état mesuré, résultat)
-        self._follow: threading.Thread | None = None  # contrôle et compte rendu du dernier export
 
     # --- Projet -----------------------------------------------------------
 
@@ -1704,53 +1702,20 @@ class Engine:
                 409, "exists", path=str(output), suggested=shown,
             )
 
-        final = window is None and not debug  # ni extrait, ni vidéo de contrôle non floutée
-
         def work(job: Job) -> str:
-            self._finish_follow_up()  # le contrôle de l'export précédent ne lit pas un fichier remplacé
-            started = time.monotonic()
+            def written(export: dict) -> None:
+                job.export = export  # vidéo écrite : contrôle et compte rendu en cours ("pending")
+
             job.export = render_project(project, output, quality, codec, encoder, debug, window=window,
-                                        max_side=max_side, keep_date=keep_date, check=False, report=False)
+                                        max_side=max_side, keep_date=keep_date, check=check, report=report,
+                                        device=device, on_written=written)
+            # Une annulation demandée pendant le contrôle n'a interrompu que lui (`finish_export`) :
+            # la vidéo est écrite, l'export est fait.
+            job.cancel = False
             self.last_output = output.resolve()
-            if final and (check or report):
-                # Le contrôle (fiche Z7) et le compte rendu (fiche N2) se font après : l'export est
-                # « fait » dès que la vidéo est écrite, `job.export["pending"]` dit que la suite vient.
-                job.export["pending"] = True
-                seconds = time.monotonic() - started
-                follow = threading.Thread(
-                    target=self._follow_up,
-                    args=(job, project, output, codec, max_side, keep_date, seconds, check, report, device),
-                    daemon=True,
-                )
-                self._follow = follow
-                follow.start()
             return f"{'Extrait écrit' if window else 'Vidéo écrite'} : {output}"
 
         self.start("render", "Rendu", work)
-
-    def _follow_up(self, job: Job, project: pj.Project, output: Path, codec: str, max_side: int,
-                   keep_date: bool, seconds: float, check: bool, report: bool, device: str) -> None:
-        """Après un export, hors de la tâche : contrôle de la vidéo écrite, puis compte rendu (sous
-        le verrou du projet, pour compter des zones qui ne changent pas pendant l'écriture). Ne
-        lève jamais : le résultat (ou l'échec, en une phrase) remplace `job.export` d'un bloc."""
-        try:
-            result = finish_export(project, output, None, seconds, check, False, device)
-            if report:
-                with self.lock:
-                    plan = plan_export(project, output, codec, None, max_side, keep_date)
-                    result = finish_export(project, output, plan, seconds, False, True, device,
-                                           checked=result["check"])
-        except Exception:  # noqa: BLE001 - l'export reste fait, la suite se dit en une phrase
-            log.exception("contrôle ou compte rendu de l'export")
-            result = {"output": str(output), "check": None, "report": None, "pending": False,
-                      "report_error": "Le contrôle ou le compte rendu de l'export n'a pas pu se faire."}
-        job.export = result
-
-    def _finish_follow_up(self) -> None:
-        """Attend la fin du contrôle de l'export précédent (appelé dans la tâche d'export suivante)."""
-        follow = self._follow
-        if follow is not None:
-            follow.join()
 
 
 def browse(directory: str | None, engine: Engine) -> dict:

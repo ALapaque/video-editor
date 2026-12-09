@@ -80,43 +80,84 @@ def _run_render(engine, body):
             break
         time.sleep(0.02)
     assert engine.job.state == "done", engine.job.message
-    engine._finish_follow_up()  # contrôle et compte rendu, faits après la tâche d'export
     assert engine.job.export["pending"] is False
     return engine.job.to_json()
 
 
-def test_the_server_export_is_done_before_its_check(analysed, tmp_path, monkeypatch):
-    """L'export est « fait » dès que la vidéo est écrite : le contrôle (qui peut charger les
-    modèles, plusieurs secondes) suit, signalé par "pending", puis son résultat remplace l'attente."""
-    import threading
+def _until(condition):
     import time
 
+    for _ in range(1500):
+        if condition():
+            return
+        time.sleep(0.02)
+    raise AssertionError("délai dépassé")
+
+
+class _Gated:
+    """Détecteur qui ne trouve rien et s'arrête à sa deuxième image jusqu'à `gate.set()`."""
+
+    def __init__(self):
+        import threading
+
+        self.gate = threading.Event()
+        self.calls = 0
+
+    def __call__(self, rgb):
+        self.calls += 1
+        if self.calls == 2:
+            self.gate.wait(20)
+        return {}
+
+
+def test_the_server_job_runs_until_the_check_is_done_with_its_progress(analysed, tmp_path, monkeypatch):
+    """La tâche d'export reste « en cours » jusqu'à la fin du contrôle et du compte rendu ; dès que
+    la vidéo est écrite, `job.export` le dit ("pending"), et la barre suit le contrôle."""
     from flouto.server import Engine
 
-    gate = threading.Event()
-
-    def slow(project, video, device):
-        gate.wait(10)
-        return FakeDetector()
-
-    monkeypatch.setattr(verify, "detector_for", slow)
+    detect = _Gated()
+    monkeypatch.setattr(verify, "detector_for", lambda project, video, device: detect)
     pj.save(analysed)
     engine = Engine(analysed)
     out = tmp_path / "sortie.mp4"
     engine.start_render({"output": str(out), "encoder": "software"})
-    for _ in range(1500):
-        if engine.job.state != "running":
-            break
-        time.sleep(0.02)
+    _until(lambda: detect.calls >= 2)
     job = engine.job.to_json()
-    assert job["state"] == "done" and out.exists()
-    assert job["export"]["pending"] is True and job["export"]["check"] is None
+    assert job["state"] == "running" and out.exists()
+    assert job["export"] == {"output": str(out), "check": None, "report": None, "report_error": "",
+                             "pending": True}
+    assert job["label"] == "Contrôle de la vidéo exportée" and job["fps"] == 0.0 and job["total"] >= 2
     assert not (tmp_path / "sortie_flouto.txt").exists()
-    gate.set()
-    engine._finish_follow_up()
-    export = engine.job.to_json()["export"]
-    assert export["pending"] is False and export["check"]["code"] == "check_clean"
+    detect.gate.set()
+    _until(lambda: engine.job.state != "running")
+    job = engine.job.to_json()
+    assert job["state"] == "done" and job["message"].startswith("Vidéo écrite")
+    assert job["export"]["pending"] is False and job["export"]["check"]["code"] == "check_clean"
     assert (tmp_path / "sortie_flouto.txt").exists()
+
+
+def test_cancelling_during_the_check_keeps_the_export(analysed, tmp_path, monkeypatch):
+    """Annuler pendant le contrôle n'interrompt que lui : la vidéo reste écrite, le compte rendu
+    est écrit et dit le contrôle interrompu, la tâche est « faite »."""
+    from flouto.server import Engine
+
+    detect = _Gated()
+    monkeypatch.setattr(verify, "detector_for", lambda project, video, device: detect)
+    pj.save(analysed)
+    engine = Engine(analysed)
+    out = tmp_path / "sortie.mp4"
+    engine.start_render({"output": str(out), "encoder": "software"})
+    _until(lambda: detect.calls >= 2)
+    engine.job.cancel = True  # comme POST /api/cancel
+    detect.gate.set()
+    _until(lambda: engine.job.state != "running")
+    job = engine.job.to_json()
+    assert job["state"] == "done" and job["message"].startswith("Vidéo écrite") and out.exists()
+    assert engine.job.cancel is False
+    check = job["export"]["check"]
+    assert check["code"] == "check_failed" and check["message"] == "Contrôle de la vidéo exportée interrompu."
+    report = (tmp_path / "sortie_flouto.txt").read_text(encoding="utf-8")
+    assert "interrompu" in report
 
 
 def test_the_server_returns_the_check_with_the_job_and_both_options_can_be_turned_off(
@@ -138,6 +179,7 @@ def test_the_server_returns_the_check_with_the_job_and_both_options_can_be_turne
     assert not (tmp_path / "b_flouto.txt").exists()
 
 
+@pytest.mark.real_check
 def test_a_failed_check_never_fails_the_export(analysed, tmp_path, monkeypatch):
     monkeypatch.setattr(verify, "_model_ready", lambda project: False)
     out = tmp_path / "floute.mp4"
@@ -187,6 +229,7 @@ def real(tmp_path_factory):
     return project
 
 
+@pytest.mark.real_check
 def test_real_detection_normal_export_is_clean_and_shifted_export_is_flagged(real, tmp_path, monkeypatch):
     # Chaque image regardée (la scène n'en a que 8) : une plaque floutée reste un rectangle clair
     # que le modèle de plaques trouve encore sur certaines images ; elle ne doit pas être signalée.
