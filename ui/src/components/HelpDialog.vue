@@ -42,7 +42,7 @@ async function copy(): Promise<void> {
     // presse-papiers refusé par le navigateur : le texte est sélectionné, à copier soi-même
     area.value?.focus();
     area.value?.select();
-    copied.value = "Le texte est sélectionné : copiez-le (Ctrl+C), puis collez-le dans votre message.";
+    copied.value = "Le texte est sélectionné : copiez-le (Ctrl+C, ou Cmd+C sur Mac), puis collez-le dans votre message.";
   }
 }
 async function openLog(): Promise<void> {

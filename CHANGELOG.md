@@ -7,8 +7,8 @@ page des versions.
 
 ## Prochaine version
 
-Pas encore diffusée. Une partie de ces changements se trouve dans les pré-versions 0.0.5 et
-0.0.6, publiées pour essai.
+Pas encore diffusée. Une partie de ces changements se trouve dans les pré-versions publiées
+pour essai depuis la 0.0.5.
 
 ### Moins de risques de laisser passer un visage ou une plaque
 

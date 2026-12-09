@@ -35,7 +35,7 @@ async function copySource(): Promise<void> {
     // presse-papiers refusé : l'adresse est sélectionnée, à copier soi-même
     address.value?.focus();
     address.value?.select();
-    copied.value = "L'adresse est sélectionnée : copiez-la (Ctrl+C).";
+    copied.value = "L'adresse est sélectionnée : copiez-la (Ctrl+C, ou Cmd+C sur Mac).";
   }
 }
 </script>

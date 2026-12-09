@@ -94,6 +94,24 @@ def test_documented_default_is_the_code_default(option):
         assert documented == str(code), f"{option} : README.md {documented!r}, code {code!r}"
 
 
+def test_command_line_help_announces_the_code_defaults():
+    """Les « (défaut X) » chiffrés des aides de `flouto run` sont les valeurs du code."""
+    parser = cli.build_parser()
+    run = parser._subparsers._group_actions[0].choices["run"]  # noqa: SLF001
+    settings = _settings_defaults()
+    checked = []
+    for action in run._actions:  # noqa: SLF001
+        announced = re.search(r"\(défaut ?:? ?([0-9]+(?:\.[0-9]+)?)", action.help or "")
+        if not announced or not action.option_strings:
+            continue
+        option = action.option_strings[-1]
+        code = action.default if action.default is not None else settings[option[2:].replace("-", "_")]
+        assert float(announced.group(1)) == pytest.approx(float(code)), (
+            f"{option} : l'aide annonce {announced.group(1)}, le code {code}")
+        checked.append(option)
+    assert {"--margin", "--extend-s", "--conf-new", "--min-hits", "--quality"} <= set(checked)
+
+
 def test_version_has_a_single_source():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert "version" not in project["project"], "le numéro ne doit être écrit que dans __init__.py"
