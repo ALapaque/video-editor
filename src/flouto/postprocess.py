@@ -246,26 +246,40 @@ def smooth_boxes(boxes: list[Box], half: int = 2) -> list[Box]:
     prend le maximum du voisinage (elle ne « respire » plus), agrandie si nécessaire pour que
     la boîte lissée contienne toujours la boîte d'origine de la même image.
     """
+    n = len(boxes)
+    if n == 0:
+        return []
     arr = np.asarray(boxes, dtype=np.float64)
-    n = len(arr)
     cx, cy = (arr[:, 0] + arr[:, 2]) / 2, (arr[:, 1] + arr[:, 3]) / 2
     hw, hh = (arr[:, 2] - arr[:, 0]) / 2, (arr[:, 3] - arr[:, 1]) / 2
-    windows = [(max(0, i - half), min(n, i + half + 1)) for i in range(n)]
+    # Voisinage de l'image i : images max(0, i - half) à min(n, i + half + 1) exclue, calculé
+    # d'un coup pour toutes les images (décalages de la suite entière) au lieu d'une image à la
+    # fois. Les résultats sont exactement ceux du calcul image par image : même maximum, et même
+    # moyenne (somme dans le même ordre, de gauche à droite, divisée par le même nombre).
+    idx = np.arange(n)
+    count = np.minimum(n, idx + half + 1) - np.maximum(0, idx - half)
 
-    def steady(size: np.ndarray) -> np.ndarray:
-        # Plus grande taille du voisinage, puis moyenne de ces maximums : la taille varie en
-        # douceur, et reste au moins égale à celle de l'image (chaque maximum la contient).
-        top = np.array([size[lo:hi].max() for lo, hi in windows])
-        return np.array([top[lo:hi].mean() for lo, hi in windows])
+    def shifted(values: np.ndarray, fill: float) -> list[np.ndarray]:
+        padded = np.full(n + 2 * half, fill, dtype=np.float64)
+        padded[half:half + n] = values
+        return [padded[k:k + n] for k in range(2 * half + 1)]
 
-    sw, sh = steady(hw), steady(hh)
-    out: list[Box] = []
-    for i, (lo, hi) in enumerate(windows):
-        mx, my = cx[lo:hi].mean(), cy[lo:hi].mean()
-        w = max(sw[i], abs(cx[i] - mx) + hw[i])
-        h = max(sh[i], abs(cy[i] - my) + hh[i])
-        out.append((mx - w, my - h, mx + w, my + h))
-    return out
+    def window_max(values: np.ndarray) -> np.ndarray:
+        return np.max(shifted(values, -np.inf), axis=0)
+
+    def window_mean(values: np.ndarray) -> np.ndarray:
+        total = np.zeros(n, dtype=np.float64)
+        for part in shifted(values, 0.0):  # hors de la suite : on ajoute zéro, sans effet
+            total = total + part
+        return total / count
+
+    # Plus grande taille du voisinage, puis moyenne de ces maximums : la taille varie en douceur,
+    # et reste au moins égale à celle de l'image (chaque maximum la contient).
+    sw, sh = window_mean(window_max(hw)), window_mean(window_max(hh))
+    mx, my = window_mean(cx), window_mean(cy)
+    w = np.maximum(sw, np.abs(cx - mx) + hw)
+    h = np.maximum(sh, np.abs(cy - my) + hh)
+    return list(zip((mx - w).tolist(), (my - h).tolist(), (mx + w).tolist(), (my + h).tolist(), strict=True))
 
 
 class TrackZones:
@@ -767,14 +781,46 @@ LOST_START = "le flou commence en pleine image : l'objet était peut-être déj�
 REASON_CODES = {LOST_END: "lost_end", LOST_START: "lost_start"}
 
 
-def _continued(track: Track, at_end: bool, others: list[Track], video: VideoInfo) -> bool:
-    """Vrai si une autre piste floutée prend le relais de ce bout (pont, ou piste en parallèle)."""
+class _Spans:
+    """Début et fin de chaque piste d'un ensemble, rangés par seconde : retrouve d'un coup les
+    pistes présentes autour d'un instant, au lieu de parcourir toutes les pistes du clip pour
+    chaque bout de piste (sur un long projet, des millions de comparaisons à chaque correction)."""
+
+    def __init__(self, tracks: list[Track], video: VideoInfo):
+        self.bucket = max(1.0, float(1 / video.tb))
+        self.span: dict[int, tuple[float, float]] = {}
+        self.buckets: dict[int, list[Track]] = {}
+        for t in tracks:
+            obs = _ordered(t)
+            first, last = obs[0][0], obs[-1][0]
+            self.span[id(t)] = (first, last)
+            for b in range(int(first // self.bucket), int(last // self.bucket) + 1):
+                self.buckets.setdefault(b, []).append(t)
+
+    def near(self, lo: float, hi: float) -> list[Track]:
+        """Pistes dont la durée peut toucher [lo, hi] (sur-ensemble, chacune une fois)."""
+        seen: dict[int, Track] = {}
+        for b in range(int(lo // self.bucket), int(hi // self.bucket) + 1):
+            for t in self.buckets.get(b, ()):
+                seen.setdefault(id(t), t)
+        return list(seen.values())
+
+
+def _continued(
+    track: Track, at_end: bool, others: list[Track], video: VideoInfo, spans: _Spans | None = None
+) -> bool:
+    """Vrai si une autre piste floutée prend le relais de ce bout (pont, ou piste en parallèle).
+
+    `spans` : index de `others` déjà construit (voir `_Spans`), pour ne pas le refaire à chaque
+    bout de piste. Le résultat est le même avec ou sans lui."""
     at, box, v = _tip(track, at_end)
     reach = BRIDGE_MAX_S / float(video.tb)
-    for o in others:
+    spans = spans or _Spans(others, video)
+    candidates = spans.near(at, at + reach) if at_end else spans.near(at - reach, at)
+    for o in candidates:
         if o is track or o.kind != track.kind:
             continue
-        first, last = _ordered(o)[0][0], _ordered(o)[-1][0]
+        first, last = spans.span[id(o)]
         if at_end and first <= at + reach and last > at:
             when = max(at, first)
         elif not at_end and last >= at - reach and first < at:
@@ -800,6 +846,7 @@ def lost_alerts(
     analysée (ou de la vidéo) n'est pas une perte. Sans lui, seuls les bords de la vidéo comptent.
     """
     pool = [t for t in tracks if _eligible(t, settings)]
+    index = _Spans(pool, video)
     spans = [(int(a), int(b)) for a, b in analyzed] if analyzed else [(video.start_pts, video.end_pts)]
     frame = float(video.frame_pts)
     window = LOST_ALERT_S / float(video.tb)
@@ -826,7 +873,7 @@ def lost_alerts(
             if (moved[0] <= margin or moved[1] <= margin
                     or moved[2] >= video.width - margin or moved[3] >= video.height - margin):
                 continue
-            if _continued(t, at_end, pool, video):
+            if _continued(t, at_end, pool, video, index):
                 continue
             if at_end:
                 out.append((at, int(min(at + window, hi - frame)), t.kind, [LOST_END], t.id))
