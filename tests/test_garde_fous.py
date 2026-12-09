@@ -140,8 +140,9 @@ def test_an_interrupted_analysis_keeps_what_is_done_and_resumes_from_there(proje
     clip = project.clips[0]
     state = project.analysis[clip.id]
     step = (clip.video.end_pts - clip.video.start_pts) // clip.video.frames
-    # analysé : les 25 premières images exactement, enregistré dans le fichier projet
-    assert state.analyzed == [[clip.video.start_pts, clip.video.start_pts + 25 * step]]
+    # analysé : les 25 premières images exactement (jusqu'à la 25e incluse, pas au-delà),
+    # enregistré dans le fichier projet
+    assert state.analyzed == [[clip.video.start_pts, clip.video.start_pts + 24 * step + 1]]
     assert pj.load(project.path).analysis[clip.id].analyzed == state.analyzed
     assert needed_intervals(project, clip)  # le reste est encore à analyser : l'export le refuse
     with pytest.raises(RenderError, match="pas été analysés"):
