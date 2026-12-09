@@ -42,7 +42,7 @@ def test_old_analysis_is_redone_only_where_the_old_reading_was_wrong(tmp_path, o
     project = make_project(tmp_path, old_clips[name])
     assert analyze_project(project, detect_fn=FakeDetector())
     fresh = pj.load(project.path)
-    assert fresh.analysis["c1"].reader == 1 and needed_intervals(fresh, fresh.clips[0]) == []
+    assert fresh.analysis["c1"].reader == 2 and needed_intervals(fresh, fresh.clips[0]) == []
 
     old = _as_old_project(project)
     assert old.analysis["c1"].reader == 0
@@ -54,7 +54,7 @@ def test_old_analysis_is_redone_only_where_the_old_reading_was_wrong(tmp_path, o
         assert detector.calls == N
         assert any("ancienne version de Flouto" in n and "camescope.mts" in n for n in old.notes)
         again = pj.load(old.path)
-        assert again.analysis["c1"].reader == 1 and needed_intervals(again, again.clips[0]) == []
+        assert again.analysis["c1"].reader == 2 and needed_intervals(again, again.clips[0]) == []
     else:
         # MP4 et MOV : l'ancienne lecture était exacte, rien n'est refait
         assert needed_intervals(old, old.clips[0]) == [] and frames_to_analyze(old) == 0

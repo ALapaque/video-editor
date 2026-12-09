@@ -37,7 +37,7 @@ from .dash import missing_span
 from .postprocess import ZoneIndex
 from .progress import Progress
 from .timeline import ResolvedSegment, format_time, mute_intervals, pts_to_sec, resolve_segments
-from .video import iter_frames, quarter_turns, upright
+from .video import iter_frames, upright
 
 FADE_S = 0.008  # fondu audio à chaque point de coupe ou de silence
 # Noms des décodeurs PyAV : le MP3 se décode par « mp3float » (« mp3 » gardé par prudence).
@@ -99,11 +99,6 @@ def check_ready(project: pj.Project, segments: list[ResolvedSegment], output: Pa
                 f"le suivi d'un objet (compteur, téléphone…) ne couvre pas tous les passages gardés du clip {clip.id}. "
                 "Lancez « flouto analyze » sur ce projet pour le prolonger."
             )
-        state = project.analysis.get(clip.id)
-        if state is not None and state.unreadable and _turned(path):
-            # Après une image illisible, l'analyse lit la suite sans la redresser : ses détections y
-            # sont dans le mauvais sens. Mieux vaut refuser que d'écrire ces images.
-            raise RenderError(TURNED_AND_DAMAGED.format(name=Path(clip.path).name), code="damaged_turned")
     if formats_differ(used) and project.conform not in ("first", "largest"):
         lines = [
             f"  {c.id} : {c.video.width}x{c.video.height}, {float(c.video.fps_fraction):.3f} i/s, "
@@ -963,31 +958,6 @@ TOO_DAMAGED = (
     "la vidéo « {name} » est trop abîmée : trop d'images illisibles dans un même passage. "
     "L'export a été arrêté."
 )
-TURNED_AND_DAMAGED = (
-    "la vidéo « {name} » est abîmée et a été filmée téléphone tourné : pour ce cas, Flouto ne peut "
-    "pas encore garantir que les images qui suivent le passage abîmé ont été analysées dans le bon "
-    "sens. L'export est refusé pour ne rien laisser passer sans flou."
-)
-
-
-def _turned(path: Path) -> bool:
-    """Vrai si les images du fichier portent une consigne de rotation (première image lisible).
-    Rien de lisible : vrai, par prudence."""
-    try:
-        container = av.open(str(path))
-    except (av.FFmpegError, OSError):
-        return True
-    with container:
-        stream = container.streams.video[0]
-        frames = container.decode(stream)
-        for _ in range(MAX_UNREADABLE):
-            try:
-                frame = next(frames, None)
-            except av.FFmpegError:
-                frames = container.decode(stream)
-                continue
-            return frame is None or quarter_turns(getattr(frame, "rotation", 0)) != 0
-    return True
 
 
 class Damage:

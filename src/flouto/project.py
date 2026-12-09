@@ -250,8 +250,9 @@ class ClipAnalysis:
     confirmed: int = 0
     # Version de la lecture des images avec laquelle l'analyse a été faite. 0 : avant le saut
     # exact dans le fichier (projet ancien, champ absent), inexact sur certains conteneurs ;
-    # 1 : saut vérifié. Voir `analyze.stale_reading`.
-    reader: int = 1
+    # 1 : saut vérifié ; 2 : après une image illisible, la suite est lue redressée comme le reste.
+    # Voir `analyze.stale_reading`.
+    reader: int = 2
     # Passages illisibles (vidéo abîmée) sautés par l'analyse : couples [a, b] de PTS, la dernière
     # image lue avant et la première image lue après. Les images strictement entre les deux n'ont
     # jamais été montrées au détecteur : l'export les floute en entier (voir `render`). Vidé

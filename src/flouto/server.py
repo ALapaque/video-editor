@@ -132,6 +132,10 @@ _WIN_DISK_FULL = {39, 112}
 
 def _filename(exc: BaseException) -> str:
     name = getattr(exc, "filename", None)
+    # Pour une erreur de lecture (et non d'ouverture), PyAV range à cet endroit le nom de la fonction
+    # de FFmpeg qui a échoué (« avcodec_send_packet() ») : rien qui se montre à l'écran.
+    if isinstance(exc, av.FFmpegError) and str(name or "").endswith("()"):
+        return ""
     return f" ({name})" if name else ""
 
 

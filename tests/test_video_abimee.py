@@ -198,20 +198,106 @@ def test_the_server_job_ends_with_a_stable_code(tmp_path):
     assert not (tmp_path / "sortie.mp4").exists()
 
 
-def test_damaged_and_turned_video_is_refused(tmp_path):
-    """Après une image illisible, l'analyse lit la suite sans la redresser : une vidéo à la fois
-    abîmée et tournée est refusée à l'export plutôt que de risquer des flous à côté."""
+def _damaged_early(folder, rotation: int):
+    """Clip de `clips.py` (MP4, image clé toutes les 30 images), abîmé vers son premier quart :
+    l'objet est encore dans l'image après le passage abîmé. `rotation` : filmé téléphone tourné."""
     from clips import FORMATS, make_clip
 
-    video = make_clip(tmp_path / "t.mp4", FORMATS["mp4"], frames=30, audio=False, rotation=90)
-    project = analyzed(tmp_path, video)
-    project.analysis["c1"].unreadable = [[10 * STEP, 12 * STEP]]
-    with pytest.raises(RenderError, match="tourné") as error:
-        render_project(project, tmp_path / "out.mp4", encoder="software")
-    assert error.value.code == "damaged_turned"
-    project.analysis["c1"].unreadable = []
-    render_project(project, tmp_path / "out.mp4", encoder="software")  # saine : exportée
+    folder.mkdir()
+    video = make_clip(folder / "t.mp4", FORMATS["mp4"], frames=150, audio=False, rotation=rotation)
+    data = bytearray(video.read_bytes())
+    at = len(data) // 4
+    rng = random.Random(5)
+    data[at : at + 30000] = bytes(rng.randrange(256) for _ in range(30000))
+    broken = folder / "abime.mp4"
+    broken.write_bytes(data)
+    return broken
 
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_damaged_and_turned_video_is_analyzed_upright_and_exported(tmp_path, rotation):
+    """Après une image illisible, la suite reste lue dans le sens de l'affichage : les boîtes
+    tombent sur l'objet, comme pour une vidéo stockée droite, et l'export floute l'objet. (Avant,
+    la suite était lue couchée : aucune boîte ne tombait sur l'objet.)"""
+    from clips import H, W
+
+    shapes = set()
+
+    class Recorder(FakeDetector):
+        def __call__(self, rgb):
+            shapes.add(rgb.shape[:2])
+            return super().__call__(rgb)
+
+    project = make_project(tmp_path, _damaged_early(tmp_path / "v", rotation))
+    assert analyze_project(project, detect_fn=Recorder())
+    state = project.analysis["c1"]
+    assert state.unreadable and max(b for _, b in state.unreadable) < 60 * STEP  # abîmée, et tôt
+    assert shapes == {(H, W)}  # aucune image couchée n'a été montrée au détecteur
+    # À partir de l'image clé qui suit le passage abîmé (image 60), et tant que l'objet est entier
+    # dans l'image, chaque boîte est exactement sur l'objet.
+    seen = {round(o[0] / STEP): tuple(o[1:5]) for t in state.tracks for o in t.obs}
+    sound = range(60, 125)
+    assert [seen.get(i) for i in sound] == [object_box(i) for i in sound]
+
+    render_project(project, tmp_path / "out.mp4", encoder="software")  # plus de refus
+    frames = dict(exported(tmp_path / "out.mp4"))
+    assert frames[60].shape[:2] == (H, W)
+    for i in sound:
+        x1, y1, x2, y2 = object_box(i)
+        assert detail(frames[i][y1 + 6 : y2 - 6, x1 + 6 : x2 - 6]) < 8, i  # l'objet est flouté
+        # Le reste de l'image est intact. Juste après le passage abîmé, l'encodeur de l'export
+        # perd du détail pendant quelques images (mesuré : il revient avant l'image 66).
+        assert detail(frames[i]) > (20 if i >= 70 else 5), i
+
+
+def test_damaged_video_analyzed_by_the_previous_reading_is_analyzed_again(tmp_path):
+    """La lecture n° 1 ne redressait plus les images après un passage illisible. Une analyse de
+    vidéo abîmée faite avec elle est périmée : l'export la refuse tant qu'elle n'est pas refaite.
+    Celle d'une vidéo saine, que ce défaut ne touchait pas, est gardée."""
+    project = analyzed(tmp_path, damaged(tmp_path))
+    assert analyze.READER_VERSION == 2
+    assert project.analysis["c1"].reader == 2 and project.analysis["c1"].unreadable
+    project.analysis["c1"].reader = 1
+    pj.save(project)
+    old = pj.load(project.path)
+    assert old.analysis["c1"].reader == 1 and old.analysis["c1"].unreadable
+    assert needed_intervals(old, old.clips[0])
+    with pytest.raises(RenderError, match="n'ont pas été analysés"):
+        render_project(old, tmp_path / "out.mp4", encoder="software")
+    detector = FakeDetector()
+    assert analyze_project(old, detect_fn=detector)
+    assert detector.calls > 250  # refaite en entier, pas seulement autour du passage abîmé
+    assert any("ancienne version de Flouto" in n and "abime.mp4" in n for n in old.notes)
+    again = pj.load(old.path)
+    assert again.analysis["c1"].reader == 2 and again.analysis["c1"].unreadable
+    assert needed_intervals(again, again.clips[0]) == []
+    render_project(again, tmp_path / "out.mp4", encoder="software")
+
+    (tmp_path / "saine").mkdir()
+    healthy = analyzed(tmp_path / "saine", make_video(tmp_path / "saine" / "v.mp4", frames=60, audio=False))
+    healthy.analysis["c1"].reader = 1
+    pj.save(healthy)
+    kept = pj.load(healthy.path)
+    assert kept.analysis["c1"].reader == 1 and needed_intervals(kept, kept.clips[0]) == []
+
+
+
+def test_reading_error_is_worded_without_the_name_of_an_internal_function(tmp_path):
+    """Erreur de lecture au milieu d'une vidéo abîmée : la phrase montrée à l'écran ne porte pas le
+    nom de la fonction interne qui a échoué (avant : « Fichier vidéo illisible
+    (avcodec_send_packet()) »). Pour un fichier impossible à ouvrir, son nom reste donné."""
+    from flouto.server import describe_error
+
+    with pytest.raises(av.FFmpegError) as caught, av.open(str(damaged(tmp_path))) as container:
+        for _ in container.decode(video=0):
+            pass
+    error = describe_error(caught.value)
+    assert error.code == "video_unreadable"
+    assert str(error) == "Fichier vidéo illisible : il est peut-être abîmé, ou dans un format non pris en charge."
+    (tmp_path / "vide.mp4").write_bytes(b"pas une video" * 50)
+    with pytest.raises(av.FFmpegError) as caught:
+        av.open(str(tmp_path / "vide.mp4"))
+    assert "vide.mp4" in str(describe_error(caught.value))
 
 
 # --- Point 5 : le dire avant l'export ----------------------------------------------------------

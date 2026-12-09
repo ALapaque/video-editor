@@ -27,7 +27,7 @@ from .postprocess import build_review
 from .progress import Progress
 from .timeline import kept_intervals, pts_to_sec, resolve_segments
 from .tracking import LiveTrack, Tracker
-from .video import frames_outside, iter_frames
+from .video import frames_outside, iter_frames, upright
 
 # Marge analysée autour de chaque passage gardé : les flous sont prolongés avant et
 # après chaque objet, il faut donc connaître les objets juste au-delà des coupes.
@@ -40,21 +40,29 @@ DetectFn = Callable[[np.ndarray], dict[str, np.ndarray]]
 # Lecture des images (voir `pj.ClipAnalysis.reader`). Avant la version 1, le saut dans le fichier
 # pouvait atterrir trop tard sur certains conteneurs, et l'intervalle demandé était inscrit
 # « analysé » (fiche F2). Sur ces extensions-là, l'ancienne lecture était déjà exacte.
-READER_VERSION = 1
+# Avant la version 2, la suite d'un passage qui contenait une image illisible (vidéo abîmée) était
+# lue sans être redressée : sur une vidéo filmée téléphone tourné, les détections y étaient dans
+# le mauvais sens.
+READER_VERSION = 2
 OLD_READER_EXACT = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".wmv", ".3gp"})
 STALE_READING_NOTE = ("L'analyse de {name} avait été faite par une ancienne version de Flouto, qui "
                       "lisait mal ce type de fichier : elle est refaite en entier.")
 
 
 def stale_reading(clip: pj.Clip, state: pj.ClipAnalysis) -> bool:
-    """Vrai si l'analyse du clip a été faite avec l'ancienne lecture sur un type de fichier où
-    elle était inexacte : des intervalles peuvent y être inscrits « analysés » sans l'avoir été.
-    Elle est alors traitée comme périmée, comme après un changement de réglages."""
-    return (
-        bool(state.analyzed)
-        and state.reader < READER_VERSION
-        and Path(clip.path).suffix.lower() not in OLD_READER_EXACT
-    )
+    """Vrai si l'analyse du clip a été faite avec une ancienne lecture, dans un cas où elle était
+    inexacte. Elle est alors traitée comme périmée, comme après un changement de réglages.
+
+    - Avant la version 1, sur certains types de fichiers : des intervalles peuvent être inscrits
+      « analysés » sans l'avoir été.
+    - Avant la version 2, sur une vidéo abîmée (des passages illisibles ont été sautés) : après le
+      premier, les images n'étaient plus redressées. Sans savoir ici si la vidéo est tournée, toute
+      analyse de ce genre est refaite : cela ne coûte qu'une analyse de plus sur une vidéo abîmée."""
+    if not state.analyzed:
+        return False
+    if state.reader < 1 and Path(clip.path).suffix.lower() not in OLD_READER_EXACT:
+        return True
+    return state.reader < 2 and bool(state.unreadable)
 
 
 def needed_intervals(project: pj.Project, clip: pj.Clip, edges: bool = False) -> list[intervals.Interval]:
@@ -289,7 +297,7 @@ class _Resume:
                 break
             self.first_pts = pts if self.first_pts is None else self.first_pts
             self.last_pts = pts
-            return frame
+            return upright(frame)  # comme `video.FrameReader` : toujours dans le sens de l'affichage
         self.finished = True
         raise StopIteration
 
