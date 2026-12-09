@@ -16,6 +16,11 @@ PROJECT_SUFFIX = ".flouto.json"
 OLD_PROJECT_SUFFIX = ".motoblur.json"
 PROJECT_SUFFIXES = (PROJECT_SUFFIX, OLD_PROJECT_SUFFIX)
 
+# Longueur maximale d'un nom de fichier (octets sous Linux et macOS, caractères sous Windows),
+# et place gardée pour ce que Flouto ajoute à un nom (« .partiel », « _2 », « .bak »…).
+NAME_MAX = 255
+NAME_ROOM = 24
+
 
 def env(name: str) -> str | None:
     """Variable `FLOUTO_<name>`, ou à défaut l'ancienne `MOTO_BLUR_<name>`."""
@@ -51,9 +56,37 @@ def project_name(path: Path | str) -> str:
     return name[:-5] if name.endswith(".json") else name
 
 
+class NameTooLongError(ValueError):
+    """Nom de fichier trop long pour le disque (message pour l'utilisateur)."""
+
+    code = "name_too_long"
+
+
+def fit_stem(stem: str, suffix: str) -> str:
+    """`stem`, raccourci si besoin pour que `stem + suffix` laisse la place de `NAME_ROOM` octets
+    sous `NAME_MAX` (une vidéo au nom très long garde ainsi un projet et un export possibles)."""
+    budget = NAME_MAX - NAME_ROOM - len(suffix.encode())
+    raw = stem.encode()
+    if len(raw) <= budget:
+        return stem
+    return raw[:budget].decode(errors="ignore").rstrip(" .") or "video"
+
+
+def check_name(path: Path, extra: str = "") -> None:
+    """Lève `NameTooLongError` si le nom de `path` (avec `extra` ajouté, par exemple « .partiel »)
+    dépasse ce que le disque accepte."""
+    name = Path(path).name
+    if len((name + extra).encode()) > NAME_MAX:
+        shown = name if len(name) <= 40 else name[:30] + "…" + name[-8:]
+        raise NameTooLongError(
+            f"Le nom « {shown} » est trop long ({len(name)} caractères) : choisissez un nom plus court."
+        )
+
+
 def project_beside(video: Path) -> Path:
-    """Fichier projet rangé à côté de la vidéo : le nouveau nom, sauf si seul un ancien existe."""
-    new = video.with_name(video.stem + PROJECT_SUFFIX)
+    """Fichier projet rangé à côté de la vidéo : le nouveau nom, sauf si seul un ancien existe.
+    Le nom d'une vidéo au nom très long est raccourci (`fit_stem`)."""
+    new = video.with_name(fit_stem(video.stem, PROJECT_SUFFIX) + PROJECT_SUFFIX)
     old = video.with_name(video.stem + OLD_PROJECT_SUFFIX)
     if not new.exists() and old.exists():
         return old
@@ -107,7 +140,7 @@ def project_for(video: Path) -> Path:
     from . import project as pj  # import tardif : `project` utilise ce module
 
     folder = projects_home() / pj.fingerprint(video)
-    elsewhere = folder / (video.stem + PROJECT_SUFFIX)
+    elsewhere = folder / (fit_stem(video.stem, PROJECT_SUFFIX) + PROJECT_SUFFIX)
     folder.mkdir(parents=True, exist_ok=True)
     if not elsewhere.exists() and beside.exists():
         try:

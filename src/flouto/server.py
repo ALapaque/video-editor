@@ -142,6 +142,11 @@ def describe_error(exc: BaseException) -> ApiError:
     where = _filename(exc)
     if isinstance(exc, OSError) and (exc.errno in _DISK_FULL or getattr(exc, "winerror", None) in _WIN_DISK_FULL):
         return ApiError("Le disque est plein : libérez de la place, puis recommencez.", 507, "disk_full")
+    if isinstance(exc, OSError) and exc.errno == errno.ENAMETOOLONG:
+        return ApiError(
+            f"Le nom du fichier{where} est trop long pour ce disque : raccourcissez le nom du fichier ou"
+            " celui de ses dossiers.", 400, "name_too_long",
+        )
     if isinstance(exc, OSError) and exc.errno == errno.EROFS:
         return ApiError(
             f"Ce dossier est en lecture seule{where} (carte mémoire verrouillée, disque réseau) :"
@@ -1366,6 +1371,10 @@ class Engine:
             output = export_folder(project) / output
         if output.suffix.lower() not in (".mp4", ".mov", ".mkv"):
             output = output.with_name(output.name + ".mp4")
+        try:
+            names.check_name(output, ".partiel_extrait")
+        except names.NameTooLongError as exc:
+            raise ApiError(str(exc), 400, exc.code) from exc
         preset = body.get("preset", "source")
         if preset not in EXPORT_PRESETS:
             raise ApiError("préréglage d'export inconnu.")

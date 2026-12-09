@@ -894,6 +894,7 @@ def render_project(
     les autres métadonnées (GPS, appareil, titre…) sont toujours retirées.
     """
     output = Path(output)
+    names.check_name(output, ".partiel")  # nom trop long : message clair plutôt qu'erreur du système
     check_ready(project, resolve_segments(project), output)
     plan = plan_export(project, output, codec, window, max_side, keep_date)
     segments, clips, video, color_clip = plan.segments, plan.clips, plan.video, plan.color_clip
