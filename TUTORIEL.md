@@ -135,7 +135,7 @@ l'analyse ne porte que sur la partie gardée.
    annonce la durée. Cliquez « Lancer l'analyse ». Le logiciel cherche les visages et les plaques
    image par image. La durée dépend de l'ordinateur (de quelques minutes à plus d'une heure pour
    une longue vidéo) ; le temps restant s'affiche après quelques secondes. Au tout premier
-   lancement, les modèles de détection sont téléchargés (environ 65 Mo). Vous pouvez laisser
+   lancement, les modèles de détection sont téléchargés (environ 100 Mo). Vous pouvez laisser
    l'ordinateur travailler ; à la fin, l'assistant passe seul à la suite.
 5. **Vérification.** Il n'y a rien à valider : **tout ce que le logiciel a trouvé est flouté**.
    Il reste à regarder la vidéo une fois, seul moyen de repérer ce que le logiciel n'a jamais
@@ -268,10 +268,10 @@ tester vite.
    passage voulu, cliquez « Couper ici ». Placez-la à la fin, « Couper ici » encore.
    Cliquez les passages à jeter puis « Supprimer le passage ».
 4. **Analyser.** Cliquez « Analyser » (bouton orange, au-dessus de la vidéo). Au premier lancement, les modèles de
-   détection sont téléchargés (environ 65 Mo). Le logiciel mesure ensuite, pendant quelques
+   détection sont téléchargés (environ 100 Mo). Le logiciel mesure ensuite, pendant quelques
    secondes, l'accélération matérielle contre le processeur et garde le plus rapide. À la fin,
    la fenêtre de progression indique la vitesse en images par seconde, ce qui a servi (`CoreML`, `Dml` ou
-   `CPU`) et les deux temps mesurés. **Notez cette ligne**, elle m'intéresse.
+   `CPU`) et les deux temps mesurés.
 5. **Vérifier.** Cliquez « Commencer la relecture ». Tout ce que le logiciel a trouvé est déjà
    flouté ; vous regardez la vidéo une fois, à 2× : un clic sur un flou en trop le retire,
    la touche S signale ce qui reste lisible (détails plus bas, partie « Vérification »).
@@ -574,15 +574,15 @@ navigateur, et sans rien installer d'autre (ni uv, ni Python).
 Au démarrage, Flouto regarde s'il existe une version plus récente sur la page des versions.
 Si oui, il propose « Mettre à jour » ou « Plus tard » ; rien n'est téléchargé sans votre
 accord. Le paquet est vérifié par sa signature avant d'être installé, puis l'application
-redémarre ; vos projets sont conservés. C'est le seul appel réseau en dehors du premier
-téléchargement des modèles : le traitement des vidéos reste entièrement local. Pour
-désactiver cette vérification, lancez l'application avec la variable `FLOUTO_NO_UPDATE=1`.
+redémarre ; vos projets sont conservés. En dehors de cette question et du téléchargement des
+modèles (la première fois que chacun sert), Flouto n'utilise pas Internet : le traitement des
+vidéos reste entièrement local. Pour désactiver cette vérification, lancez l'application avec
+la variable `FLOUTO_NO_UPDATE=1`.
 
 ### Si l'application ne démarre pas
 
-L'application installée n'a été essayée que sous Linux, jamais sur un vrai Mac ni un vrai
-PC. Si elle ne démarre pas, utilisez `uv run flouto ui` (section 2), qui offre exactement
-la même interface, et dites-moi ce qui s'affiche.
+Si elle ne démarre pas, utilisez `uv run flouto ui` (section 2), qui offre exactement la même
+interface, et notez ce qui s'affiche.
 
 ### Publier une nouvelle version (pour le développeur)
 
