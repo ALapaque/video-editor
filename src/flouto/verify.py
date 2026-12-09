@@ -61,7 +61,13 @@ CHECK_FLOOR = 0.5
 # valeur absolue du laplacien, en niveaux de gris. Mesuré : 0,0 dans une plaque floutée, 24 dans
 # un visage net. Seuil prudent, à régler sur de vraies vidéos (une scène de nuit très sombre
 # donne moins de détail).
-CHECK_MIN_DETAIL = 1.5
+# Grands objets (les bords des cases d'une mosaïque ont du laplacien), mesurés après encodage
+# H.264 avec les réglages de flou par défaut du projet (`tests/test_controle_detail.py`) : plaque
+# de 360 et 480 px en mosaïque 0,47 et 0,35, nette 30 et 22 ; visage de 300 et 420 px en
+# mosaïque 0,92 et 0,87, net 16,5 et 15,8. Le seuil d'abord pris (1,5) n'était qu'à 1,6 fois la
+# mosaïque la plus détaillée : il passe à 3, à plus de 3 fois la mosaïque et 5 fois sous le
+# moins détaillé des objets nets.
+CHECK_MIN_DETAIL = 3.0
 # Part de la durée de l'export qu'on s'accorde pour le contrôle (objectif : moins de 10 %).
 CHECK_BUDGET = 0.08
 CHECK_MIN_IMAGES = 6  # images regardées au moins, même si le budget est dépassé (vidéo courte)
