@@ -18,7 +18,8 @@ from . import project as pj
 from .analyze import analyze_project, apply_ignore_zones, apply_preset, refresh_review
 from .video import probe
 
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".m4v", ".avi", ".mts", ".webm"}
+# `.m2ts` et `.ts` : flux de transport (caméscopes, enregistreurs), saut exact depuis le lot B.
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".m4v", ".avi", ".mts", ".m2ts", ".ts", ".webm"}
 
 
 def open_or_create(path: Path) -> pj.Project:

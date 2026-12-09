@@ -14,13 +14,16 @@ détail qu'une horizontale) :
 
 from __future__ import annotations
 
+import contextlib
 from fractions import Fraction
 from pathlib import Path
 
 import av
 
+from . import names
 from . import project as pj
 from .progress import Progress
+from .video import upright
 
 PROXY_HEIGHT = 540  # aperçu rapide : petit côté de l'image
 FINE_HEIGHT = 1080  # aperçu net
@@ -38,6 +41,31 @@ def proxy_path(project: pj.Project, clip: pj.Clip, fine: bool = False) -> Path:
     vertical = clip.video.height > clip.video.width
     tag = f"-{FINE_HEIGHT}" if fine else ("-v540" if vertical else "")
     return proxy_dir(project) / f"{clip.id}-{clip.fingerprint}{tag}.mp4"
+
+
+def forget_previews(project: pj.Project, clip_ids: list[str]) -> None:
+    """Efface les aperçus et vignettes déjà fabriqués pour ces clips (ils se refont à la demande).
+
+    Sert quand l'image d'un clip change de sens : ancien projet d'une vidéo tournée, dont les
+    aperçus avaient été fabriqués couchés (voir `video.redress_rotated`).
+    """
+    folder = proxy_dir(project)
+    for clip in project.clips:
+        if clip.id not in clip_ids:
+            continue
+        patterns = (f"{clip.id}-{clip.fingerprint}*.mp4", f"cache/bande-{clip.id}-{clip.fingerprint}-*",
+                    f"cache/vignette-{clip.fingerprint}-*")
+        for pattern in patterns:
+            for old in folder.glob(pattern):
+                with contextlib.suppress(OSError):  # dossier en lecture seule : tant pis
+                    old.unlink()
+
+
+def proxy_space(video: pj.VideoInfo, fine: bool = False) -> int:
+    """Place à exiger avant de fabriquer un aperçu : débit généreux (aperçu rapide 3 Mb/s, net
+    10 Mb/s, plus le son) sur toute la durée, plus 50 Mo."""
+    rate = (10_000_000 if fine else 3_000_000) + 128_000
+    return int(rate * max(0.0, video.duration_s) / 8) + 50_000_000
 
 
 def proxy_size(video: pj.VideoInfo, fine: bool = False) -> tuple[int, int]:
@@ -62,6 +90,7 @@ def build_proxy(
     target = proxy_path(project, clip, fine)
     if target.exists():
         return target
+    names.ensure_space(target.parent, proxy_space(clip.video, fine), "l'aperçu de cette vidéo")
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".partiel.mp4")
     v = clip.video
@@ -93,7 +122,7 @@ def build_proxy(
                     for frame in packet.decode():
                         if frame.pts is None:
                             continue
-                        small = frame.reformat(width=width, height=height, format="yuv420p")
+                        small = upright(frame).reformat(width=width, height=height, format="yuv420p")
                         small.pts = frame.pts - v.start_pts
                         small.time_base = v.tb
                         small.pict_type = av.video.frame.PictureType.NONE

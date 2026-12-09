@@ -331,6 +331,40 @@ def _relative_to_project(video: Path, project_path: Path) -> str:
         return str(video.resolve())
 
 
+def projects_with_video(video: Path, folders: list[Path], limit: int = 300) -> list[Path]:
+    """Projets de ces dossiers (et de leurs sous-dossiers directs) dont un clip a l'empreinte de
+    `video` : la vidéo a été renommée ou déplacée après la création du projet (fiche F9). Les plus
+    récents d'abord. Un projet illisible est ignoré ; au plus `limit` fichiers sont lus."""
+    from .names import is_project
+
+    print_ = fingerprint(video)
+    seen: list[Path] = []
+    for folder in folders:
+        for pattern in ("*.json", "*/*.json"):
+            with contextlib.suppress(OSError):
+                seen += [p for p in Path(folder).glob(pattern) if is_project(p.name)]
+    found = []
+    for path in list(dict.fromkeys(seen))[:limit]:
+        try:
+            doc = json.loads(path.read_bytes().decode("utf-8"))
+            if any(c.get("fingerprint") == print_ for c in doc.get("clips", [])):
+                found.append(path)
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def relink_clip(project: Project, clip: Clip, video_path: Path) -> None:
+    """Rattache un clip à sa vidéo renommée ou déplacée. Lève `ValueError` si ce n'est pas la même
+    vidéo (empreinte différente) : l'analyse et les corrections ne lui correspondraient pas."""
+    if fingerprint(video_path) != clip.fingerprint:
+        raise ValueError(
+            f"« {video_path.name} » n'est pas la vidéo de ce projet (son contenu est différent) : "
+            "elle n'a pas été rattachée."
+        )
+    clip.path = _relative_to_project(video_path, project.path) if project.path else str(video_path)
+
+
 def add_clip(project: Project, video_path: Path, video: VideoInfo, audio: AudioInfo | None) -> Clip:
     n = len(project.clips) + 1
     while any(c.id == f"c{n}" for c in project.clips):
@@ -623,9 +657,26 @@ def parse(raw: bytes, path: Path) -> Project:
     if version != PROJECT_VERSION:
         raise _damaged(path, "incomplete")
     try:
-        return _build(doc, path)
+        project = _build(doc, path)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
         raise _damaged(path, "incomplete") from exc
+    _redress(project)
+    return project
+
+
+def _redress(project: Project) -> None:
+    """Ancien projet d'une vidéo tournée : images désormais redressées au décodage, coordonnées
+    tournées avec elles et analyse automatique à refaire (voir `video.redress_rotated`). Les
+    clips concernés sont notés sur le projet en mémoire (`redressed_clips`), pas dans le fichier."""
+    from .video import redress_rotated  # import tardif : `video` importe ce module
+
+    project.__dict__["_redressed"] = redress_rotated(project)
+
+
+def redressed_clips(project: Project) -> list[str]:
+    """Clips redressés à l'ouverture de ce projet (vidéo tournée analysée couchée par une
+    ancienne version) : à dire à l'utilisateur, leur analyse est à refaire."""
+    return list(project.__dict__.get("_redressed", []))
 
 
 def load(path: Path) -> Project:

@@ -19,7 +19,7 @@ import contextlib
 import io
 import platform
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 from av.video.frame import PictureType
 
+from . import names
 from . import project as pj
 from .analyze import needed_intervals, unanalyzed_edge_frames
 from .blur import SUPPORTED_FORMATS, blur_frame, plane_array
@@ -35,12 +36,17 @@ from .dash import missing_span
 from .postprocess import ZoneIndex
 from .progress import Progress
 from .timeline import ResolvedSegment, format_time, mute_intervals, pts_to_sec, resolve_segments
-from .video import iter_frames
+from .video import iter_frames, upright
 
 FADE_S = 0.008  # fondu audio à chaque point de coupe ou de silence
-COPYABLE_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
+# Noms des décodeurs PyAV : le MP3 se décode par « mp3float » (« mp3 » gardé par prudence).
+COPYABLE_AUDIO = {"aac", "mp3", "mp3float", "ac3", "eac3", "alac"}
 DEBUG_COLORS = {"face": (60, 220, 60), "plate": (60, 200, 255), "dash": (255, 90, 200), "manual": (255, 255, 255)}  # RVB
 
+
+# Formats 4:2:2 et leur équivalent 4:2:0 à la même profondeur : un fichier 4:2:2 (H.264 « High
+# 4:2:2 », HEVC « Rext ») ne se lit ni dans un navigateur, ni sur la plupart des téléphones.
+CHROMA_420 = {"yuv422p": "yuv420p", "yuvj422p": "yuvj420p", "yuv422p10le": "yuv420p10le"}
 
 # Format planaire équivalent aux formats semi-planaires des encodeurs matériels.
 PLANAR_OF = {"nv12": "yuv420p", "p010le": "yuv420p10le"}
@@ -128,6 +134,8 @@ def fit_frame(frame: av.VideoFrame, width: int, height: int) -> av.VideoFrame:
     """Met une image planaire aux dimensions voulues, sans la déformer (bandes noires)."""
     if (frame.width, frame.height) == (width, height):
         return frame
+    if 0 <= frame.width - width <= 1 and 0 <= frame.height - height <= 1:
+        return crop_frame(frame, width, height)
     scale = min(width / frame.width, height / frame.height)
     fw = min(width, max(2, round(frame.width * scale / 2) * 2))
     fh = min(height, max(2, round(frame.height * scale / 2) * 2))
@@ -149,6 +157,21 @@ def fit_frame(frame: av.VideoFrame, width: int, height: int) -> av.VideoFrame:
         source = plane_array(scaled.planes[i], bps)
         px, py = ox * plane.width // width, oy * plane.height // height
         target[py : py + source.shape[0], px : px + source.shape[1]] = source
+    return canvas
+
+
+def crop_frame(frame: av.VideoFrame, width: int, height: int) -> av.VideoFrame:
+    """Image planaire recadrée en haut à gauche (dimensions impaires ramenées à des dimensions
+    paires : une colonne ou une ligne de pixels en moins, sans mise à l'échelle)."""
+    canvas = av.VideoFrame(width, height, frame.format.name)
+    for attr in ("colorspace", "color_range", "color_primaries", "color_trc"):
+        with contextlib.suppress(AttributeError, ValueError, TypeError):
+            setattr(canvas, attr, getattr(frame, attr))
+    bps = 2 if frame.format.components[0].bits > 8 else 1
+    for src_plane, dst_plane in zip(frame.planes, canvas.planes, strict=True):
+        target = plane_array(dst_plane, bps)
+        target[...] = plane_array(src_plane, bps)[: target.shape[0], : target.shape[1]]
+    canvas.pts = frame.pts
     return canvas
 
 
@@ -217,6 +240,7 @@ def encoder_candidates(
     qp = str(crf)
     hw_fmt = "p010le" if ten_bit else "nv12"
     sw_fmt = video.pix_fmt if video.pix_fmt in SUPPORTED_FORMATS else "yuv420p"
+    sw_fmt = CHROMA_420.get(sw_fmt, sw_fmt)  # le 4:2:2 est très mal lu : sortie 4:2:0
     if codec == "h264" and ten_bit:
         sw_fmt = "yuv420p"  # le H.264 10 bits est très mal lu : sortie 8 bits
     bitrate = _target_bitrate(video, codec, quality)
@@ -260,7 +284,10 @@ def encoder_candidates(
     return chosen
 
 
-def _configure(stream: av.VideoStream, choice: EncoderChoice, video: pj.VideoInfo, tb: Fraction, src=None):
+def _configure(
+    stream: av.VideoStream, choice: EncoderChoice, video: pj.VideoInfo, tb: Fraction, src=None,
+    traits: SourceTraits | None = None,
+):
     cc = stream.codec_context
     cc.width, cc.height = video.width, video.height
     cc.pix_fmt = choice.pix_fmt
@@ -276,6 +303,25 @@ def _configure(stream: av.VideoStream, choice: EncoderChoice, video: pj.VideoInf
         for attr in ("color_range", "colorspace", "color_primaries", "color_trc"):
             with contextlib.suppress(AttributeError, ValueError, TypeError):
                 setattr(cc, attr, getattr(src, attr))
+    if traits is not None:
+        if traits.rgb:
+            # Image RVB convertie en YUV par `reformat` (matrice BT.601, plage complète : mesuré) :
+            # l'étiquette « gbr » de la source serait fausse.
+            with contextlib.suppress(AttributeError, ValueError, TypeError):
+                cc.colorspace, cc.color_range = 6, 2  # SMPTE 170M (BT.601), plage complète
+        if traits.sar is not None:
+            cc.sample_aspect_ratio = traits.sar  # image anamorphique : pas d'image écrasée
+        if traits.interlaced and choice.name == "libx264":
+            field = "tff=1" if traits.top_first else "bff=1"
+            params = choice.options.get("x264-params", "")
+            cc.options = {**cc.options, "x264-params": f"{params}:{field}" if params else field}
+            with contextlib.suppress(AttributeError, ValueError, TypeError):
+                cc.field_order = 2 if traits.top_first else 3
+        if choice.name == "libx265" and traits.master_display:
+            extra = f"hdr10=1:master-display={traits.master_display}"
+            if traits.max_cll:
+                extra += f":max-cll={traits.max_cll}"
+            cc.options = {**cc.options, "x265-params": f"{cc.options.get('x265-params', '')}:{extra}".lstrip(":")}
 
 
 def _works(choice: EncoderChoice, video: pj.VideoInfo, tb: Fraction) -> str | None:
@@ -400,8 +446,10 @@ class AudioTimeline:
         )
         assert ref is not None
         self.rate = ref.rate
-        self.layout = ref.layout if ref.channels <= 2 else "stereo"
+        # Disposition toujours nommée : un fichier qui ne la nomme pas (AVI, MKV à son PCM) donne
+        # « 2 channels », que l'encodeur AAC refuse. Au-delà de deux canaux : stéréo (signalé).
         self.channels = min(ref.channels, 2)
+        self.layout = "mono" if self.channels == 1 else "stereo"
         self.stream = out.add_stream("aac", rate=self.rate)
         self.stream.layout = self.layout
         self.stream.bit_rate = min(320_000, max(ref.bit_rate, 128_000 * self.channels))
@@ -524,6 +572,305 @@ def process_frame(
     return frame
 
 
+# --- Caractéristiques d'affichage de la source ----------------------------
+
+
+@dataclass
+class SourceTraits:
+    """Ce qu'il faut recopier pour que l'export s'affiche comme la source (première image)."""
+
+    interlaced: bool = False
+    top_first: bool = True
+    sar: Fraction | None = None  # proportions des pixels, si elles ne sont pas carrées
+    rgb: bool = False  # image stockée en RVB (convertie en YUV à l'export)
+    master_display: str = ""  # métadonnées HDR statiques, au format des réglages de x265
+    max_cll: str = ""
+
+
+def _rationals(data: bytes, count: int) -> list[Fraction]:
+    values = np.frombuffer(data[: 8 * count], dtype="<i4").reshape(count, 2)
+    return [Fraction(int(n), int(d)) if d else Fraction(0) for n, d in values]
+
+
+def source_traits(path: Path) -> SourceTraits:
+    """Entrelacement, proportions des pixels, RVB et métadonnées HDR statiques de la source."""
+    traits = SourceTraits()
+    try:
+        with av.open(str(path)) as container:
+            stream = container.streams.video[0]
+            cc = stream.codec_context
+            sar = stream.sample_aspect_ratio or cc.sample_aspect_ratio
+            if sar and sar != 1:
+                traits.sar = Fraction(sar)
+            traits.rgb = (cc.pix_fmt or "").startswith(("gbr", "rgb", "bgr")) or cc.colorspace == 0
+            field = cc.field_order or 0  # 1 progressif, 2 et 4 : haut d'abord, 3 et 5 : bas d'abord
+            frame = next(container.decode(stream), None)
+            if frame is not None:
+                traits.interlaced = bool(frame.interlaced_frame) or field in (2, 3, 4, 5)
+                traits.top_first = field not in (3, 5)
+                side = {sd.type.name: bytes(sd) for sd in frame.side_data.values()} if frame.side_data else {}
+                md = side.get("MASTERING_DISPLAY_METADATA")
+                if md and len(md) >= 88 and int.from_bytes(md[80:84], "little"):
+                    r, g, b = (_rationals(md[i * 16 : i * 16 + 16], 2) for i in range(3))
+                    wp = _rationals(md[48:64], 2)
+                    lo, hi = _rationals(md[64:80], 2)
+                    c = [round(x * 50000) for x in (*g, *b, *r, *wp)]
+                    traits.master_display = (
+                        f"G({c[0]},{c[1]})B({c[2]},{c[3]})R({c[4]},{c[5]})WP({c[6]},{c[7]})"
+                        f"L({round(hi * 10000)},{round(lo * 10000)})"
+                    )
+                cll = side.get("CONTENT_LIGHT_LEVEL")
+                if cll and len(cll) >= 8:
+                    traits.max_cll = f"{int.from_bytes(cll[0:4], 'little')},{int.from_bytes(cll[4:8], 'little')}"
+    except (av.FFmpegError, OSError, StopIteration, ValueError):
+        pass
+    return traits
+
+
+# --- Ce que l'export ne garde pas -----------------------------------------
+
+# L'export n'écrit que l'image floutée et la première piste son : tout le reste de la source est
+# retiré. Pour un outil d'anonymisation, c'est voulu (position GPS, appareil, date), mais
+# l'utilisateur doit le savoir. Codes stables, dans l'ordre d'affichage.
+REMOVED_MESSAGES = {
+    "audio_tracks": "les autres pistes son (seule la première est gardée)",
+    "subtitles": "les sous-titres",
+    "data_tracks": "les pistes de données (code temporel, capteurs, GPS de la caméra)",
+    "attachments": "les fichiers joints (polices, pochette)",
+    "chapters": "les chapitres",
+    "date": "la date de tournage",
+    "gps": "la position GPS",
+    "device": "la marque et le modèle de l'appareil",
+    "title": "le titre, la description et l'auteur",
+}
+
+_DATE_KEYS = ("creation_time", "date", "com.apple.quicktime.creationdate")
+_TITLE_KEYS = ("title", "comment", "description", "artist", "author", "album", "copyright", "keywords")
+
+
+def _tag_kind(key: str) -> str | None:
+    """Catégorie (code de `REMOVED_MESSAGES`) d'une métadonnée de la source, ou None si elle ne dit
+    rien de la personne qui a filmé (marque du format, langue, nom du gestionnaire…)."""
+    key = key.lower()
+    name = key.rsplit(".", 1)[-1]
+    if key in _DATE_KEYS or name == "creationdate":
+        return "date"
+    if "location" in key or "gps" in key or "iso6709" in key:
+        return "gps"
+    if name in ("make", "model", "manufacturer") or key == "com.apple.quicktime.software":
+        return "device"
+    if name in _TITLE_KEYS or name.split("-")[0] in _TITLE_KEYS:
+        return "title"
+    return None
+
+
+def shooting_date(path: Path) -> str | None:
+    """Date de tournage écrite dans la vidéo (`creation_time` du fichier ou de sa piste image), ou
+    None."""
+    try:
+        with av.open(str(path)) as container:
+            tags = dict(container.metadata)
+            if container.streams.video:
+                tags = {**container.streams.video[0].metadata, **tags}
+    except (av.FFmpegError, OSError):
+        return None
+    for key in _DATE_KEYS:
+        value = next((v for k, v in tags.items() if k.lower() == key and v.strip()), None)
+        if value:
+            return value.split(";")[0].strip()  # valeur répétée (en-tête et métadonnées QuickTime)
+    return None
+
+
+def removed_items(paths: list[Path], keep_date: bool = False) -> list[dict]:
+    """Ce que l'export retire des vidéos sources `paths` : [{"code", "message"}], codes de
+    `REMOVED_MESSAGES`, sans doublon. Avec `keep_date`, la date de tournage est gardée (voir
+    `render_project`) et n'est donc pas citée."""
+    found: set[str] = set()
+    for path in paths:
+        try:
+            with av.open(str(path)) as container:
+                streams = list(container.streams)
+                kinds = [s.type for s in streams]
+                tags = [*container.metadata, *(k for s in streams for k in s.metadata)]
+                chapters = container.chapters() if hasattr(container, "chapters") else []
+        except (av.FFmpegError, OSError):
+            continue
+        if kinds.count("audio") > 1:
+            found.add("audio_tracks")
+        if "subtitle" in kinds:
+            found.add("subtitles")
+        if "data" in kinds or any(k.lower() == "timecode" for k in tags):
+            found.add("data_tracks")
+        if "attachment" in kinds:
+            found.add("attachments")
+        if chapters:
+            found.add("chapters")
+        found.update(kind for kind in map(_tag_kind, tags) if kind)
+    if keep_date:
+        found.discard("date")
+    return [{"code": code, "message": message} for code, message in REMOVED_MESSAGES.items() if code in found]
+
+
+# --- Préparation de l'export ----------------------------------------------
+
+
+@dataclass
+class ExportPlan:
+    """Ce que l'export va produire, calculé sans rien encoder (voir `plan_export`)."""
+
+    segments: list[ResolvedSegment]
+    clips: list[pj.Clip]
+    first_clip: pj.Clip
+    video: pj.VideoInfo  # format de la vidéo de sortie
+    color_clip: pj.Clip  # clip dont on reprend les caractéristiques de couleur
+    codec: str  # "h264" ou "hevc"
+    has_audio: bool
+    copy_audio: bool  # piste son recopiée telle quelle (aucune coupe)
+    reduced: bool  # sortie réduite (`max_side`)
+    # Ce que l'utilisateur doit savoir avant d'exporter : {"code", "message"} (codes stables).
+    notes: list[dict]
+    traits: SourceTraits = field(default_factory=SourceTraits)  # affichage du clip de référence
+    # Ce que l'export retire des sources (`removed_items`) : {"code", "message"}.
+    removed: list[dict] = field(default_factory=list)
+    date: str | None = None  # date de tournage recopiée dans la sortie (option `keep_date`)
+
+
+def _channels_name(channels: int) -> str:
+    return {1: "mono", 2: "stéréo", 6: "5.1", 8: "7.1"}.get(channels, f"à {channels} canaux")
+
+
+def plan_export(
+    project: pj.Project,
+    output: Path,
+    codec: str = "source",
+    window: tuple[float, float] | None = None,
+    max_side: int = 0,
+    keep_date: bool = False,
+) -> ExportPlan:
+    """Format de sortie, codec, son et avis de l'export, sans rien encoder. Lève `RenderError`
+    si le montage (ou l'extrait demandé) est vide. `keep_date` : recopier la date de tournage du
+    premier clip dans la vidéo exportée (retirée sinon, comme les autres métadonnées)."""
+    segments = resolve_segments(project)
+    if not segments:
+        raise RenderError("le montage est vide : aucun passage à garder.")
+    if window is not None:
+        segments = clip_to_window(segments, *window)
+        if not segments:
+            raise RenderError("l'extrait demandé est vide.")
+    first_clip = project.clip(segments[0].clip_id)
+    clips = used_clips(project, segments)
+    video, color_clip = target_format(project, clips)
+    notes: list[dict] = []
+    reduced = bool(max_side and max(video.width, video.height) > max_side)
+    if reduced:
+        k = max_side / max(video.width, video.height)
+        video = replace(
+            video, width=max(2, round(video.width * k / 2) * 2), height=max(2, round(video.height * k / 2) * 2),
+            bit_rate=int(video.bit_rate * k * k),
+        )
+    if video.width % 2 or video.height % 2:
+        # Les encodeurs refusent des dimensions impaires (4:2:0) : une colonne ou une ligne de
+        # pixels en moins, au bord droit ou en bas.
+        even = replace(video, width=max(2, video.width // 2 * 2), height=max(2, video.height // 2 * 2))
+        lost = " et ".join(
+            part for odd, part in ((video.width % 2, "une colonne"), (video.height % 2, "une ligne")) if odd
+        )
+        notes.append({
+            "code": "odd_size",
+            "message": (
+                f"Dimensions impaires ({video.width} × {video.height}) : la vidéo exportée perd {lost} "
+                f"de pixels au bord ({even.width} × {even.height})."
+            ),
+        })
+        video = even
+    if codec == "source":
+        # H.264 reste H.264, HEVC reste HEVC ; tout le reste (VP9, AV1, MPEG-2, ProRes…) sort en
+        # H.264, lisible partout (le HEVC demande un composant en plus sous Windows).
+        codec = video.codec if video.codec in ("h264", "hevc") else "h264"
+        if video.codec not in ("h264", "hevc"):
+            notes.append({
+                "code": "codec_changed",
+                "message": f"La vidéo source est en {CODEC_NAMES.get(video.codec, video.codec.upper())} : "
+                           "la vidéo floutée sera en H.264, lisible partout.",
+            })
+    has_audio = any(c.audio for c in clips)
+    copy_audio = bool(
+        has_audio
+        and window is None
+        and can_copy_everything(project, segments)
+        and (first_clip.audio.codec in COPYABLE_AUDIO or Path(output).suffix.lower() == ".mkv")
+    )
+    if has_audio and not copy_audio:
+        ref = next(c.audio for c in clips if c.audio)
+        kept = min(ref.channels, 2)
+        for clip in clips:
+            if clip.audio and clip.audio.channels > kept:
+                notes.append({
+                    "code": "audio_downmix", "clip": clip.id,
+                    "message": (
+                        f"Le son {_channels_name(clip.audio.channels)} de « {Path(clip.path).name} » "
+                        f"sera réduit en {_channels_name(kept)}."
+                    ),
+                })
+    traits = source_traits(project.clip_path(color_clip)) if project.clip_path(color_clip).exists() else SourceTraits()
+    if traits.interlaced:
+        notes.append({
+            "code": "interlaced",
+            "message": (
+                "Vidéo entrelacée (caméscope) : elle reste entrelacée et marquée comme telle, les lecteurs "
+                "la désentrelacent. La détection travaille sur les images entrelacées."
+                if codec == "h264" else
+                "Vidéo entrelacée (caméscope) : en H.265, elle sera marquée progressive et peut montrer "
+                "un effet de peigne. Choisissez H.264 pour la garder entrelacée."
+            ),
+        })
+    if video.pix_fmt in CHROMA_420:
+        notes.append({
+            "code": "chroma_420",
+            "message": "La vidéo source est en couleurs 4:2:2 : la vidéo floutée sera en 4:2:0, le format "
+                       "que tous les lecteurs savent lire (couleurs à peine moins fines).",
+        })
+    sources = [p for p in (project.clip_path(c) for c in clips) if p.exists()]
+    date = shooting_date(project.clip_path(first_clip)) if keep_date and sources else None
+    removed = removed_items(sources, keep_date=bool(date))
+    return ExportPlan(
+        segments, clips, first_clip, video, color_clip, codec, has_audio, copy_audio, reduced, notes, traits,
+        removed, date,
+    )
+
+
+CODEC_NAMES = {
+    "vp9": "VP9", "vp8": "VP8", "av1": "AV1", "libdav1d": "AV1", "mpeg2video": "MPEG-2", "mpeg4": "MPEG-4",
+    "prores": "ProRes", "mjpeg": "MJPEG", "wmv3": "WMV", "vc1": "VC-1", "msmpeg4v3": "MPEG-4",
+}
+
+
+# Marge gardée libre sur le disque en plus de l'estimation (système, fichiers temporaires).
+SPACE_MARGIN = 100_000_000
+
+
+def export_space(plan: ExportPlan, quality: int = 80) -> int:
+    """Place à exiger avant un export : 1,5 fois la taille estimée, plus une marge."""
+    return int(1.5 * estimated_bytes(plan, quality)) + SPACE_MARGIN
+
+
+def estimated_bytes(plan: ExportPlan, quality: int = 80) -> int:
+    """Taille approchée de la vidéo exportée, en octets (image + son + 1 % d'enveloppe).
+
+    Calculée sur le débit que vise l'export (1,25 fois le débit de la source à la qualité 80,
+    voir `_target_bitrate`). C'est un ordre de grandeur : l'encodeur logiciel règle sa qualité,
+    pas son débit. Mesuré sur des scènes de rue : de 0,4 fois (source VP9 à fort débit) à 1,4 fois
+    (source déjà très compressée) cette valeur. À présenter comme « environ … » ; la vérification
+    de la place libre prend 1,5 fois cette valeur."""
+    seconds = float(sum(s.duration for s in plan.segments))
+    video = _target_bitrate(plan.video, plan.codec, quality)
+    audio = 0
+    if plan.has_audio:
+        ref = next(c.audio for c in plan.clips if c.audio)
+        audio = ref.bit_rate if plan.copy_audio else min(320_000, max(ref.bit_rate, 128_000 * min(ref.channels, 2)))
+    return int((video + audio) * seconds / 8 * 1.01)
+
+
 # --- Rendu ----------------------------------------------------------------
 
 
@@ -536,29 +883,23 @@ def render_project(
     debug: bool = False,
     window: tuple[float, float] | None = None,
     max_side: int = 0,
+    keep_date: bool = False,
 ) -> None:
     """Produit la vidéo finale.
 
     `window` : (début, fin) en secondes du montage, pour n'exporter qu'un extrait de contrôle.
     `max_side` : plus grand côté de la sortie en pixels (0 = taille de la source) ; l'image est
     floutée à sa résolution d'origine puis réduite.
+    `keep_date` : la date de tournage du premier clip est recopiée dans la vidéo exportée ; toutes
+    les autres métadonnées (GPS, appareil, titre…) sont toujours retirées.
     """
     output = Path(output)
-    segments = resolve_segments(project)
-    check_ready(project, segments, output)
-    if window is not None:
-        segments = clip_to_window(segments, *window)
-        if not segments:
-            raise RenderError("l'extrait demandé est vide.")
-    first_clip = project.clip(segments[0].clip_id)
-    clips = used_clips(project, segments)
-    video, color_clip = target_format(project, clips)
-    if max_side and max(video.width, video.height) > max_side:
-        k = max_side / max(video.width, video.height)
-        video = replace(
-            video, width=max(2, round(video.width * k / 2) * 2), height=max(2, round(video.height * k / 2) * 2),
-            bit_rate=int(video.bit_rate * k * k),
-        )
+    names.check_name(output, ".partiel")  # nom trop long : message clair plutôt qu'erreur du système
+    check_ready(project, resolve_segments(project), output)
+    plan = plan_export(project, output, codec, window, max_side, keep_date)
+    segments, clips, video, color_clip = plan.segments, plan.clips, plan.video, plan.color_clip
+    first_clip, has_audio, copy_audio = plan.first_clip, plan.has_audio, plan.copy_audio
+    if plan.reduced:
         print(f"Sortie réduite à {video.width}x{video.height}.")
     size = (video.width, video.height)
     if formats_differ(clips):
@@ -566,20 +907,16 @@ def render_project(
             f"Clips de formats différents : sortie en {video.width}x{video.height}, "
             f"{float(video.fps_fraction):.3f} i/s, {video.pix_fmt}."
         )
-    if codec == "source":
-        codec = video.codec if video.codec in ("h264", "hevc") else "hevc"
+    for note in plan.notes:
+        print(note["message"])
+    codec = plan.codec
     out_tb = video.tb
+    if plan.traits.interlaced and codec == "h264" and encoder == "auto":
+        encoder = "software"  # seul libx264 sait garder une vidéo entrelacée
     choice = pick_encoder(codec, video, quality, encoder, out_tb)
     kind = "matériel" if choice.hardware else "logiciel"
     print(f"Encodeur vidéo : {choice.name} ({kind}), format {choice.pix_fmt}, qualité {quality}")
 
-    has_audio = any(project.clip(s.clip_id).audio for s in segments)
-    copy_audio = (
-        has_audio
-        and window is None
-        and can_copy_everything(project, segments)
-        and (first_clip.audio.codec in COPYABLE_AUDIO or output.suffix.lower() == ".mkv")
-    )
     total_frames = round(sum(s.duration for s in segments) * video.fps_fraction)
     progress = Progress("Rendu", total_frames, float(video.fps_fraction))
     indexes: dict[str, ZoneIndex] = {}
@@ -590,13 +927,19 @@ def render_project(
             indexes[clip.id] = ZoneIndex(state.tracks, project.blur_settings, clip.video)
         return indexes[clip.id]
 
+    # Place disponible vérifiée avant de commencer (estimation haute, avec marge).
+    names.ensure_space(output.parent, export_space(plan, quality), "cette vidéo")
     output.parent.mkdir(parents=True, exist_ok=True)
     partial = output.with_name(output.stem + ".partiel" + output.suffix)
     try:
         with av.open(str(partial), "w") as out:
+            if plan.date:
+                out.metadata["creation_time"] = plan.date
             with av.open(str(project.clip_path(color_clip))) as src:
                 vstream = out.add_stream(choice.name, rate=video.fps_fraction)
-                _configure(vstream, choice, video, out_tb, src.streams.video[0].codec_context)
+                same = not formats_differ(clips)  # proportions des pixels valables pour la sortie
+                _configure(vstream, choice, video, out_tb, src.streams.video[0].codec_context,
+                           plan.traits if same else replace(plan.traits, sar=None))
 
             def encode(frame: av.VideoFrame, out_pts: int) -> None:
                 frame.pts, frame.time_base = out_pts, out_tb
@@ -606,7 +949,7 @@ def render_project(
 
             if copy_audio:
                 print("Audio : aucune coupe, piste recopiée sans réencodage.")
-                _render_with_audio_copy(project, first_clip, out, encode, zone_index, choice, debug)
+                _render_with_audio_copy(project, first_clip, out, encode, zone_index, choice, debug, size)
             else:
                 audio = AudioTimeline(project, segments, out) if has_audio else None
                 if audio:
@@ -667,7 +1010,7 @@ def render_project(
     print(f"Vidéo écrite : {output}")
 
 
-def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debug) -> None:
+def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debug, size=None) -> None:
     """Un seul clip entier : l'image est réencodée, les paquets audio sont recopiés tels quels."""
     index = zone_index(clip)
     with av.open(str(project.clip_path(clip))) as src:
@@ -675,16 +1018,26 @@ def _render_with_audio_copy(project, clip, out, encode, zone_index, choice, debu
         a = src.streams.audio[0]
         v.thread_type = "AUTO"
         audio_out = out.add_stream_from_template(a)
+        # Horodatages ramenés à zéro : une source qui commence à 5 s (ou un flux de transport, à
+        # 1,467 s) donnerait sinon un export avec du vide en tête et une durée fausse. Le son est
+        # décalé du même temps, l'écart entre son et image est gardé.
+        shift_v = clip.video.start_pts
+        shift_a = round(Fraction(shift_v) * clip.video.tb / a.time_base)
         for packet in src.demux(v, a):
             if packet.stream is a:
                 if packet.dts is None:
                     continue
+                packet.dts -= shift_a
+                if packet.pts is not None:
+                    packet.pts -= shift_a
                 packet.stream = audio_out
                 out.mux(packet)
                 continue
             for frame in packet.decode():
                 if frame.pts is None:
                     continue
-                pts = frame.pts
-                ready = process_frame(frame, index, project.blur_settings, clip.video, choice.pix_fmt, debug)
+                pts = frame.pts - shift_v
+                ready = process_frame(
+                    upright(frame), index, project.blur_settings, clip.video, choice.pix_fmt, debug, size
+                )
                 encode(ready, pts)
