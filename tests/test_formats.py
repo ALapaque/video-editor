@@ -17,7 +17,7 @@ from flouto import intervals
 from flouto import project as pj
 from flouto.analyze import analyze_project, needed_intervals
 from flouto.render import render_project
-from flouto.video import iter_frames, probe
+from flouto.video import Repairs, iter_frames, probe
 
 N = 120  # 4 s à 30 i/s
 NAMES = list(FORMATS)
@@ -159,6 +159,8 @@ class SloppyReader:
         container.seek(int(max(start_pts, first)), stream=stream, backward=True, any_frame=False)
         self.exact = self.finished = False
         self.first_pts = self.last_pts = None
+        # Signes de réparation du décodeur (lot R2) : contrat de `video.FrameReader` ; vidéo saine ici.
+        self.repairs = Repairs(stream)
         self._frames = self._read(container.decode(stream), start_pts, end_pts, first)
 
     def __iter__(self):

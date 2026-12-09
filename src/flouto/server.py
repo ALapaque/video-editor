@@ -79,7 +79,7 @@ from .render import (
     used_clips,
 )
 from .timeline import pts_to_sec, resolve_segments, sec_to_pts
-from .video import iter_frames, probe, rotation_notices
+from .video import probe, rotation_notices
 
 VIDEO_EXTENSIONS = batch.VIDEO_EXTENSIONS
 UI_DIR = Path(__file__).parent / "ui"
@@ -1527,24 +1527,34 @@ class Engine:
 
     def frame_image(self, clip_id: str, frame_index: int, blur: bool):
         """Image source exacte (tableau BGR, pleine résolution), avec ou sans le flou du rendu."""
+        # Vidéo abîmée : lecture tolérante comme l'export (une image clé abîmée ne fait pas échouer
+        # la lecture des images qui la suivent), et toute image que le détecteur n'a pas vue
+        # (passage illisible, ou image peut-être réparée par le décodeur) est floutée en entier.
+        from .render import Damage
+        from .video import readable
+
         project = self.require()
         clip = project.clip(clip_id)
         v = clip.video
         pts = v.start_pts + round(frame_index * v.frame_pts)
         half = round(v.frame_pts / 2)
+        doubtful: set[int] = set()
         with av.open(str(project.clip_path(clip))) as container:
-            frame = next(iter_frames(container, pts - half, v.end_pts + 1), None)
+            frame = next(readable(container, pts - half, v.end_pts + 1, doubtful), None)
         if frame is None:
             raise ApiError("image introuvable.", 404)
         if blur:
             with self.lock:
                 zones = self.zone_index(clip).shaped(frame.pts)
+                hidden = frame.pts in doubtful or Damage(project, clip).hidden(frame.pts)
+            if hidden:
+                zones = [(0, 0, frame.width, frame.height)]  # comme l'export : sans bord adouci
             if zones:
                 if frame.format.name not in SUPPORTED_FORMATS:
                     frame = frame.reformat(format="yuv420p")
                 frame.make_writable()
                 b = project.blur_settings
-                blur_frame(frame, zones, b.cells, b.style, b.feather)
+                blur_frame(frame, zones, b.cells, b.style, 0.0 if hidden else b.feather)
         return frame.to_ndarray(format="bgr24")
 
     def frame_jpeg(self, clip_id: str, frame_index: int, blur: bool, max_width: int) -> bytes:
