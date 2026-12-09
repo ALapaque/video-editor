@@ -1098,6 +1098,24 @@ def near_alerts(
     wanted = {0: "face", 1: "plate"}
     flagged: dict[int, list[int]] = {0: [], 1: []}
     times: dict[int, list[float]] = {}  # instants des observations de chaque piste, calculés une fois
+    # Les lignes d'un même instant partagent leurs flous candidats : boîtes calculées une fois.
+    boxes_at: dict[int, list[Box]] = {}
+
+    def boxes(pts: int) -> list[Box]:
+        found = boxes_at.get(pts)
+        if found is None:
+            found = boxes_at[pts] = []
+            for t in index.near(pts - reach, pts + reach):
+                first, last = index.span[id(t)]
+                if not (first - reach <= pts <= last + reach):
+                    continue
+                obs = index.ordered[id(t)]
+                keys = times.get(id(t))
+                if keys is None:
+                    keys = times[id(t)] = [o[0] for o in obs]
+                found.append(_box_between(obs, keys, pts))
+        return found
+
     for row in near:
         pts, cls = int(row[0]), int(row[1])
         if wanted.get(cls) not in kinds:
@@ -1106,15 +1124,7 @@ def near_alerts(
         # personne : le haut de sa boîte (la tête) ; véhicule : toute sa boîte
         area = (x1, y1, x2, y1 + NEAR_HEAD_SHARE * (y2 - y1)) if cls == 0 else (x1, y1, x2, y2)
         covered = False
-        for t in index.near(pts - reach, pts + reach):
-            first, last = index.span[id(t)]
-            if not (first - reach <= pts <= last + reach):
-                continue
-            obs = index.ordered[id(t)]
-            keys = times.get(id(t))
-            if keys is None:
-                keys = times[id(t)] = [o[0] for o in obs]
-            b = _box_between(obs, keys, pts)
+        for b in boxes(pts):
             if cls == 0:
                 hit = min(b[2], area[2]) > max(b[0], area[0]) and min(b[3], area[3]) > max(b[1], area[1])
             else:
