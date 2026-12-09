@@ -408,13 +408,17 @@ class Job:
         # Code stable d'un échec (« disk_full », « read_only »…, voir `describe_error`), sinon "".
         # Après « disk_full » ou « read_only », le travail fait reste en mémoire : POST /api/save.
         self.code = ""
+        # Export terminé : résultat de `render.finish_export` ({"output", "check", "report",
+        # "report_error", "pending"}), avec le contrôle de la vidéo exportée (fiche Z7). Tant que
+        # "pending" est vrai, le contrôle et le compte rendu sont en cours. None sinon.
+        self.export: dict | None = None
 
     def to_json(self) -> dict:
         return {
             "kind": self.kind, "label": self.label, "done": self.done, "total": self.total,
             "fps": round(self.fps, 1), "state": self.state, "message": self.message,
             "created": self.created, "item": self.item, "results": self.results,
-            "finished": self.finished, "code": self.code,
+            "finished": self.finished, "code": self.code, "export": self.export,
         }
 
 
@@ -1690,6 +1694,11 @@ class Engine:
         encoder = body.get("encoder", "auto")
         debug = bool(body.get("debug", False))
         keep_date = bool(body.get("keep_date", False))  # garder la date de tournage
+        # Contrôle de la vidéo exportée (fiche Z7) et compte rendu écrit à côté (fiche N2) :
+        # cochés par défaut, jamais pour un extrait ni pour la vidéo de contrôle (`debug`).
+        check = body.get("check", True) is not False
+        report = body.get("report", True) is not False
+        device = body.get("device", "auto")
 
         # Ne jamais remplacer un fichier sans confirmation explicite (`overwrite: true`) : une autre
         # vidéo du dossier, ou un export précédent. Un extrait d'essai (`_extrait`) remplace en
@@ -1704,9 +1713,13 @@ class Engine:
             )
 
         def work(job: Job) -> str:
+            def written(export: dict) -> None:
+                job.export = export  # vidéo écrite : contrôle et compte rendu en cours ("pending")
+
             try:
-                render_project(project, output, quality, codec, encoder, debug, window=window,
-                               max_side=max_side, keep_date=keep_date)
+                job.export = render_project(project, output, quality, codec, encoder, debug, window=window,
+                                            max_side=max_side, keep_date=keep_date, check=check, report=report,
+                                            device=device, on_written=written)
             except RenderError:
                 # L'export a pu marquer une analyse « à refaire » (vidéo abîmée à un endroit que
                 # l'analyse avait lu, voir `render.Damage`) : enregistré, pour que l'analyse soit
@@ -1715,6 +1728,9 @@ class Engine:
                     with contextlib.suppress(OSError, pj.ProjectError):
                         pj.save(project)
                 raise
+            # Une annulation demandée pendant le contrôle n'a interrompu que lui (`finish_export`) :
+            # la vidéo est écrite, l'export est fait.
+            job.cancel = False
             self.last_output = output.resolve()
             return f"{'Extrait écrit' if window else 'Vidéo écrite'} : {output}"
 
