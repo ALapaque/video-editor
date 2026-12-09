@@ -158,7 +158,8 @@ def cmd_render(args: argparse.Namespace) -> int:
     _apply_settings(project, args)
     pj.save(project)
     try:
-        render_project(project, Path(args.output), args.quality, args.codec, args.encoder, args.debug)
+        render_project(project, Path(args.output), args.quality, args.codec, args.encoder, args.debug,
+                       check=not args.no_check, report=not args.no_report, device=getattr(args, "device", "auto"))
     except RenderError as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
         _keep_redo(project)
@@ -175,7 +176,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 130
     _write_report(project)
     try:
-        render_project(project, Path(args.output), args.quality, args.codec, args.encoder, args.debug)
+        render_project(project, Path(args.output), args.quality, args.codec, args.encoder, args.debug,
+                       check=not args.no_check, report=not args.no_report, device=getattr(args, "device", "auto"))
     except RenderError as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
         _keep_redo(project)
@@ -425,11 +427,15 @@ def _add_render_options(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("rendu")
     g.add_argument("-o", "--output", required=True, help="vidéo de sortie (.mp4, .mov ou .mkv)")
     g.add_argument("--debug", action="store_true", help="dessiner les cadres de détection et les scores au lieu de flouter")
+    g.add_argument("--no-check", action="store_true",
+                   help="ne pas repasser le détecteur sur la vidéo exportée (contrôle fait par défaut)")
+    g.add_argument("--no-report", action="store_true",
+                   help="ne pas écrire le compte rendu <vidéo>_flouto.txt à côté de la vidéo exportée")
     g.add_argument("--quality", type=int, default=80, help="qualité de 0 à 100 (défaut 80)")
     g.add_argument("--codec", choices=["source", "h264", "hevc"], default="source", help="codec de sortie (défaut : celui de la source)")
     g.add_argument("--encoder", default="auto", help="auto, hardware, software, ou un nom précis (ex. hevc_amf)")
     g.add_argument("--conform", choices=["first", "largest"], help="clips de formats différents : aligner sur le premier clip, ou sur la plus grande résolution et fréquence")
-    g.add_argument("--margin", type=float, help="marge autour des zones, en fraction de leur taille (défaut 0.30)")
+    g.add_argument("--margin", type=float, help="marge autour des zones, en fraction de leur taille (défaut 0.20)")
     g.add_argument("--extend-s", type=float, help="prolongation du flou avant et après l'objet, en secondes (défaut 0.30)")
     g.add_argument("--min-hits", type=int, help="nombre d'images où une détection doit atteindre le score minimal pour être floutée (défaut 3)")
     g.add_argument("--face-min-score", type=float, help="score minimal qu'un visage doit atteindre pour être flouté (défaut 0.40)")

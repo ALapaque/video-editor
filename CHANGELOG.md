@@ -1,0 +1,106 @@
+# Journal des versions
+
+Ce qui change pour vous d'une version de Flouto à l'autre, de la plus récente à la plus
+ancienne. Une version n'est proposée aux applications installées qu'après avoir été essayée
+sur un PC Windows et sur un Mac ; avant cela, elle est publiée comme « pré-version » sur la
+page des versions.
+
+## Prochaine version
+
+Pas encore diffusée. Une partie de ces changements se trouve dans les pré-versions publiées
+pour essai depuis la 0.0.5.
+
+### Moins de risques de laisser passer un visage ou une plaque
+
+- Un objet qui traverse l'image très vite, ou que le détecteur perd une fraction de seconde,
+  reste flouté de bout en bout : les morceaux d'un même objet sont raccordés et les trous
+  comblés.
+- Quand un flou s'arrête alors que l'objet est peut-être encore visible, la vérification le
+  signale au lieu de se taire.
+- Une personne ou un véhicule proche sur lequel aucun flou n'est posé est signalé à la
+  vérification : son visage ou sa plaque est peut-être visible.
+- Après l'enregistrement, Flouto relit la vidéo écrite avec son détecteur et dit s'il y
+  retrouve un visage ou une plaque encore net, avec les instants à regarder. Ce que vous avez
+  choisi de laisser net ne donne pas d'alerte.
+- Un compte rendu en texte simple est écrit à côté de chaque vidéo enregistrée : ce qui a été
+  flouté, retiré, laissé de côté, si la relecture a été faite, et le résultat du contrôle.
+- Un objet douteux que Flouto n'a pas pu revoir garde son flou : un examen incomplet ne retire
+  jamais un flou.
+- Les objets vus mais non floutés faute de certitude sont proposés à la vérification, au lieu
+  d'un « tout est flouté » trompeur.
+- La relecture n'est comptée comme faite que si toute la vidéo a vraiment été regardée ; elle
+  redevient « à refaire » après des retraits de flous ou un changement du montage. Les deux
+  modes disent la même chose, jusque dans l'écran d'enregistrement.
+- L'écran d'enregistrement rappelle ce qui ne sera pas flouté, et ce que l'export retire du
+  fichier d'origine (position GPS, date de tournage, appareil…). La date de tournage peut être
+  gardée sur demande.
+
+### Vidéos de toutes sortes
+
+- Les vidéos de téléphone filmées debout sont redressées : analysées et enregistrées dans le
+  bon sens.
+- Les vidéos abîmées (carte mémoire arrachée, fichier tronqué) s'ouvrent, s'analysent et
+  s'enregistrent ; les passages illisibles sont signalés, et rien n'y sort sans flou.
+- Formats acceptés en plus : `.m2ts` et `.ts`. Les vidéos aux dimensions impaires, celles qui
+  ne commencent pas à zéro, à cadence d'images variable, HDR, entrelacées ou à pixels non
+  carrés sont mieux prises en charge ; leurs couleurs et leur affichage sont gardés à l'export.
+- Les vidéos ni H.264 ni HEVC sont enregistrées en H.264 ; la taille du fichier est estimée
+  avant l'export. Le son sans disposition nommée s'exporte, le MP3 est recopié, un son 5.1
+  réduit est signalé.
+- Une vidéo renommée ou déplacée se retrouve : Flouto propose de la désigner à son nouvel
+  endroit, sans perdre vos corrections.
+- Une vidéo rangée dans un dossier protégé en écriture (carte verrouillée, partage réseau)
+  s'ouvre : son projet est rangé dans le dossier de Flouto.
+
+### Votre travail est mieux protégé
+
+- Le projet est enregistré sans risque, avec une copie de secours. S'il devient illisible,
+  Flouto propose de reprendre cette copie ou de repartir de zéro, sans jamais effacer l'ancien
+  fichier. Un projet enregistré par une version plus récente n'est plus perdu.
+- Une analyse interrompue (erreur, annulation, panne) garde ce qui était fait et reprend là où
+  elle s'était arrêtée.
+- La place disponible est vérifiée avant une analyse, un aperçu ou un enregistrement ; un
+  disque plein est dit clairement, sans perdre l'analyse.
+- L'enregistrement propose un nom libre et demande avant de remplacer un fichier existant.
+- L'ordinateur ne se met plus en veille pendant un long traitement.
+- Si la fenêtre perd le contact avec le moteur, elle le dit (« Flouto ne répond plus ») et
+  propose de réessayer ; l'application surveille son moteur et propose de le relancer. Elle
+  demande confirmation avant de se fermer pendant un traitement.
+
+### Confort
+
+- Les réglages de l'interface (mode, qualité de l'aperçu, affichage, son) sont gardés d'un
+  lancement à l'autre.
+- Une aide, dans les deux modes : copier un diagnostic à joindre à un message (rien de vos
+  vidéos), ouvrir le dossier du journal, préparer l'utilisation sans Internet en téléchargeant
+  d'un coup tous les modèles.
+- Flouto tient un journal sur votre ordinateur, utile pour comprendre une panne.
+- Les téléchargements de modèles reprennent après une coupure et ne restent plus bloqués.
+- L'aperçu montre le flou tel qu'il sera (style, bord adouci) et dit quand les flous ne sont
+  pas encore connus ; après une correction, seules les images touchées sont refaites.
+- Les corrections sont nettement plus rapides sur les longues vidéos.
+- Mode simple : retirer un groupe de flous se fait en une seule demande ; « Passer cette
+  étape » demande une confirmation, comme en mode avancé.
+- Un signalement « il manque un flou » est accepté même pendant un traitement.
+- Les messages sont en français simple, y compris pour les formats non pris en charge et les
+  échecs.
+- Sur Mac, deux vidéos de tailles différentes s'analysent l'une après l'autre avec
+  l'accélération ; une accélération qui ne sait pas calculer laisse la main au processeur.
+- L'installeur Windows est en français ; macOS 14 est annoncé comme version minimale.
+
+### Mises à jour plus sûres
+
+- Une nouvelle version n'est plus proposée aussitôt fabriquée : elle est d'abord publiée en
+  pré-version, essayée sur un PC et un Mac, puis seulement proposée.
+- La mise à jour ne télécharge rien sans votre accord ; « Ignorer cette version » ne la propose
+  plus. Elle attend la fin d'un traitement avant d'installer.
+- Avant publication, le moteur de l'application est essayé sur Windows et sur macOS, et doit
+  flouter un vrai visage et une plaque.
+
+## 0.0.4 — 14 novembre 2026
+
+La version actuellement proposée aux applications installées (les versions 0.0.1 à 0.0.3 ont été publiées le même jour ; les
+deux premières portaient encore le nom « moto-blur »). Floutage automatique des visages et des plaques,
+suivi d'un compteur ou d'un objet désigné, montage simple, mode simple pas à pas et mode
+avancé, relecture, export, mises à jour proposées au démarrage, applications pour Windows et
+pour Mac à puce Apple.

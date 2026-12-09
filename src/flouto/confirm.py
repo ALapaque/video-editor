@@ -140,7 +140,8 @@ def confirm_tracks(
             wanted.setdefault(int(o[0]), []).append((t, o))
         planned[t.id] = len({int(o[0]) for o in sorted(t.obs, key=lambda o: -o[5])[:SAMPLES]})
     moments = sorted(wanted)
-    progress = progress or Progress(f"Contre-vérification {clip.id}", len(moments), 0, unit="images")
+    progress = progress or Progress(f"Contre-vérification {clip.id}", len(moments), 0, unit="images",
+                                   stage="recheck", clip=clip.id)
     best: dict[int, float] = {t.id: 0.0 for t in tracks}
     near: dict[int, float] = {t.id: 0.0 for t in tracks}
     half = round(float(video.frame_pts) / 2)

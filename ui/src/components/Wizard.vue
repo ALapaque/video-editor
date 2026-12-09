@@ -9,7 +9,7 @@
 // Tout ce qui est facultatif (réglages habituels, type de vidéo, planche des flous, extrait
 // d'essai…) se passe d'un clic sur le bouton principal : le chemin court mène toujours à la vidéo.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { call, type ExportPreset, type Job, type Preset, type RenderOptions, type Tune } from "../api";
+import { call, type ExportPreset, type Job, type JobNote, type Preset, type RenderOptions, type Tune } from "../api";
 import { batch, batchItemText, batchPercent, batchRunning, openBatch } from "../batch";
 import {
   appliedBlurs, applyTune, exportPresets, followBlur, formatDuration, measureEstimate, neverBlurHere, presetInfo,
@@ -33,14 +33,19 @@ import Logo from "./Logo.vue";
 import Player from "./Player.vue";
 import RecentList from "./RecentList.vue";
 import StorageDialog from "./StorageDialog.vue";
+import HelpDialog from "./HelpDialog.vue";
 import TrimBar from "./TrimBar.vue";
 import WizProgress from "./WizProgress.vue";
+import ExportPlan from "./ExportPlan.vue";
+import MissingVideo from "./MissingVideo.vue";
+import NoticeList from "./NoticeList.vue";
 import ExportRecap from "./ExportRecap.vue";
 import WizDoubts from "./WizDoubts.vue";
 import WizSheet from "./WizSheet.vue";
 import WizSpan from "./WizSpan.vue";
 import WizThumb from "./WizThumb.vue";
-import { OLD_TEXT, reading, sweepOld, unwatchedText, watchedAll } from "../watched";
+import { OLD_TEXT, reading, sweepOld, unwatchedLeft, unwatchedText, watchedAll } from "../watched";
+import { clearRefusal, exportRefusal } from "../notices";
 import WizTime from "./WizTime.vue";
 
 const stepOf: Record<Screen, number> = { video: 1, profile: 2, what: 2, object: 2, trim: 3, type: 4, analyse: 4, verify: 5, export: 6, done: 7 };
@@ -63,6 +68,7 @@ function skipped(n: number): boolean {
 
 const picker = ref(false);
 const storageOpen = ref(false);
+const helpOpen = ref(false);
 const p = computed(() => project.value);
 const running = computed(() => (busy.value ? (job.value?.kind ?? "") : ""));
 let alive = true; // l'assistant est à l'écran (faux après un passage en mode avancé)
@@ -316,6 +322,7 @@ function dropped(paths: string[]): void {
   if (busy.value) return notify("Un traitement est en cours : attendez sa fin pour ouvrir une autre vidéo.");
   picker.value = false;
   storageOpen.value = false;
+  helpOpen.value = false;
   if (!p.value || wiz.screen === "video" || wiz.screen === "done") void picked(file);
   else dropAsk.value = file;
 }
@@ -345,14 +352,12 @@ function initProfile(): void {
   if (running.value === "profile") void followProfile();
   else if (psub.value !== "result" || !profileNotes.value.length) psub.value = "ask";
 }
-/** Phrases du moteur, une par objet du profil ; la mesure technique de ressemblance est retirée. */
-function profileSentences(message: string): { text: string; ok: boolean }[] {
-  return message
-    .replace(/\s*\(ressemblance [\d.,]+\)/g, "")
-    .split(/(?=«\s*[^»]+»\s*:)/)
-    .map((s) => s.trim())
-    .filter((s) => s && s !== "Réglages du profil appliqués.")
-    .map((text) => ({ text: nb(text.replace(/^Réglages du profil appliqués\.\s*/, "")), ok: !/non retrouvé|introuvable/.test(text) }));
+/** Phrases du moteur, une par objet du profil (les réglages repris vont sans dire), reconnues à
+ *  leur code : objet non retrouvé ou image de référence introuvable = à désigner à la main. */
+function profileSentences(notes: JobNote[]): { text: string; ok: boolean }[] {
+  return notes
+    .filter((n) => n.code !== "settings")
+    .map((n) => ({ text: nb(n.message), ok: n.code !== "not_found" && n.code !== "no_template" }));
 }
 async function followProfile(launch?: () => Promise<void>): Promise<void> {
   psub.value = "running";
@@ -367,7 +372,7 @@ async function followProfile(launch?: () => Promise<void>): Promise<void> {
   wiz.profileAsked = path;
   if (done.state === "cancelled") return show("what");
   if (done.state === "error") profileError.value = done.message;
-  profileNotes.value = done.state === "done" ? profileSentences(done.message) : [];
+  profileNotes.value = done.state === "done" ? profileSentences(done.notes ?? []) : [];
   psub.value = "result";
 }
 /** Applique les réglages habituels (traitement « profile »). La demande part sans contenu : le
@@ -627,7 +632,7 @@ const estimateText = computed(() => {
   const e = p.value?.estimate;
   return e && e.frames > 0 && e.seconds > 0 ? formatDuration(e.seconds) : "";
 });
-const measuringText = computed(() => (job.value?.label.startsWith("Téléchargement") ? "Téléchargement des modèles… (une seule fois)" : "Mesure de la durée sur quelques images de votre vidéo…"));
+const measuringText = computed(() => (job.value?.stage === "download" ? "Téléchargement des modèles… (une seule fois)" : "Mesure de la durée sur quelques images de votre vidéo…"));
 const measureFailed = ref(false);
 /** La mesure n'a de sens que s'il reste des visages ou des plaques à chercher, et tant qu'elle n'est pas faite. */
 /** Rien à analyser : seulement des flous douteux à revoir de plus près (projet d'avant). */
@@ -672,7 +677,7 @@ const reasons = computed(() => {
   const item = entry.value?.item;
   if (!item) return [];
   // une raison sans traduction resterait du jargon : phrase générale à la place
-  const texts = explain(item.reasons).map((r) => (r.text === r.raw ? "Quelque chose peut rester visible ici." : nb(r.text)));
+  const texts = explain(item.reasons, item.unreadable).map((r) => (r.text === r.raw ? "Quelque chose peut rester visible ici." : nb(r.text)));
   return [...new Set(texts)].slice(0, 2);
 });
 function initVerify(): void {
@@ -1035,9 +1040,10 @@ async function never(): Promise<void> {
 }
 // Le lecteur refuse de retirer d'un clic un flou venu de l'utilisateur, et le dit avec les mots
 // du mode avancé (« la liste des flous ») : ici, la même chose avec ceux de l'assistant.
-watch(() => state.toast, (toast) => {
-  if (alive && vphase.value === "hand" && toast.startsWith("Ce flou a été ajouté par vous")) return notify("Ce flou vient de vous : un clic ne le retire pas. Pour le retirer, servez-vous de la liste « Vos flous ».");
-  if (alive && toast.startsWith("Ce flou a été ajouté par vous")) notify("Ce flou vient de vous : un clic ne le retire pas. Pour le supprimer, passez en mode avancé.");
+watch(() => state.toast, () => {
+  const own = state.toastCode === "own_blur"; // reconnu à sa nature, pas à son texte
+  if (alive && vphase.value === "hand" && own) return notify("Ce flou vient de vous : un clic ne le retire pas. Pour le retirer, servez-vous de la liste « Vos flous ».");
+  if (alive && own) notify("Ce flou vient de vous : un clic ne le retire pas. Pour le supprimer, passez en mode avancé.");
 });
 
 // --- Après la relecture : les endroits signalés, puis les alertes ---------------------------
@@ -1154,7 +1160,7 @@ function toggle(): void {
 const EXTRACT_S = 10; // durée de l'extrait d'essai
 const presetQuality: Record<ExportPreset, number> = { source: 80, youtube: 90, social: 75, leger: 60 }; // qualité de chaque format, comme dans le moteur
 // `proposed` : nom donné par le moteur ; tant que l'utilisateur ne l'a pas changé, il suit le nom libre
-const form = reactive({ output: "", quality: 80, proposed: "" });
+const form = reactive({ output: "", quality: 80, proposed: "", keepDate: false });
 /** Le fichier à créer existe déjà : le moteur a refusé de le remplacer sans confirmation. */
 const clash = ref<OutputExists | null>(null);
 watch(() => form.output, () => (clash.value = null));
@@ -1170,9 +1176,11 @@ function initExport(): void {
   if (!form.output || wiz.exportFor !== p.value?.path) {
     form.output = free;
     form.quality = presetQuality[wiz.format];
+    form.keepDate = false;
   } else if (form.output === form.proposed) form.output = free; // pas changé à la main : il reste libre
   form.proposed = free;
   clash.value = null;
+  clearRefusal();
   wiz.exportFor = p.value?.path ?? "";
   confirmed.value = false;
   stopped.value = false;
@@ -1200,8 +1208,10 @@ function pickFormat(id: ExportPreset): void {
 function renderOptions(): Partial<RenderOptions> {
   // « Comme l'original » et « YouTube » gardent le format de la vidéo ; les deux autres laissent le moteur choisir
   const sameAsSource = wiz.format === "source" || wiz.format === "youtube";
-  return { preset: wiz.format, quality: form.quality, ...(sameAsSource ? { codec: "source" } : {}), encoder: "auto", debug: false };
+  return { preset: wiz.format, quality: form.quality, ...(sameAsSource ? { codec: "source" } : {}), encoder: "auto", debug: false, keep_date: form.keepDate };
 }
+/** Réglages qui changent le plan de l'export (le plan est redemandé quand ils changent). */
+const planOptions = computed(() => ({ output: form.output.trim(), preset: wiz.format, quality: form.quality, ...(wiz.format === "source" || wiz.format === "youtube" ? { codec: "source" } : {}) }));
 const exportReady = computed(() => !!p.value && !p.value.problem && !needsAnalysis.value && form.output.trim() !== "");
 /** Endroits signalés pas encore réglés et alertes pas encore regardées : là, quelque chose peut rester lisible. */
 const leftCount = computed(() => remaining.value.marks + remaining.value.risks);
@@ -1326,8 +1336,8 @@ watch(() => job.value?.state, (now, before) => {
     window.clearTimeout(advanceTimer);
     advanceTimer = window.setTimeout(() => wiz.screen === "analyse" && show("verify"), 2600);
   } else if (j.kind === "render" && wiz.screen === "export") {
-    const path = now === "done" ? j.message.match(/^Vidéo écrite : (.+)$/s)?.[1] : "";
-    const extract = now === "done" ? j.message.match(/^Extrait écrit : (.+)$/s)?.[1] : "";
+    const path = now === "done" && j.result === "video" ? j.output : "";
+    const extract = now === "done" && j.result === "extract" ? j.output : "";
     if (path) {
       wiz.output = path;
       show("done");
@@ -1336,7 +1346,7 @@ watch(() => job.value?.state, (now, before) => {
   } else if (j.kind === "dash" && wiz.screen === "object" && osub.value === "tracking") {
     if (now === "done") {
       // le suivi s'arrête à la première coupure ou perte : le moteur le dit, on le montre tel quel
-      trackNote.value = /non suivi/.test(j.message) ? nb(j.message) : "";
+      trackNote.value = j.result === "lost" ? nb(j.message) : "";
       playResult();
     }
     else if (now === "error") {
@@ -1350,7 +1360,7 @@ watch(() => job.value?.state, (now, before) => {
 const root = ref<HTMLDivElement>();
 const progress = ref<InstanceType<typeof WizProgress>>();
 function onKey(event: KeyboardEvent): void {
-  if (picker.value || storageOpen.value || batch.open) return; // le sélecteur de fichiers et les dialogues ont leurs propres touches
+  if (picker.value || storageOpen.value || helpOpen.value || batch.open) return; // le sélecteur de fichiers et les dialogues ont leurs propres touches
   if (playback.open) {
     // réglages de lecture ouverts : le clavier leur appartient ; Échap les ferme, sans changer d'écran
     if (event.key === "Escape") {
@@ -1494,6 +1504,7 @@ onBeforeUnmount(() => {
         <svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3.25 2.75 6.5 6 9.75M3 6.5h6.25a3.5 3.5 0 0 1 0 7H7" /></svg>
         <span class="wiz-undo-label">Annuler la dernière action</span>
       </button>
+      <button class="mode-switch" data-help title="Aide : diagnostic, utilisation hors ligne" aria-label="Aide : diagnostic, utilisation hors ligne" @click="helpOpen = true"><Icon name="info" /></button>
       <button class="mode-switch" title="Tous les outils : timeline, plusieurs vidéos, réglages. Le projet ouvert est conservé." @click="toAdvanced"><Icon name="sliders" />Passer en mode avancé</button>
     </header>
 
@@ -1607,6 +1618,8 @@ onBeforeUnmount(() => {
       <section ref="panelEl" class="wiz-panel" :class="[`s-${wiz.screen}`, { sheet: sheetShown }]">
         <!-- à côté de la vidéo, « Retour » est en tête des questions : aucune bande vide au-dessus de l'image -->
         <button v-if="canBack && withVideo" class="wiz-back quiet in-panel" data-back title="Revenir à l'écran précédent (Échap)" @click="back"><Icon name="arrowLeft" />Retour</button>
+        <!-- avis du moteur sur le projet (vidéo redressée, projet retrouvé ou rangé ailleurs) : à lire une fois -->
+        <NoticeList v-if="state.loaded && p" simple />
         <!-- 1. Vidéo -->
         <template v-if="!state.loaded">
           <span class="spinner large"></span>
@@ -1627,12 +1640,7 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <template v-else-if="p && lost.length">
-          <span class="wiz-icon warn"><Icon name="alert" :size="34" /></span>
-          <h1>La vidéo est introuvable</h1>
-          <p class="wiz-lead">Elle a été déplacée ou renommée : <span class="mono">{{ lost[0].path }}</span></p>
-          <div class="wiz-actions">
-            <button class="primary big" data-primary @click="picker = true"><Icon name="folder" :size="18" />Choisir une vidéo…</button>
-          </div>
+          <MissingVideo :clips="lost" simple @other="picker = true" />
         </template>
         <template v-else-if="p && !previewReady">
           <template v-if="previewFailed">
@@ -2184,7 +2192,7 @@ onBeforeUnmount(() => {
                 <button class="small" data-see-left @click="seeLeft">{{ leftCount > 1 ? "Les regarder" : "Le regarder" }}</button>
               </p>
               <p v-if="!remaining.swept" data-unwatched>
-                <Icon name="alert" /><span v-if="sweepRedo" data-redo><strong>Des flous ont été retirés depuis que vous avez regardé la vidéo.</strong> Regardez-la à nouveau pour vérifier ce qui reste visible.</span><span v-else-if="sweepOld" data-old>{{ OLD_TEXT }}</span><span v-else><strong>Vous n'avez pas regardé la vidéo en entier{{ canResume ? ` (${unwatchedText.replace(/^Il reste /, "il reste ")})` : "" }}.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
+                <Icon name="alert" /><span v-if="sweepRedo" data-redo><strong>Des flous ont été retirés depuis que vous avez regardé la vidéo.</strong> Regardez-la à nouveau pour vérifier ce qui reste visible.</span><span v-else-if="sweepOld" data-old>{{ OLD_TEXT }}</span><span v-else><strong>Vous n'avez pas regardé la vidéo en entier{{ canResume ? ` (il reste ${unwatchedLeft})` : "" }}.</strong> {{ allByHand ? "Regardez-la pour être sûr de n'avoir rien oublié." : "C'est le seul moyen de repérer ce que le logiciel n'a jamais vu." }}</span>
                 <button class="small" @click="watchAll">La regarder</button>
               </p>
               <label class="check"><input v-model="confirmed" type="checkbox" data-confirm /> Je crée la vidéo quand même</label>
@@ -2197,9 +2205,11 @@ onBeforeUnmount(() => {
               <small v-if="revealError" class="dim">Le dossier n'a pas pu s'ouvrir tout seul : l'extrait est bien à l'emplacement indiqué.</small>
             </div>
             <label class="wiz-field">Nom du fichier
-              <input v-model="form.output" type="text" spellcheck="false" />
-              <small class="dim">Il sera enregistré dans le même dossier que votre vidéo.</small>
+              <input v-model="form.output" type="text" spellcheck="false" :aria-invalid="exportRefusal.code === 'name_too_long'" />
+              <span v-if="exportRefusal.code === 'name_too_long'" class="field-error" role="alert" data-name-error>{{ exportRefusal.message }}</span>
             </label>
+            <!-- ce que la vidéo contiendra, sa taille, la place libre, le dossier ; garder la date -->
+            <ExportPlan v-model:keep-date="form.keepDate" :options="planOptions" simple />
             <div class="wiz-format">
               <span id="wiz-format-label" class="wiz-format-label">Format de la vidéo</span>
               <div class="wiz-format-choices" role="group" aria-labelledby="wiz-format-label">
@@ -2263,6 +2273,7 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="modal">
       <StorageDialog v-if="storageOpen" @close="storageOpen = false" />
+      <HelpDialog v-if="helpOpen" @close="helpOpen = false" />
     </Transition>
     <Transition name="modal">
       <BatchDialog v-if="batch.open" simple @open="picked" />

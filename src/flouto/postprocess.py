@@ -833,10 +833,50 @@ class ReviewThresholds:
     border_px: int = 4
 
 
+class Holds:
+    """Images longues d'une vidéo à cadence variable (`ClipAnalysis.holds`) : retranche d'un
+    écart de PTS la durée où aucune image n'existait (fiche F11). Une image longue qui touche un
+    passage illisible (vidéo abîmée) n'est pas retenue : des images y existaient peut-être."""
+
+    def __init__(self, holds=None, video: VideoInfo | None = None, unreadable=None):
+        frame = float(video.frame_pts) if video is not None else 0.0
+        bad = [(int(a), int(b)) for a, b in (unreadable or [])]
+        # Ensemble : une même image longue notée deux fois (partie d'un clip analysée une seconde
+        # fois sans repartir de zéro) n'est retranchée qu'une fois ; une image longue qui en
+        # chevaucherait une autre déjà retenue non plus, pour ne jamais cacher un vrai trou.
+        kept: list[tuple[int, int]] = []
+        for a, b in sorted({(int(a), int(b)) for a, b in (holds or [])}):
+            if b - a <= frame or any(a < y and x < b for x, y in bad):
+                continue
+            if kept and a < kept[-1][1]:
+                continue
+            kept.append((a, b))
+        self.starts = [a for a, _ in kept]
+        self.ends = [b for _, b in kept]
+        # excès de chaque image longue (au-delà d'une image nominale), cumulé
+        self.sums = [0.0]
+        for a, b in kept:
+            self.sums.append(self.sums[-1] + (b - a) - frame)
+
+    def present(self, a: float, b: float) -> float:
+        """Écart de PTS entre `a` et `b`, sans la durée des images longues comprises entre eux :
+        ce qu'il serait à cadence régulière, avec les mêmes images."""
+        if not self.starts:
+            return b - a
+        i = bisect.bisect_left(self.starts, a)
+        j = bisect.bisect_right(self.ends, b)
+        return b - a - (self.sums[j] - self.sums[i]) if j > i else b - a
+
+
 def track_reasons(
-    track: Track, video: VideoInfo, detect_every: int = 1, thr: ReviewThresholds | None = None
+    track: Track, video: VideoInfo, detect_every: int = 1, thr: ReviewThresholds | None = None,
+    holds: Holds | None = None,
 ) -> list[str]:
-    """Raisons pour lesquelles une piste mérite une vérification humaine (liste vide si aucune)."""
+    """Raisons pour lesquelles une piste mérite une vérification humaine (liste vide si aucune).
+
+    `holds` : images longues du clip (cadence variable) ; un trou de suivi se mesure en images
+    réellement présentes entre deux observations, pas en durée divisée par la cadence nominale.
+    """
     thr = thr or ReviewThresholds()
     obs = sorted(track.obs, key=lambda o: o[0])
     reasons = []
@@ -845,8 +885,11 @@ def track_reasons(
     if median_score < thr.low_conf:
         reasons.append(f"confiance faible ({median_score:.2f})")
     step = float(video.frame_pts) * max(1, detect_every)
+    limit = thr.gap_frames * step
     gaps = [obs[i + 1][0] - obs[i][0] for i in range(len(obs) - 1)]
-    big = [g for g in gaps if g > thr.gap_frames * step]
+    big = [g for g in gaps if g > limit]
+    if big and holds is not None:  # cadence variable : sans le temps où aucune image n'existait
+        big = [g for i, g in enumerate(gaps) if g > limit and holds.present(obs[i][0], obs[i + 1][0]) > limit]
     if big:
         longest = float(Fraction(max(big)) * video.tb)
         reasons.append(f"suivi perdu puis retrouvé (trou de {longest:.2f} s comblé)")
@@ -998,6 +1041,126 @@ def lost_alerts(
     return out
 
 
+# --- Personne ou véhicule proche sans flou (fiche Z5) ------------------------------------------
+#
+# Pendant l'analyse, le détecteur de personnes et de véhicules regarde l'image entière de temps
+# en temps (`context.Nets`) et note les personnes et véhicules PROCHES (`ClipAnalysis.near`).
+# Ici, chacun est comparé aux flous du moment : une personne proche dont le haut (la tête) ne
+# touche aucun flou, ou un véhicule proche qui ne contient aucun flou, donne un passage à
+# vérifier marqué à risque. Un flou retiré à la main fait donc apparaître l'alerte. Aucun flou
+# n'est ajouté : la « variante stricte » (flouter d'office le haut du corps) reste à décider.
+#
+# Seuils prudents, jamais mesurés sur de vraies vidéos de moto (fiche Z6) : à régler.
+
+NEAR_HEAD_SHARE = 0.25  # haut de la personne où se trouve sa tête (part de la hauteur de sa boîte)
+NEAR_MERGE_S = 1.5  # deux images signalées à moins de 1,5 s font un seul passage
+NEAR_MAX_PER_MIN = 4  # passages « proche » au plus par minute de vidéo (les plus longs d'abord)
+
+NEAR_PERSON = "personne proche sans visage flouté : son visage est peut-être visible"
+NEAR_VEHICLE = "véhicule proche sans plaque floutée : sa plaque est peut-être visible"
+REASON_CODES[NEAR_PERSON] = "near_person"
+REASON_CODES[NEAR_VEHICLE] = "near_vehicle"
+
+
+def _box_between(obs: list[list[float]], keys: list[float], pts: float) -> Box:
+    """Comme `_box_at`, avec les instants des observations (`keys`) déjà extraits."""
+    if pts <= keys[0]:
+        return tuple(obs[0][1:5])  # type: ignore[return-value]
+    if pts >= keys[-1]:
+        return tuple(obs[-1][1:5])  # type: ignore[return-value]
+    i = bisect.bisect_right(keys, pts) - 1
+    a, b = obs[i], obs[i + 1]
+    w = (pts - a[0]) / (b[0] - a[0]) if b[0] > a[0] else 0.0
+    return tuple(a[k] + (b[k] - a[k]) * w for k in range(1, 5))  # type: ignore[return-value]
+
+
+def near_alerts(
+    clip_id: str, near: list[list[float]], tracks: list[Track], video: VideoInfo, settings: BlurSettings,
+    kinds: list[str] | None = None, step_s: float = 0.5,
+) -> list[dict]:
+    """Passages « personne ou véhicule proche sans flou » d'un clip (voir ci-dessus).
+
+    `near` : lignes [pts, classe (0 personne, 1 véhicule), x1, y1, x2, y2, score] de
+    `ClipAnalysis.near` ; `kinds` : catégories analysées (une personne n'est signalée que si les
+    visages sont floutés, un véhicule que si les plaques le sont) ; `step_s` : écart entre deux
+    images regardées par le filet (le passage s'étend jusqu'à l'image suivante).
+    Forme d'un passage : celle des passages illisibles, {"clip", "start_pts", "end_pts",
+    "kinds": ["face"] ou ["plate"], "reasons": [NEAR_PERSON ou NEAR_VEHICLE], "tracks": [],
+    "reasons_by_track": {}, "risk": True, "near": "person" ou "vehicle"}.
+    """
+    if not near:
+        return []
+    kinds = list(kinds) if kinds is not None else ["face", "plate"]
+    tb = float(video.tb)
+    blurred = [t for t in tracks if is_blurred(t, settings)]
+    index = _Spans(blurred, video)
+    reach = (settings.extend_s + 0.1) / tb  # flou prolongé avant et après la piste
+    wanted = {0: "face", 1: "plate"}
+    flagged: dict[int, list[int]] = {0: [], 1: []}
+    times: dict[int, list[float]] = {}  # instants des observations de chaque piste, calculés une fois
+    # Les lignes d'un même instant partagent leurs flous candidats : boîtes calculées une fois.
+    boxes_at: dict[int, list[Box]] = {}
+
+    def boxes(pts: int) -> list[Box]:
+        found = boxes_at.get(pts)
+        if found is None:
+            found = boxes_at[pts] = []
+            for t in index.near(pts - reach, pts + reach):
+                first, last = index.span[id(t)]
+                if not (first - reach <= pts <= last + reach):
+                    continue
+                obs = index.ordered[id(t)]
+                keys = times.get(id(t))
+                if keys is None:
+                    keys = times[id(t)] = [o[0] for o in obs]
+                found.append(_box_between(obs, keys, pts))
+        return found
+
+    for row in near:
+        pts, cls = int(row[0]), int(row[1])
+        if wanted.get(cls) not in kinds:
+            continue
+        x1, y1, x2, y2 = row[2:6]
+        # personne : le haut de sa boîte (la tête) ; véhicule : toute sa boîte
+        area = (x1, y1, x2, y1 + NEAR_HEAD_SHARE * (y2 - y1)) if cls == 0 else (x1, y1, x2, y2)
+        covered = False
+        for b in boxes(pts):
+            if cls == 0:
+                hit = min(b[2], area[2]) > max(b[0], area[0]) and min(b[3], area[3]) > max(b[1], area[1])
+            else:
+                cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+                hit = area[0] <= cx <= area[2] and area[1] <= cy <= area[3]
+            if hit:
+                covered = True
+                break
+        if not covered and (not flagged[cls] or flagged[cls][-1] != pts):
+            flagged[cls].append(pts)
+    merge = NEAR_MERGE_S / tb
+    step = step_s / tb
+    passages = []
+    for cls, samples in flagged.items():
+        samples.sort()
+        groups: list[list[int]] = []
+        for pts in samples:
+            if groups and pts - groups[-1][-1] <= merge:
+                groups[-1].append(pts)
+            else:
+                groups.append([pts])
+        for g in groups:
+            passages.append((len(g), cls, g[0], int(min(g[-1] + step, video.end_pts))))
+    # Pas plus de NEAR_MAX_PER_MIN passages par minute de vidéo : les plus longs d'abord.
+    limit = max(1, int(np.ceil(NEAR_MAX_PER_MIN * float(video.duration_s) / 60.0)))
+    passages.sort(key=lambda p: (-p[0], p[2]))
+    out = []
+    for _n, cls, start, end in sorted(passages[:limit], key=lambda p: p[2]):
+        out.append({
+            "clip": clip_id, "start_pts": start, "end_pts": end, "kinds": [wanted[cls]],
+            "reasons": [NEAR_PERSON if cls == 0 else NEAR_VEHICLE], "tracks": [], "reasons_by_track": {},
+            "risk": True, "near": "person" if cls == 0 else "vehicle",
+        })
+    return out
+
+
 def _gather(flagged: list, clip_id: str, video: VideoInfo, merge_s: float, risk: bool) -> list[dict]:
     """Réunit des entrées (début, fin, catégorie, raisons, piste) en passages à vérifier."""
     flagged = sorted(flagged)
@@ -1065,21 +1228,30 @@ def build_review(
     merge_s: float = 1.0,
     settings: BlurSettings | None = None,
     analyzed: list[list[int]] | None = None,
+    holds: list[list[int]] | None = None,
+    unreadable: list[list[int]] | None = None,
+    near: list[list[float]] | None = None,
+    kinds: list[str] | None = None,
 ) -> list[dict]:
     """Regroupe les pistes douteuses d'un clip en passages à vérifier (PTS source).
 
     Avec `settings` s'ajoutent les trous comblés par un couloir (pont entre deux pistes) et les
     alertes « le flou commence ou s'arrête en pleine image » (`risk` vrai, voir `lost_alerts`).
     `analyzed` : intervalles analysés du clip (`ClipAnalysis.analyzed`), pour ne pas prendre le
-    bord de la zone analysée pour une perte.
+    bord de la zone analysée pour une perte. `holds`, `unreadable` : images longues (cadence
+    variable) et passages illisibles du clip, pour mesurer un trou en images réellement présentes
+    (voir `Holds`). `near`, `kinds` : personnes et véhicules proches vus par le filet de l'analyse
+    (`ClipAnalysis.near`) et catégories analysées, pour les alertes « proche sans flou »
+    (`near_alerts`, avec `settings`).
     """
+    known = Holds(holds, video, unreadable) if holds else None
     flagged = []
     for t in tracks:
         if not t.obs or t.disabled or t.source != "auto":
             continue
         if settings is not None and below_min_score(t, settings):
             continue  # piste écartée : rien à vérifier, elle n'est pas floutée
-        reasons = track_reasons(t, video, detect_every)
+        reasons = track_reasons(t, video, detect_every, holds=known)
         if reasons:
             pts = [o[0] for o in t.obs]
             flagged.append((int(min(pts)), int(max(pts)), t.kind, reasons, t.id))
@@ -1088,11 +1260,14 @@ def build_review(
         step = float(video.frame_pts) * max(1, detect_every)
         for a, b in bridges(tracks, settings, video):
             at, bt = _tip(a, True)[0], _tip(b, False)[0]
-            if bt - at > ReviewThresholds().gap_frames * step:
+            gap = known.present(at, bt) if known else bt - at
+            if gap > ReviewThresholds().gap_frames * step:
                 reason = [f"suivi perdu puis retrouvé (trou de {float((bt - at) * video.tb):.2f} s comblé)"]
                 flagged += [(at, bt, a.kind, reason, a.id), (at, bt, b.kind, reason, b.id)]
         alerts = lost_alerts(tracks, video, settings, analyzed)
     out = _gather(flagged, clip_id, video, merge_s, False) + _gather(alerts, clip_id, video, merge_s, True)
+    if settings is not None and near:
+        out += near_alerts(clip_id, near, tracks, video, settings, kinds)
     return sorted(out, key=lambda r: (r["start_pts"], r["end_pts"], r["risk"]))
 
 

@@ -46,9 +46,15 @@ class Cancelled(KeyboardInterrupt):
 
 
 class Progress:
-    def __init__(self, label: str, total_frames: int, video_fps: float, unit: str = "images"):
+    def __init__(self, label: str, total_frames: int, video_fps: float, unit: str = "images",
+                 stage: str = "", clip: str = "", item: str = ""):
         self.label = label
         self.unit = unit  # "images" pour un traitement vidéo, autre chose pour un téléchargement
+        # Étape en code stable (« download », « analyze »…, voir `server.STAGES`), clip et objet
+        # concernés : l'interface les lit à la place du libellé, qui reste une phrase.
+        self.stage = stage
+        self.clip = clip
+        self.item = item
         self.total = max(1, total_frames)
         self.video_fps = video_fps
         self.done = 0

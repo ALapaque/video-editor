@@ -209,10 +209,18 @@ def find_object(project: pj.Project, clip: pj.Clip, template, progress: Progress
     return best if best and best[2] >= dash.REACQUIRE_MIN else None
 
 
-def apply_profile(project: pj.Project, progress: Progress | None = None) -> list[str]:
+# Codes stables de ce que `apply_profile` a fait (champ `code` de `report`), lus par l'interface
+# à la place des phrases : réglages repris, zone fixe reprise, image de référence introuvable,
+# objet non retrouvé, objet retrouvé et suivi.
+PROFILE_NOTE_CODES = ("settings", "fixed", "no_template", "not_found", "found")
+
+
+def apply_profile(project: pj.Project, progress: Progress | None = None, report: list | None = None) -> list[str]:
     """Applique le profil au projet : réglages, puis recherche et suivi de chaque objet connu.
 
-    Renvoie des phrases décrivant ce qui a été fait, objet par objet.
+    Renvoie des phrases décrivant ce qui a été fait, objet par objet. `report`, s'il est donné,
+    reçoit les mêmes informations pour l'interface : {"code" (voir `PROFILE_NOTE_CODES`),
+    "object" (nom de l'objet, "" pour les réglages), "message"}.
     """
     from .analyze import apply_preset
 
@@ -221,13 +229,19 @@ def apply_profile(project: pj.Project, progress: Progress | None = None) -> list
     except (OSError, ValueError) as exc:
         raise ValueError("aucun profil enregistré.") from exc
     notes = []
+    report = [] if report is None else report
+
+    def note(code: str, name: str, text: str) -> None:
+        notes.append(text)
+        report.append({"code": code, "object": name, "message": text})
+
     apply_preset(project, data.get("preset", "normal"))
     names = {f for f in pj.BlurSettings.__dataclass_fields__}
     project.blur_settings = pj.BlurSettings(**{k: v for k, v in data.get("blur", {}).items() if k in names})
     kinds = [k for k in pj.KINDS if k in data.get("kinds", list(pj.KINDS))]
     if kinds != project.analysis_settings.kinds:
         project.analysis_settings.kinds = kinds
-    notes.append("Réglages du profil appliqués.")
+    note("settings", "", "Réglages du profil appliqués.")
     for clip in project.clips:
         v = clip.video
         existing = set(dash.object_names(project, clip))
@@ -239,24 +253,27 @@ def apply_profile(project: pj.Project, progress: Progress | None = None) -> list
                 x1, y1, x2, y2 = obj["box"]
                 dash.set_fixed_zone(project, clip, (round(x1 * v.width), round(y1 * v.height),
                                                     round(x2 * v.width), round(y2 * v.height)), name)
-                notes.append(f"« {name} » : zone fixe reprise du profil.")
+                note("fixed", name, f"« {name} » : zone fixe reprise du profil.")
                 continue
             template = cv2.imread(str(app_dir() / "profil" / obj["template"]), cv2.IMREAD_GRAYSCALE)
             if template is None:
-                notes.append(f"« {name} » : image de référence introuvable dans le profil.")
+                note("no_template", name, f"« {name} » : image de référence introuvable dans le profil.")
                 continue
             # Chaque étape a son propre avancement (recherche, puis suivi image par image) :
             # un compteur commun atteindrait 100 % bien avant la fin.
-            search = Progress(f"Recherche de « {name} »", PROFILE_SAMPLES, 0, unit="essais")
+            search = Progress(f"Recherche de « {name} »", PROFILE_SAMPLES, 0, unit="essais", stage="profile_search",
+                              clip=clip.id, item=name)
             found = find_object(project, clip, template, search)
             if found is None:
-                notes.append(f"« {name} » : non retrouvé dans {Path(clip.path).name}. Désignez-le à la main.")
+                note("not_found", name, f"« {name} » : non retrouvé dans {Path(clip.path).name}. Désignez-le à la main.")
                 continue
             pts, box, _similarity = found
             span = dash.dash_span(project, clip)
             frames = round((span[1] - span[0]) * v.tb * v.fps_fraction) if span else 1
-            follow = Progress(f"Suivi : {name}", frames, float(v.fps_fraction))
+            follow = Progress(f"Suivi : {name}", frames, float(v.fps_fraction), stage="follow_object", clip=clip.id,
+                              item=name)
             tracks = dash.track_from_click(project, clip, pts, box, "both", follow, name, "all",
                                            project.blur_settings.dash_reacquire)
-            notes.append(f"« {name} » : retrouvé. " + dash.describe(name, tracks, clip))
+            told = dash.describe(name, tracks, clip)
+            note("found", name, f"« {name} » : retrouvé. {told}")
     return notes

@@ -5,7 +5,7 @@ import { reactive } from "vue";
 import type { ExportPreset } from "../api";
 
 const kept = reactive({
-  path: "", output: "", preset: "source" as ExportPreset, custom: false, quality: 80, codec: "source", encoder: "auto", debug: false, details: false,
+  path: "", output: "", preset: "source" as ExportPreset, custom: false, quality: 80, codec: "source", encoder: "auto", debug: false, details: false, keepDate: false,
   proposed: "", // nom proposé par le moteur ; tant que l'utilisateur ne l'a pas changé, il suit le nom libre
 });
 </script>
@@ -15,6 +15,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { RenderOptions } from "../api";
 import { exportPresets, manualOnly, render, renderExtract, type OutputExists } from "../extras";
 import { allClear, openSheet, remaining, sweepRedo } from "../review";
+import { begun, OLD_TEXT, sweepOld, unwatchedText } from "../watched";
+import { clearRefusal, exportRefusal } from "../notices";
+import ExportPlan from "./ExportPlan.vue";
 import ExportRecap from "./ExportRecap.vue";
 import { duration, formatTime, project, time } from "../store";
 import Icon from "./Icon.vue";
@@ -24,7 +27,7 @@ const p = project.value!;
 // Nom proposé d'emblée : un nom libre, donné par le moteur (`trajet_floute.mp4`, sinon `trajet_floute_2.mp4`…).
 const free = p.default_output || `${p.name.replace(/\.(flouto|motoblur)\.json$/, "").replace(/\.json$/, "")}_floute.mp4`;
 if (kept.path !== p.path) {
-  Object.assign(kept, { path: p.path, output: free, proposed: free, preset: "source", custom: false, quality: 80, codec: "source", encoder: "auto", debug: false, details: false });
+  Object.assign(kept, { path: p.path, output: free, proposed: free, preset: "source", custom: false, quality: 80, codec: "source", encoder: "auto", debug: false, details: false, keepDate: false });
 } else if (kept.output === kept.proposed) {
   Object.assign(kept, { output: free, proposed: free }); // nom pas changé à la main : il reste libre (un export a pu le prendre)
 }
@@ -41,14 +44,21 @@ const confirmed = ref(false);
 function options(): RenderOptions {
   const output = form.debug && !/debug/i.test(form.output) ? form.output.replace(/(\.\w+)?$/, "_debug$1") : form.output;
   return {
-    output, preset: form.preset, encoder: form.encoder, debug: form.debug,
+    output, preset: form.preset, encoder: form.encoder, debug: form.debug, keep_date: form.keepDate,
     ...(form.custom ? { quality: form.quality, codec: form.codec } : {}),
   };
 }
+/** Réglages qui changent le plan de l'export (le plan est redemandé quand ils changent). */
+const planOptions = computed(() => {
+  const { encoder: _encoder, debug: _debug, keep_date: _keep, ...rest } = options();
+  return rest;
+});
 
 /** Le fichier de sortie existe déjà : le moteur a refusé de le remplacer sans confirmation. */
 const clash = ref<OutputExists | null>(null);
 watch(() => form.output, () => (clash.value = null));
+clearRefusal();
+onBeforeUnmount(clearRefusal);
 
 async function run(overwrite = false): Promise<void> {
   const exists = await render({ ...options(), ...(overwrite ? { overwrite: true } : {}) });
@@ -56,6 +66,7 @@ async function run(overwrite = false): Promise<void> {
     clash.value = exists;
     return;
   }
+  if (exportRefusal.code) return; // nom trop long, disque plein : dit dans le dialogue
   emit("close");
 }
 /** Autre issue : enregistrer sous le nom libre proposé par le moteur. */
@@ -71,7 +82,7 @@ const around = computed(() => Math.max(0, Math.min(time.value, duration.value - 
 async function tryExtract(): Promise<void> {
   const { output, ...rest } = options();
   await renderExtract(output, around.value, 10, rest);
-  emit("close");
+  if (!exportRefusal.code) emit("close");
 }
 
 function onKey(event: KeyboardEvent): void {
@@ -90,6 +101,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         <p><Icon name="alert" /><span><strong>Avant d'exporter, il reste :</strong></span></p>
         <ul class="unchecked-list">
           <li v-if="!remaining.swept && sweepRedo" data-left="sweep" data-redo><strong>La relecture est à refaire&nbsp;: des flous ont été retirés après elle.</strong> Regardez la vidéo à nouveau pour vérifier ce qui reste visible.</li>
+          <li v-else-if="!remaining.swept && sweepOld" data-left="sweep" data-old>{{ OLD_TEXT }}</li>
+          <li v-else-if="!remaining.swept && begun && unwatchedText" data-left="sweep" data-gaps><strong>La relecture n'est pas finie&nbsp;: {{ unwatchedText.charAt(0).toLowerCase() + unwatchedText.slice(1) }}.</strong> Regarder toute la vidéo est le seul moyen de voir ce que le logiciel n'a jamais détecté.</li>
           <li v-else-if="!remaining.swept" data-left="sweep"><strong>La relecture n'est pas faite.</strong> Regarder la vidéo une fois est le seul moyen de voir ce que le logiciel n'a jamais détecté.</li>
           <li v-if="remaining.marks" data-left="marks"><strong>{{ remaining.marks > 1 ? `${remaining.marks} signalements ne sont pas traités` : "1 signalement n'est pas traité" }}.</strong> Vous y avez vu quelque chose de lisible.</li>
           <li v-if="remaining.risks" data-left="alerts"><strong>{{ remaining.risks > 1 ? `${remaining.risks} alertes ne sont pas regardées` : "1 alerte n'est pas regardée" }}.</strong> À ces endroits, quelque chose peut rester visible.</li>
@@ -100,9 +113,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       <ExportRecap @almost="emit('close'); openSheet(undefined, 'almost')" />
       <!-- tout à la main : la contrepartie, rappelée sobrement -->
       <p v-if="manualOnly" class="note" data-manual-note><Icon name="info" /><span>Aucun flou automatique dans ce projet : seul ce que vous avez entouré est flouté. Ce que vous n'avez pas entouré reste visible.</span></p>
-      <label>Fichier de sortie (dans le dossier du projet, ou chemin complet)
-        <input v-model="form.output" type="text" spellcheck="false" />
+      <label>Fichier de sortie (dans le dossier d'export, ou chemin complet)
+        <input v-model="form.output" type="text" spellcheck="false" :aria-invalid="exportRefusal.code === 'name_too_long'" />
+        <span v-if="exportRefusal.code === 'name_too_long'" class="field-error" role="alert" data-name-error>{{ exportRefusal.message }}</span>
       </label>
+      <!-- ce que la vidéo contiendra, sa taille, la place libre, le dossier ; garder la date -->
+      <ExportPlan v-model:keep-date="form.keepDate" :options="planOptions" />
       <label>Format de la vidéo
         <select v-model="form.preset" aria-describedby="export-preset-text">
           <option v-for="e in exportPresets" :key="e.id" :value="e.id">{{ e.label }}</option>
