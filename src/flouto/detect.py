@@ -322,11 +322,12 @@ class Detector:
         # Accélération demandée et disponible, mais le modèle a fini sur le processeur : le
         # chargement sur la carte graphique a échoué (ONNX Runtime se replie sans erreur).
         self.fell_back = len(providers) > 1 and self.provider == "CPUExecutionProvider"
-        if self.provider != "CPUExecutionProvider":
+        computes = self.provider != "CPUExecutionProvider"
+        if device == "auto" and computes:
+            computes = self._keep_fastest(model_path)
+        if computes:
             global _gpu_has_worked
             _gpu_has_worked = True
-        if device == "auto" and self.provider != "CPUExecutionProvider":
-            self._keep_fastest(model_path)
         # Vrai quand la session reçoit les zones en octets (conversion faite dans le modèle).
         self.raw = self.light_raw = False
         if bytes_input:
@@ -431,27 +432,43 @@ class Detector:
                 best = min(best, time.perf_counter() - t0)
         return best
 
-    def _keep_fastest(self, model_path: Path) -> None:
+    def _keep_fastest(self, model_path: Path) -> bool:
         """Mesure l'accélération matérielle contre le processeur et garde le plus rapide.
 
         Une accélération annoncée n'est pas toujours un gain : si le modèle est mal pris en
         charge, une partie du calcul retombe sur le processeur avec des allers-retours coûteux.
+
+        Renvoie faux si l'accélération n'a pas su calculer un lot que le processeur, lui, a
+        calculé : le processeur est alors retenu (`fell_back`), au lieu d'une session qui ferait
+        échouer l'analyse à la première image.
         """
         import onnxruntime as ort
 
+        name = self.provider.replace("ExecutionProvider", "")
         try:
             cpu = ort.InferenceSession(
                 str(model_path), self._options(False), providers=["CPUExecutionProvider"]
             )
-            fast, slow = self._time(self.session), self._time(cpu)
+            slow = self._time(cpu)
         except Exception as exc:  # noqa: BLE001 - la mesure ne doit jamais empêcher l'analyse
             self.note = f"mesure impossible ({exc})"
-            return
-        name = self.provider.replace("ExecutionProvider", "")
+            return True
+        try:
+            fast = self._time(self.session)
+        except Exception as exc:  # noqa: BLE001 - le processeur vient de faire ce même calcul
+            message = (f"{self.spec.name} : {name} n'a pas su faire le calcul ({exc}), "
+                       "le processeur est retenu.")
+            _log.warning("%s", message)
+            print(message, file=sys.stderr)
+            self.session, self.provider = cpu, "CPUExecutionProvider"
+            self.fell_back = True
+            self.note = f"{name} n'a pas su faire le calcul : processeur retenu"
+            return False
         self.note = f"{name} {1000 * fast:.0f} ms, processeur {1000 * slow:.0f} ms par lot"
         if slow < 0.9 * fast:
             self.session, self.provider = cpu, "CPUExecutionProvider"
             self.note += " : processeur retenu"
+        return True
 
     def _run(self, blob: np.ndarray, session=None) -> np.ndarray:
         session = session or self.session
