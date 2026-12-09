@@ -627,6 +627,90 @@ def source_traits(path: Path) -> SourceTraits:
     return traits
 
 
+# --- Ce que l'export ne garde pas -----------------------------------------
+
+# L'export n'écrit que l'image floutée et la première piste son : tout le reste de la source est
+# retiré. Pour un outil d'anonymisation, c'est voulu (position GPS, appareil, date), mais
+# l'utilisateur doit le savoir. Codes stables, dans l'ordre d'affichage.
+REMOVED_MESSAGES = {
+    "audio_tracks": "les autres pistes son (seule la première est gardée)",
+    "subtitles": "les sous-titres",
+    "data_tracks": "les pistes de données (code temporel, capteurs, GPS de la caméra)",
+    "attachments": "les fichiers joints (polices, pochette)",
+    "chapters": "les chapitres",
+    "date": "la date de tournage",
+    "gps": "la position GPS",
+    "device": "la marque et le modèle de l'appareil",
+    "title": "le titre, la description et l'auteur",
+}
+
+_DATE_KEYS = ("creation_time", "date", "com.apple.quicktime.creationdate")
+_TITLE_KEYS = ("title", "comment", "description", "artist", "author", "album", "copyright", "keywords")
+
+
+def _tag_kind(key: str) -> str | None:
+    """Catégorie (code de `REMOVED_MESSAGES`) d'une métadonnée de la source, ou None si elle ne dit
+    rien de la personne qui a filmé (marque du format, langue, nom du gestionnaire…)."""
+    key = key.lower()
+    name = key.rsplit(".", 1)[-1]
+    if key in _DATE_KEYS or name == "creationdate":
+        return "date"
+    if "location" in key or "gps" in key or "iso6709" in key:
+        return "gps"
+    if name in ("make", "model", "manufacturer") or key == "com.apple.quicktime.software":
+        return "device"
+    if name in _TITLE_KEYS or name.split("-")[0] in _TITLE_KEYS:
+        return "title"
+    return None
+
+
+def shooting_date(path: Path) -> str | None:
+    """Date de tournage écrite dans la vidéo (`creation_time` du fichier ou de sa piste image), ou
+    None."""
+    try:
+        with av.open(str(path)) as container:
+            tags = dict(container.metadata)
+            if container.streams.video:
+                tags = {**container.streams.video[0].metadata, **tags}
+    except (av.FFmpegError, OSError):
+        return None
+    for key in _DATE_KEYS:
+        value = next((v for k, v in tags.items() if k.lower() == key and v.strip()), None)
+        if value:
+            return value.split(";")[0].strip()  # valeur répétée (en-tête et métadonnées QuickTime)
+    return None
+
+
+def removed_items(paths: list[Path], keep_date: bool = False) -> list[dict]:
+    """Ce que l'export retire des vidéos sources `paths` : [{"code", "message"}], codes de
+    `REMOVED_MESSAGES`, sans doublon. Avec `keep_date`, la date de tournage est gardée (voir
+    `render_project`) et n'est donc pas citée."""
+    found: set[str] = set()
+    for path in paths:
+        try:
+            with av.open(str(path)) as container:
+                streams = list(container.streams)
+                kinds = [s.type for s in streams]
+                tags = [*container.metadata, *(k for s in streams for k in s.metadata)]
+                chapters = container.chapters() if hasattr(container, "chapters") else []
+        except (av.FFmpegError, OSError):
+            continue
+        if kinds.count("audio") > 1:
+            found.add("audio_tracks")
+        if "subtitle" in kinds:
+            found.add("subtitles")
+        if "data" in kinds or any(k.lower() == "timecode" for k in tags):
+            found.add("data_tracks")
+        if "attachment" in kinds:
+            found.add("attachments")
+        if chapters:
+            found.add("chapters")
+        found.update(kind for kind in map(_tag_kind, tags) if kind)
+    if keep_date:
+        found.discard("date")
+    return [{"code": code, "message": message} for code, message in REMOVED_MESSAGES.items() if code in found]
+
+
 # --- Préparation de l'export ----------------------------------------------
 
 
@@ -646,6 +730,9 @@ class ExportPlan:
     # Ce que l'utilisateur doit savoir avant d'exporter : {"code", "message"} (codes stables).
     notes: list[dict]
     traits: SourceTraits = field(default_factory=SourceTraits)  # affichage du clip de référence
+    # Ce que l'export retire des sources (`removed_items`) : {"code", "message"}.
+    removed: list[dict] = field(default_factory=list)
+    date: str | None = None  # date de tournage recopiée dans la sortie (option `keep_date`)
 
 
 def _channels_name(channels: int) -> str:
@@ -658,9 +745,11 @@ def plan_export(
     codec: str = "source",
     window: tuple[float, float] | None = None,
     max_side: int = 0,
+    keep_date: bool = False,
 ) -> ExportPlan:
     """Format de sortie, codec, son et avis de l'export, sans rien encoder. Lève `RenderError`
-    si le montage (ou l'extrait demandé) est vide."""
+    si le montage (ou l'extrait demandé) est vide. `keep_date` : recopier la date de tournage du
+    premier clip dans la vidéo exportée (retirée sinon, comme les autres métadonnées)."""
     segments = resolve_segments(project)
     if not segments:
         raise RenderError("le montage est vide : aucun passage à garder.")
@@ -741,8 +830,12 @@ def plan_export(
             "message": "La vidéo source est en couleurs 4:2:2 : la vidéo floutée sera en 4:2:0, le format "
                        "que tous les lecteurs savent lire (couleurs à peine moins fines).",
         })
+    sources = [p for p in (project.clip_path(c) for c in clips) if p.exists()]
+    date = shooting_date(project.clip_path(first_clip)) if keep_date and sources else None
+    removed = removed_items(sources, keep_date=bool(date))
     return ExportPlan(
-        segments, clips, first_clip, video, color_clip, codec, has_audio, copy_audio, reduced, notes, traits
+        segments, clips, first_clip, video, color_clip, codec, has_audio, copy_audio, reduced, notes, traits,
+        removed, date,
     )
 
 
@@ -790,16 +883,19 @@ def render_project(
     debug: bool = False,
     window: tuple[float, float] | None = None,
     max_side: int = 0,
+    keep_date: bool = False,
 ) -> None:
     """Produit la vidéo finale.
 
     `window` : (début, fin) en secondes du montage, pour n'exporter qu'un extrait de contrôle.
     `max_side` : plus grand côté de la sortie en pixels (0 = taille de la source) ; l'image est
     floutée à sa résolution d'origine puis réduite.
+    `keep_date` : la date de tournage du premier clip est recopiée dans la vidéo exportée ; toutes
+    les autres métadonnées (GPS, appareil, titre…) sont toujours retirées.
     """
     output = Path(output)
     check_ready(project, resolve_segments(project), output)
-    plan = plan_export(project, output, codec, window, max_side)
+    plan = plan_export(project, output, codec, window, max_side, keep_date)
     segments, clips, video, color_clip = plan.segments, plan.clips, plan.video, plan.color_clip
     first_clip, has_audio, copy_audio = plan.first_clip, plan.has_audio, plan.copy_audio
     if plan.reduced:
@@ -836,6 +932,8 @@ def render_project(
     partial = output.with_name(output.stem + ".partiel" + output.suffix)
     try:
         with av.open(str(partial), "w") as out:
+            if plan.date:
+                out.metadata["creation_time"] = plan.date
             with av.open(str(project.clip_path(color_clip))) as src:
                 vstream = out.add_stream(choice.name, rate=video.fps_fraction)
                 same = not formats_differ(clips)  # proportions des pixels valables pour la sortie

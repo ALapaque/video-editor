@@ -1384,14 +1384,16 @@ class Engine:
     def export_plan(self, body: dict) -> dict:
         """Ce que l'export produira, à montrer avant de le lancer (mêmes champs que /api/render) :
         {"output", "codec", "width", "height", "duration", "copy_audio", "estimated_bytes",
-        "needed_bytes", "free_bytes", "notes": [{"code", "message", "clip"?}]}. `needed_bytes` :
-        place exigée avant l'export ; `free_bytes` : place libre dans le dossier de sortie (null si
-        inconnue). Lève `ApiError` (code "invalid") si le montage est vide."""
+        "needed_bytes", "free_bytes", "notes": [{"code", "message", "clip"?}], "removed": [{"code",
+        "message"}], "date"}. `needed_bytes` : place exigée avant l'export ; `free_bytes` : place
+        libre dans le dossier de sortie (null si inconnue) ; `removed` : ce que l'export retire des
+        sources (pistes, sous-titres, GPS, date, appareil…) ; `date` : date de tournage recopiée
+        (option `keep_date`), ou null. Lève `ApiError` (code "invalid") si le montage est vide."""
         project = self.require()
         output, quality, codec, max_side, window = self._render_options(body)
         with self.lock:
             try:
-                plan = plan_export(project, output, codec, window, max_side)
+                plan = plan_export(project, output, codec, window, max_side, bool(body.get("keep_date")))
             except RenderError as exc:
                 raise ApiError(str(exc), 400, "invalid") from exc
             return {
@@ -1403,6 +1405,8 @@ class Engine:
                 "needed_bytes": export_space(plan, quality),
                 "free_bytes": names.free_bytes(output.parent),
                 "notes": plan.notes,
+                "removed": plan.removed,
+                "date": plan.date,
             }
 
     def _require_space(self, folder: Path, needed: int, what: str) -> None:
@@ -1439,6 +1443,7 @@ class Engine:
             self._require_space(output.parent, export_space(plan, quality), "cette vidéo")
         encoder = body.get("encoder", "auto")
         debug = bool(body.get("debug", False))
+        keep_date = bool(body.get("keep_date", False))  # garder la date de tournage
 
         # Ne jamais remplacer un fichier sans confirmation explicite (`overwrite: true`) : une autre
         # vidéo du dossier, ou un export précédent. Un extrait d'essai (`_extrait`) remplace en
@@ -1453,7 +1458,8 @@ class Engine:
             )
 
         def work(job: Job) -> str:
-            render_project(project, output, quality, codec, encoder, debug, window=window, max_side=max_side)
+            render_project(project, output, quality, codec, encoder, debug, window=window, max_side=max_side,
+                           keep_date=keep_date)
             self.last_output = output.resolve()
             return f"{'Extrait écrit' if window else 'Vidéo écrite'} : {output}"
 
