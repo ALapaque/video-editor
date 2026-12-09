@@ -152,6 +152,25 @@ const byCode: Record<string, (name: string) => string> = {
   object_lost: (name) => `« ${name} » n'est plus suivi ici (changement de plan, objet caché ou sorti de l'image). S'il est visible, montrez-le.`,
   object_found: (name) => `« ${name} » a été retrouvé automatiquement après un changement de plan : vérifiez que le flou est bien sur lui.`,
 };
+/** Passage « personne ou véhicule proche sans flou » (fiche Z5) : reconnu au champ `near` du
+ *  moteur, sinon au code de sa raison (`near_person`, `near_vehicle`), jamais à la phrase. */
+export function nearOf(item: ReviewItem | null | undefined): "person" | "vehicle" | "" {
+  if (!item) return "";
+  if (item.near === "person" || item.near === "vehicle") return item.near;
+  for (const raw of item.reasons) {
+    const code = reasonCode(raw);
+    if (code === "near_person") return "person";
+    if (code === "near_vehicle") return "vehicle";
+  }
+  return "";
+}
+/** Libellé court d'un passage « proche sans flou », dans les deux modes. */
+export const NEAR_LABEL = { person: "Personne proche sans flou", vehicle: "Véhicule proche sans flou" } as const;
+/** Passage sans aucun flou (images illisibles, personne ou véhicule proche) : il n'y a rien à y
+ *  retirer, seulement à regarder ou à flouter. */
+export function blurless(item: ReviewItem | null | undefined): boolean {
+  return !!item && !item.tracks.length && (!!item.unreadable || nearOf(item) !== "");
+}
 /** Passage illisible (vidéo abîmée : images sautées par l'analyse), dans les deux modes. */
 export const UNREADABLE_TEXT = "Images illisibles dans la vidéo : regardez autour de ce passage.";
 
@@ -572,7 +591,8 @@ export function resumeSweep(): void {
   startSweep();
 }
 
-export function startSweep(fromStart = false): void {
+/** `play` faux : la relecture est prête, en pause (instant de la vidéo exportée à regarder). */
+export function startSweep(fromStart = false, play = true): void {
   if (state.mode !== "simple") {
     // relecture : en accéléré, et un clic sur un flou en trop le retire sans arrêter la lecture
     if (review.mode !== "sweep") review.savedSpeed = review.speed;
@@ -587,6 +607,7 @@ export function startSweep(fromStart = false): void {
   state.tab = "review";
   state.tool = "none";
   blurPreview();
+  if (!play) return void player.pause();
   if (fromStart || time.value >= duration.value - 0.2) seekTime(0);
   void player.play();
 }

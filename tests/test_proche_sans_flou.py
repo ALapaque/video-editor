@@ -193,3 +193,24 @@ def test_the_net_model_comes_with_the_detection_models_before_the_first_frame(tm
     project = make_project(second, make_video(second / "v.mp4", frames=30, audio=False))
     assert analyze_project(project)
     assert project.analysis["c1"].tracks and analyze.NEAR_MISSING_NOTE in project.notes
+
+
+def test_the_state_gives_the_near_field_to_the_interface(tmp_path):
+    """L'interface reconnaît ces passages au champ `near` (lot L2) : l'état du serveur le donne
+    ("person" ou "vehicle"), vide pour les autres passages."""
+    from flouto.server import Engine
+
+    project = make_project(tmp_path, make_video(tmp_path / "v.mp4", frames=90, audio=False))
+    project.analysis_settings.kinds = ["face", "plate"]
+    clip = project.clips[0]
+    v = clip.video
+    step = int(v.frame_pts)
+    project.analysis[clip.id] = pj.ClipAnalysis(
+        signature=project.analysis_settings.signature(), analyzed=[[v.start_pts, v.end_pts]], tracks=[],
+        near=[[v.start_pts + 60 * step, 1, 70, 40, 150, 110, 0.9]],
+        near_seen=[[v.start_pts, v.end_pts]])
+    refresh_review(project)
+    review = Engine(project).state()["project"]["review"]
+    assert [r["near"] for r in review if r["near"]] == ["vehicle"]
+    assert all(r["tracks"] == [] and r["risk"] for r in review if r["near"])
+    assert all(r["near"] == "" for r in review if r["tracks"])

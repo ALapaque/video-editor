@@ -45,6 +45,9 @@ export interface ReviewItem extends Range {
   reasons_by_track?: Record<string, string[]>;
   /** Vrai : images illisibles dans la vidéo (vidéo abîmée), sautées par l'analyse. */
   unreadable?: boolean;
+  /** Personne (`person`) ou véhicule (`vehicle`) proche que rien ne floute (codes `near_person`,
+   *  `near_vehicle`) : passage sans flou, comme les images illisibles. */
+  near?: "person" | "vehicle";
 }
 
 export interface Track {
@@ -216,6 +219,10 @@ export interface RenderOptions {
   overwrite?: boolean;
   /** Recopier la date de tournage dans la vidéo floutée (sinon elle est retirée). */
   keep_date?: boolean;
+  /** Relire la vidéo écrite avec le détecteur (vrai par défaut côté moteur ; seul `false` l'éteint). */
+  check?: boolean;
+  /** Écrire le compte rendu `<vidéo>_flouto.txt` à côté de la vidéo (vrai par défaut côté moteur). */
+  report?: boolean;
 }
 
 /** Avis du moteur sur le projet ouvert. */
@@ -284,6 +291,45 @@ export interface Job {
   /** Ce que le traitement a à dire, une information par élément : notes de l'analyse
    *  (`analysis`), objets du profil (`settings`, `fixed`, `no_template`, `not_found`, `found`). */
   notes?: JobNote[];
+  /** Export (`kind === "render"`) : null pendant l'encodage ; dès la vidéo écrite, le contrôle et
+   *  le compte rendu (`pending` vrai tant qu'ils sont en cours, étape `check`). */
+  export?: ExportResult | null;
+}
+
+/** Ce qui suit l'écriture de la vidéo exportée : contrôle (fiche Z7) et compte rendu (fiche N2). */
+export interface ExportResult {
+  output: string;
+  /** null : contrôle non demandé (ou extrait d'essai, vidéo de contrôle). */
+  check: ExportCheck | null;
+  /** Chemin du compte rendu écrit, sinon null. */
+  report: string | null;
+  /** Phrase du moteur quand le compte rendu n'a pas pu être écrit, sinon "". */
+  report_error: string;
+  /** Vrai : la vidéo est écrite, le contrôle ou le compte rendu est en cours. */
+  pending: boolean;
+}
+
+export interface ExportCheck {
+  /** Seul ce code décide de la présentation ; `message` s'affiche tel quel. */
+  code: "check_clean" | "check_found" | "check_failed";
+  message: string;
+  /** Objets restés nets (50 au plus, dans l'ordre du temps). */
+  found: ExportFound[];
+  /** Choix reconnus (flous retirés à la main, zones jamais floutées), qui ne sont pas des alertes. */
+  chosen: number;
+  looked: number;
+  step_s: number;
+  seconds: number;
+  export_seconds: number;
+}
+
+export interface ExportFound {
+  /** Secondes du montage (= de la vidéo exportée). */
+  time: number;
+  kind: "face" | "plate";
+  score: number;
+  /** Pixels de la vidéo exportée. */
+  box: number[];
 }
 
 export interface JobNote {
