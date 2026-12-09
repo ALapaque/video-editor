@@ -233,3 +233,18 @@ def test_the_export_plan_says_what_will_be_frozen_or_blurred(tmp_path):
     project.analysis["c1"].unreadable = [[10 * STEP, 20 * STEP], [30 * STEP, 40 * STEP]]
     notes = [n for n in plan_export(project, tmp_path / "out.mp4").notes if n["code"] == "unreadable_skipped"]
     assert "2 passages illisibles (0,7 s en tout)" in notes[0]["message"]
+
+
+# --- Point 6 : l'aperçu se fabrique ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("audio", [True, False], ids=["avec-son", "sans-son"])
+def test_preview_of_a_damaged_clip_is_made(tmp_path, audio):
+    from flouto.proxy import build_proxy
+
+    project = analyzed(tmp_path, damaged(tmp_path, audio))
+    spans = project.analysis["c1"].unreadable
+    path = build_proxy(project, project.clips[0])
+    seen = [i for i, _ in exported(path)]
+    assert seen == sorted(set(seen)) and seen[0] == 0 and seen[-1] == 299  # mêmes instants que la source
+    assert set(range(300)) - set(seen) <= {i for i in range(300) if inside(i, spans)}
