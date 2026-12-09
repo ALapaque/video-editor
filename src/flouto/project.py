@@ -265,6 +265,13 @@ class ClipAnalysis:
     # suivi qui saute de a à b n'a rien perdu (voir `postprocess.track_reasons`). Absent des
     # anciens projets (liste vide : calcul d'avant, prudent). Vidé avec l'analyse.
     holds: list[list[int]] = field(default_factory=list)
+    # Filet « personne ou véhicule proche sans flou » (fiche Z5, voir `context.Nets`) : personnes
+    # et véhicules proches vus sur l'image entière, une ligne par objet et par image regardée,
+    # [pts, classe (0 personne, 1 véhicule), x1, y1, x2, y2, score] ; et intervalles de PTS que ce
+    # filet a réellement regardés (ce qui n'y est pas n'est pas réputé regardé). Vidés avec
+    # l'analyse ; absents des anciens projets.
+    near: list[list[float]] = field(default_factory=list)
+    near_seen: list[list[int]] = field(default_factory=list)
 
 
 @dataclass
@@ -575,6 +582,8 @@ def dumps(project: Project) -> str:
             f'      "reader": {json.dumps(a.reader)},\n'
             f'      "unreadable": {json.dumps(a.unreadable)},\n'
             f'      "holds": {json.dumps(a.holds)},\n'
+            f'      "near": {json.dumps(a.near, separators=(",", ":"))},\n'
+            f'      "near_seen": {json.dumps(a.near_seen)},\n'
             f'      "tracks": [\n{tracks}\n      ]\n'
             "    }"
         )
@@ -967,6 +976,8 @@ def _build(doc: dict, path: Path) -> Project:
             int(a.get("reader", 0)),  # champ absent : analyse faite avec l'ancienne lecture
             _unreadable_spans(a, clip_id, doc.get("review", [])),
             [[int(x), int(y)] for x, y in a.get("holds", [])],
+            [[int(r[0]), int(r[1]), *(float(v) for v in r[2:7])] for r in a.get("near", []) if len(r) >= 7],
+            [[int(x), int(y)] for x, y in a.get("near_seen", [])],
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
     blur_settings = _known(BlurSettings, settings.get("blur", {}))
