@@ -13,6 +13,7 @@ import Player from "./Player.vue";
 import PresetChoice from "./PresetChoice.vue";
 import RemovedBar from "./RemovedBar.vue";
 import Shortcuts from "./Shortcuts.vue";
+import HelpDialog from "./HelpDialog.vue";
 import SidePanel from "./SidePanel.vue";
 import Timeline from "./Timeline.vue";
 import WelcomeArt from "./WelcomeArt.vue";
@@ -339,7 +340,7 @@ function onKey(event: KeyboardEvent): void {
     return;
   }
   if (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA") return;
-  if (picker.value || exporting.value || state.pendingDash || state.pendingBlur || review.sheet || state.jobOpen || panels.shortcuts || batch.open) return; // un dialogue est ouvert
+  if (picker.value || exporting.value || state.pendingDash || state.pendingBlur || review.sheet || state.jobOpen || panels.shortcuts || panels.help || batch.open) return; // un dialogue est ouvert
   if (event.key === "?" && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
     panels.shortcuts = true;
@@ -407,6 +408,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
   resizer.disconnect();
   panels.shortcuts = false;
+  panels.help = false;
 });
 </script>
 
@@ -435,6 +437,7 @@ onBeforeUnmount(() => {
           :aria-label="project.history?.redo ? `Rétablir : ${project.history.redo}` : 'Rétablir (rien à rétablir)'" @click="redo()"
         ><Icon name="redo" /></button>
       </span>
+      <button class="icon-btn" data-help title="Aide : diagnostic, utilisation hors ligne" aria-label="Aide : diagnostic, utilisation hors ligne" @click="panels.help = true"><Icon name="info" /></button>
       <button class="icon-btn keys-btn" title="Raccourcis clavier (?)" aria-label="Raccourcis clavier" @click="panels.shortcuts = true">?</button>
       <button :disabled="busy" @click="picker = 'open'"><Icon name="folder" />Ouvrir…</button>
       <button v-if="project" :disabled="busy" @click="picker = 'add'"><Icon name="plus" />Ajouter un clip…</button>
@@ -580,6 +583,7 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="modal">
       <Shortcuts v-if="panels.shortcuts" @close="panels.shortcuts = false" />
+      <HelpDialog v-if="panels.help" @close="panels.help = false" />
     </Transition>
     <Transition name="modal">
       <div v-if="state.pendingDash" class="modal">

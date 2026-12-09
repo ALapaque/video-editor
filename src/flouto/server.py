@@ -506,6 +506,95 @@ def write_prefs(changes: dict) -> dict:
         return prefs
 
 
+# --- Diagnostic et utilisation hors ligne ------------------------------------------------------
+# « Copier le diagnostic » : de quoi comprendre un problème signalé (versions, accélération,
+# encodeurs, modèles présents, fin du journal), sans rien de la vidéo elle-même (ni image, ni
+# son) et avec le dossier personnel abrégé en « ~ ». « Préparer l'utilisation hors ligne » :
+# télécharge d'un coup les modèles qui manquent, la place nécessaire annoncée avant.
+
+DIAGNOSTIC_LOG_LINES = 80
+_ENCODERS = ("h264_videotoolbox", "hevc_videotoolbox", "h264_amf", "hevc_amf", "h264_nvenc", "hevc_nvenc",
+             "libx264", "libx265")
+
+
+def _short(text: str) -> str:
+    """`text` avec le dossier personnel abrégé en « ~ » (le nom de l'utilisateur n'y paraît pas)."""
+    home = str(Path.home())
+    return text.replace(home, "~") if home and home != os.sep else text
+
+
+def offline_needs() -> dict:
+    """Modèles qui manquent pour travailler sans Internet : {"missing": [{"name", "mb"}],
+    "missing_bytes", "free_bytes"} (place libre dans le dossier des modèles, null si inconnue)."""
+    from .models import missing, models_dir
+
+    absent = missing()
+    folder = models_dir()
+    probe_dir = next((p for p in (folder, *folder.parents) if p.exists()), folder)
+    return {
+        "missing": [{"name": name, "mb": round(size, 1)} for name, size in absent],
+        "missing_bytes": int(sum(size for _, size in absent) * 1e6),
+        "free_bytes": names.free_bytes(probe_dir),
+    }
+
+
+def diagnostic() -> dict:
+    """Diagnostic à copier : {"text", "log_folder"}. `text` : versions, accélération, encodeurs,
+    modèles, fin du journal ; chemins avec « ~ » à la place du dossier personnel ; rien de la
+    vidéo (seuls des noms de fichiers peuvent figurer dans le journal)."""
+    import platform
+
+    from . import journal
+    from .models import MODELS, models_dir
+
+    lines = [f"Flouto {__version__} — Python {platform.python_version()} — {platform.system()} "
+             f"{platform.release()} {platform.machine()}"]
+    try:
+        import onnxruntime as ort
+
+        providers = ", ".join(p.replace("ExecutionProvider", "") for p in ort.get_available_providers())
+        lines.append(f"ONNX Runtime {ort.__version__} : {providers}")
+    except Exception as exc:  # noqa: BLE001 - le diagnostic doit toujours se faire
+        lines.append(f"ONNX Runtime indisponible : {exc}")
+    present = []
+    for name in _ENCODERS:
+        with contextlib.suppress(Exception):
+            av.codec.Codec(name, "w")
+            present.append(name)
+    lines.append(f"PyAV {av.__version__}, encodeurs présents : {', '.join(present) or 'aucun'}")
+    folder = models_dir()
+    lines.append(f"Dossier des modèles : {folder}")
+    for spec in MODELS.values():
+        here = "présent" if (folder / f"{spec.name}.onnx").exists() else "absent"
+        lines.append(f"  {spec.name} ({spec.kind}) : {here}")
+    needs = offline_needs()
+    lines.append("Utilisation hors ligne : prête." if not needs["missing"] else
+                 f"Utilisation hors ligne : {len(needs['missing'])} modèle(s) à télécharger.")
+    log = journal.log_path()
+    lines.append(f"Journal : {log}")
+    lines.append(f"--- {DIAGNOSTIC_LOG_LINES} dernières lignes du journal ---")
+    lines.extend(journal.tail(DIAGNOSTIC_LOG_LINES) or ["(journal vide)"])
+    return {"text": _short("\n".join(lines)), "log_folder": _short(str(log.parent))}
+
+
+def open_folder(folder: Path) -> None:
+    """Ouvre `folder` dans le gestionnaire de fichiers du système (ApiError sinon)."""
+    if sys.platform == "win32":
+        command = ["explorer", str(folder)]
+    elif sys.platform == "darwin":
+        command = ["open", str(folder)]
+    else:
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            raise ApiError(f"impossible d'ouvrir le dossier sur cette machine (pas de bureau graphique) : "
+                           f"{folder}", 500, "no_desktop", folder=str(folder))
+        command = ["xdg-open", str(folder)]
+    try:
+        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603
+    except OSError as exc:
+        raise ApiError(f"impossible d'ouvrir le dossier ({exc}) : {folder}", 500, "file_error",
+                       folder=str(folder)) from exc
+
+
 class Job:
     """Traitement long en arrière-plan (proxy, analyse, suivi, rendu). Un seul à la fois."""
 
@@ -1755,6 +1844,30 @@ class Engine:
 
         self.start("estimate", "Mesure de la vitesse d'analyse", work)
 
+    def start_offline(self) -> None:
+        """« Préparer l'utilisation hors ligne » : télécharge les modèles qui manquent. Refus
+        immédiat (507 « disk_full », avec `needed_bytes` et `free_bytes`) s'il n'y a pas la place.
+        Fonctionne sans projet ouvert."""
+        from .models import download_all, models_dir
+
+        needs = offline_needs()
+        if needs["missing"]:
+            folder = models_dir()
+            with contextlib.suppress(OSError):
+                folder.mkdir(parents=True, exist_ok=True)
+            self._require_space(folder, needs["missing_bytes"], "les modèles")
+
+        def work(job: Job) -> str:
+            failed = [(name, error) for name, error in download_all() if error]
+            job.notes = [{"code": "download_failed", "object": name, "message": error} for name, error in failed]
+            job.result = "partial" if failed else "complete"
+            if failed:
+                return (f"{len(failed)} modèle(s) non téléchargé(s). Recommencez : le téléchargement reprendra"
+                        " là où il s'est arrêté.")
+            return "Tout est prêt : Flouto fonctionne maintenant sans Internet."
+
+        self.start("offline", "Préparation de l'utilisation hors ligne", work, stage="download")
+
     def start_profile(self) -> None:
         project = self.require()
 
@@ -2067,6 +2180,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"prefs": read_prefs()})
             elif route == "/api/prefs" and method == "PUT":
                 self._json({"prefs": write_prefs(self._body())})
+            elif route == "/api/diagnostic" and method == "GET":
+                self._json({**diagnostic(), "offline": offline_needs()})
+            elif route == "/api/journal/open" and method == "POST":
+                from . import journal
+
+                folder = journal.log_path().parent
+                folder.mkdir(parents=True, exist_ok=True)
+                open_folder(folder)
+                self._json({"ok": True, "folder": _short(str(folder))})
+            elif route == "/api/offline" and method == "POST":
+                engine.start_offline()
+                self._json(engine.state())
             elif route == "/api/browse" and method == "GET":
                 self._json(browse(query.get("dir"), engine))
             elif route == "/api/open" and method == "POST":

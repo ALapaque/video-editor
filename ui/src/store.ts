@@ -313,6 +313,7 @@ const JOB_PHRASE: Record<string, string> = {
   estimate: "la mesure de la vitesse d'analyse",
   profile: "l'application de vos réglages habituels",
   dataset: "la préparation des images d'entraînement",
+  offline: "la préparation de l'utilisation hors ligne",
 };
 
 export function jobPhrase(job: { kind: string; label: string }): string {

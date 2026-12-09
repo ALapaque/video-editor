@@ -11,6 +11,7 @@ import { notify, state } from "./store";
 /** Dialogues propres au mode avancé dont le clavier ne doit pas atteindre le lecteur. */
 export const panels = reactive({
   shortcuts: false,
+  help: false, // aide : diagnostic, utilisation hors ligne
   // outil « Ne jamais flouter ici » : le prochain rectangle tracé devient une zone à ne jamais flouter
   ignoring: false,
   // zone à ne jamais flouter à faire ressortir sur la vidéo (rang dans `project.ignore[clip]`), sinon null

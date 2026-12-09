@@ -33,6 +33,7 @@ import Logo from "./Logo.vue";
 import Player from "./Player.vue";
 import RecentList from "./RecentList.vue";
 import StorageDialog from "./StorageDialog.vue";
+import HelpDialog from "./HelpDialog.vue";
 import TrimBar from "./TrimBar.vue";
 import WizProgress from "./WizProgress.vue";
 import ExportPlan from "./ExportPlan.vue";
@@ -67,6 +68,7 @@ function skipped(n: number): boolean {
 
 const picker = ref(false);
 const storageOpen = ref(false);
+const helpOpen = ref(false);
 const p = computed(() => project.value);
 const running = computed(() => (busy.value ? (job.value?.kind ?? "") : ""));
 let alive = true; // l'assistant est à l'écran (faux après un passage en mode avancé)
@@ -320,6 +322,7 @@ function dropped(paths: string[]): void {
   if (busy.value) return notify("Un traitement est en cours : attendez sa fin pour ouvrir une autre vidéo.");
   picker.value = false;
   storageOpen.value = false;
+  helpOpen.value = false;
   if (!p.value || wiz.screen === "video" || wiz.screen === "done") void picked(file);
   else dropAsk.value = file;
 }
@@ -1357,7 +1360,7 @@ watch(() => job.value?.state, (now, before) => {
 const root = ref<HTMLDivElement>();
 const progress = ref<InstanceType<typeof WizProgress>>();
 function onKey(event: KeyboardEvent): void {
-  if (picker.value || storageOpen.value || batch.open) return; // le sélecteur de fichiers et les dialogues ont leurs propres touches
+  if (picker.value || storageOpen.value || helpOpen.value || batch.open) return; // le sélecteur de fichiers et les dialogues ont leurs propres touches
   if (playback.open) {
     // réglages de lecture ouverts : le clavier leur appartient ; Échap les ferme, sans changer d'écran
     if (event.key === "Escape") {
@@ -1501,6 +1504,7 @@ onBeforeUnmount(() => {
         <svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3.25 2.75 6.5 6 9.75M3 6.5h6.25a3.5 3.5 0 0 1 0 7H7" /></svg>
         <span class="wiz-undo-label">Annuler la dernière action</span>
       </button>
+      <button class="mode-switch" data-help title="Aide : diagnostic, utilisation hors ligne" aria-label="Aide : diagnostic, utilisation hors ligne" @click="helpOpen = true"><Icon name="info" /></button>
       <button class="mode-switch" title="Tous les outils : timeline, plusieurs vidéos, réglages. Le projet ouvert est conservé." @click="toAdvanced"><Icon name="sliders" />Passer en mode avancé</button>
     </header>
 
@@ -1674,8 +1678,7 @@ onBeforeUnmount(() => {
           <RecentList :exclude="p?.path" :disabled="busy" @open="picked" />
           <div class="wiz-links wiz-more">
             <button class="wiz-link" data-batch @click="openBatch()"><Icon name="layers" />Analyser plusieurs vidéos à la suite{{ batch.last ? "\u00a0: voir le résultat" : "" }}</button>
-            <button class="wiz-link" data-storage @click="storageOpen = true"><Icon name="drive" />Libérer de la place</button>
-          </div>
+            <button class="wiz-link" data-storage @click="storageOpen = true"><Icon name="drive" />Libérer de la place</button>          </div>
         </template>
 
         <!-- 1 bis. Réglages habituels -->
@@ -2266,6 +2269,7 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="modal">
       <StorageDialog v-if="storageOpen" @close="storageOpen = false" />
+      <HelpDialog v-if="helpOpen" @close="helpOpen = false" />
     </Transition>
     <Transition name="modal">
       <BatchDialog v-if="batch.open" simple @open="picked" />
