@@ -27,6 +27,45 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def fake_check(work: Path) -> None:
+    """Contrôle de la vidéo exportée à résultat choisi, d'après FLOUTO_E2E_CHECK (sans modèle, le
+    vrai contrôle rend toujours `check_failed`). Mots reconnus, combinables (« trouve,attendre ») :
+    - `rien` : le faux détecteur ne trouve rien (`check_clean`) ;
+    - `trouve` : sur chaque image regardée, un visage et une plaque nets dans le coin haut gauche
+      (boîtes de 4 pixels : trop petites pour mesurer leur détail, donc gardées), `check_found` ;
+    - `attendre` : chaque image après la première (regardée tout de suite : l'étape `check` et
+      son décompte sont alors posés) attend que le fichier `<dossier>/lacher` existe (60 s au plus) :
+      le parcours voit l'écran du contrôle en cours aussi longtemps qu'il le faut.
+    Rien n'est changé quand la variable est absente."""
+    mode = os.environ.get("FLOUTO_E2E_CHECK", "")
+    if not mode:
+        return
+    import time
+
+    import numpy as np
+
+    from flouto import verify
+
+    gate = work / "lacher"
+
+    def detector_for(project, video, device):
+        seen = [0]
+
+        def detect(rgb):
+            seen[0] += 1
+            if "attendre" in mode and seen[0] > 1:
+                end = time.monotonic() + 60
+                while not gate.exists() and time.monotonic() < end:
+                    time.sleep(0.05)
+            if "trouve" in mode:
+                return {"face": np.array([[10, 10, 14, 14, 0.99]], np.float32),
+                        "plate": np.array([[30, 10, 34, 14, 0.99]], np.float32)}
+            return {}
+        return detect
+
+    verify.detector_for = detector_for
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ui", help="dossier de l'interface compilée à servir (défaut : celle du paquet)")
@@ -46,6 +85,7 @@ def main() -> None:
 
     if args.ui:
         server.UI_DIR = Path(args.ui).resolve()
+    fake_check(work)
 
     frames = 300  # 10 s à 30 images par seconde
     video = make_video(work / "trajet.mp4", frames=frames, size=(640, 360))

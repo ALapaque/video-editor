@@ -572,7 +572,8 @@ export function resumeSweep(): void {
   startSweep();
 }
 
-export function startSweep(fromStart = false): void {
+/** `play` faux : la relecture est prête, en pause (instant de la vidéo exportée à regarder). */
+export function startSweep(fromStart = false, play = true): void {
   if (state.mode !== "simple") {
     // relecture : en accéléré, et un clic sur un flou en trop le retire sans arrêter la lecture
     if (review.mode !== "sweep") review.savedSpeed = review.speed;
@@ -587,6 +588,7 @@ export function startSweep(fromStart = false): void {
   state.tab = "review";
   state.tool = "none";
   blurPreview();
+  if (!play) return void player.pause();
   if (fromStart || time.value >= duration.value - 0.2) seekTime(0);
   void player.play();
 }

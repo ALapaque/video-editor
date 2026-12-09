@@ -210,6 +210,8 @@ export function apply(next: State): void {
     if (quiet) state.jobOpen = false; // celui qui l'a lancé dit lui-même comment il a fini
     else if (next.job.kind === "proxy" && next.job.state === "done") state.jobOpen = false;
     else if (next.job.kind === "batch") state.jobOpen = false; // son dialogue montre le résultat
+    // la vidéo exportée garde quelque chose de net : le résultat s'ouvre, même réduit (zéro fuite)
+    else if (next.job.export?.check?.code === "check_found" && state.mode !== "simple") state.jobOpen = true;
     else if (!state.jobOpen) state.jobFinished = true;
   } else if (!next.job) {
     state.jobOpen = false;

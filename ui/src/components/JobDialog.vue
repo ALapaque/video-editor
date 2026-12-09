@@ -4,16 +4,18 @@
 // Le traitement continue qu'il soit ouvert ou réduit.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { job, project, send, state } from "../store";
+import { checkCount, checking, checkPercent, CHECKING_TEXT } from "../exported";
+import ExportCheck from "./ExportCheck.vue";
 import Icon from "./Icon.vue";
 
-const emit = defineEmits<{ review: [] }>();
+const emit = defineEmits<{ review: []; seek: [time: number] }>();
 const box = ref<HTMLDivElement>();
 const confirming = ref(false);
 let opener: Element | null = null;
 
 const j = computed(() => job.value!);
 const running = computed(() => j.value.state === "running");
-const percent = computed(() => Math.min(100, Math.round((100 * j.value.done) / Math.max(1, j.value.total))));
+const percent = computed(() => (checking.value ? checkPercent.value : Math.min(100, Math.round((100 * j.value.done) / Math.max(1, j.value.total)))));
 const downloading = computed(() => j.value.stage === "download");
 const eta = computed(() => {
   if (j.value.fps <= 0) return "";
@@ -41,6 +43,7 @@ const title = computed(() => {
 const phase = computed(() => {
   if (downloading.value) return `${j.value.label} (une seule fois, puis il reste sur cette machine)`;
   if (j.value.kind === "dash") return "Recherche de l'objet image par image, vers l'avant et l'arrière.";
+  if (checking.value) return CHECKING_TEXT;
   if (j.value.kind === "render") return "Écriture de la vidéo floutée.";
   if (j.value.kind === "follow") return "Suivi de ce que vous avez entouré, image par image, dans ce passage.";
   if (j.value.kind === "estimate") return "Mesure de la vitesse sur quelques images de la vidéo.";
@@ -57,7 +60,9 @@ const after = computed(() => {
     case "proxy": return "Ensuite, la lecture sera fluide. Ce n'est fait qu'une fois par vidéo.";
     case "analyze": return "L'analyse terminée, tout ce qui a été détecté sera flouté : il restera à regarder la vidéo une fois.";
     case "dash": return "L'objet est flouté tant que le logiciel le voit. S'il le perd (coupure, objet caché), le flou s'arrête et une alerte vous demandera de le remontrer.";
-    case "render": return "La vidéo sera écrite dans le dossier du projet. Vos fichiers d'origine ne sont pas modifiés.";
+    case "render": return checking.value
+      ? "La vidéo est déjà écrite : le logiciel la relit pour vérifier qu'aucun visage ni aucune plaque n'y est resté net. Passer le contrôle garde la vidéo."
+      : "La vidéo sera écrite dans le dossier du projet. Vos fichiers d'origine ne sont pas modifiés.";
     case "follow": return "Le suivi s'arrête seul à un changement de plan.";
     case "estimate": return "La durée estimée s'affichera à côté du bouton « Analyser ».";
     case "profile": return "À la fin, vous saurez quels objets ont été retrouvés.";
@@ -66,7 +71,9 @@ const after = computed(() => {
     default: return "";
   }
 });
-const needsConfirm = computed(() => j.value.kind === "analyze" || j.value.kind === "render");
+// pendant le contrôle, la vidéo est écrite : l'arrêter ne fait que le passer, sans rien perdre
+const needsConfirm = computed(() => j.value.kind === "analyze" || (j.value.kind === "render" && !checking.value));
+watch(checking, (on) => on && (confirming.value = false)); // « la vidéo sera abandonnée » ne vaut plus
 
 // --- Résultat ---
 const resultTitle = computed(() => {
@@ -74,7 +81,7 @@ const resultTitle = computed(() => {
   if (j.value.state === "cancelled") return "Traitement annulé";
   switch (j.value.kind) {
     case "analyze": return j.value.result === "complete" ? "Analyse terminée" : "Analyse interrompue";
-    case "render": return extract.value ? "Extrait terminé" : "Export terminé";
+    case "render": return extract.value ? "Extrait terminé" : found.value ? "Export terminé : quelque chose reste net" : "Export terminé";
     case "dash": return "Suivi terminé";
     case "follow": return "Flou ajouté";
     case "estimate": return "Durée estimée";
@@ -97,6 +104,15 @@ const lines = computed(() => {
   const text = j.value.message || (j.value.state === "cancelled" ? "Traitement annulé." : "");
   return text ? [text] : [];
 });
+/** Contrôle et compte rendu d'un export de la vidéo entière (jamais d'un extrait d'essai). */
+const exportResult = computed(() => (j.value.kind === "render" && j.value.state === "done" && j.value.result === "video" ? (j.value.export ?? null) : null));
+/** Le contrôle a trouvé quelque chose de net dans la vidéo exportée. */
+const found = computed(() => exportResult.value?.check?.code === "check_found" && exportResult.value.check.found.length > 0);
+/** Un instant de la vidéo exportée : le dialogue se ferme, la vérification s'ouvre à cet instant. */
+function seek(time: number): void {
+  close();
+  emit("seek", time);
+}
 const canReview = computed(() => j.value.kind === "analyze" && j.value.state === "done" && j.value.result === "complete");
 
 function close(): void {
@@ -163,9 +179,10 @@ onBeforeUnmount(() => {
         <div class="job-big" role="status" aria-live="off">
           <span class="job-percent mono">{{ percent }}<small> %</small></span>
           <dl class="job-facts">
-            <template v-if="!downloading && j.kind !== 'profile'"><dt>Images</dt><dd class="mono">{{ j.done }} / {{ j.total }}</dd></template>
-            <template v-if="j.fps > 0"><dt>Vitesse</dt><dd class="mono">{{ j.fps }} i/s</dd></template>
-            <template v-if="eta"><dt>Temps restant</dt><dd class="mono">{{ eta }}</dd></template>
+            <template v-if="checking"><dt>Images regardées</dt><dd class="mono">{{ checkCount.total ? `${checkCount.done} / ${checkCount.total}` : "…" }}</dd></template>
+            <template v-else-if="!downloading && j.kind !== 'profile'"><dt>Images</dt><dd class="mono">{{ j.done }} / {{ j.total }}</dd></template>
+            <template v-if="j.fps > 0 && !checking"><dt>Vitesse</dt><dd class="mono">{{ j.fps }} i/s</dd></template>
+            <template v-if="eta && !checking"><dt>Temps restant</dt><dd class="mono">{{ eta }}</dd></template>
           </dl>
         </div>
         <span class="bar tall"><span :style="{ transform: `scaleX(${percent / 100})` }"></span></span>
@@ -176,20 +193,27 @@ onBeforeUnmount(() => {
           <button class="danger" @click="cancel">Oui, arrêter</button>
         </div>
         <div v-else class="row end">
-          <button @click="cancel">Annuler</button>
+          <button data-cancel @click="cancel">{{ checking ? "Passer le contrôle" : "Annuler" }}</button>
           <button class="primary" data-main title="Fermer cette fenêtre sans arrêter le traitement (Échap)" @click="close">Réduire</button>
         </div>
       </template>
 
       <!-- Résultat -->
       <template v-else>
-        <h3 id="job-title" :class="j.state"><Icon :name="j.state === 'done' ? 'check' : 'alert'" :size="18" />{{ resultTitle }}</h3>
+        <h3 id="job-title" :class="found ? 'error' : j.state"><Icon :name="j.state === 'done' && !found ? 'check' : 'alert'" :size="18" />{{ resultTitle }}</h3>
         <div class="job-result" :class="j.state">
           <p v-for="l in lines" :key="l">{{ l }}</p>
           <p v-if="outputPath" class="job-path mono" tabindex="0">{{ outputPath }}</p>
         </div>
+        <!-- contrôle de la vidéo exportée et compte rendu -->
+        <ExportCheck v-if="exportResult" :result="exportResult" @seek="seek" />
+
         <div class="row end">
-          <template v-if="canReview">
+          <template v-if="found">
+            <button @click="close">Fermer</button>
+            <button class="primary" data-main data-see-found @click="seek(exportResult!.check!.found[0].time)">Voir ces instants<Icon name="arrowRight" /></button>
+          </template>
+          <template v-else-if="canReview">
             <button @click="close">Fermer</button>
             <button class="primary" data-main @click="review">Commencer la vérification<Icon name="arrowRight" /></button>
           </template>

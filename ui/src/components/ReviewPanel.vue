@@ -11,11 +11,18 @@ import {
   markEntries, missing, next, plausibleItems, objectHere, openSheet, previous, relocate, remaining, removeZone, replay, restoreZone, resume, resumeSweep, review, sheetItems, showObject, soloTrack, speeds,
   redoCount, startQueue, startSweep, sweepRedo, sweepResume, unvalidate, validate,
 } from "../review";
-import { busy, droppedHere, duration, formatTime, kindLabel, needsAnalysis, objectNames, player, project, state, time, trackById } from "../store";
+import { busy, droppedHere, duration, formatTime, kindLabel, needsAnalysis, objectNames, player, project, seekTime, state, time, trackById } from "../store";
 import { OLD_TEXT, sweepOld, unwatchedLeft, unwatchedText, watchedAll } from "../watched";
 import BlurRow from "./BlurRow.vue";
 import ContactSheet from "./ContactSheet.vue";
+import FoundBar from "./FoundBar.vue";
 import Icon from "./Icon.vue";
+
+/** Instant resté net dans la vidéo exportée : lecture arrêtée à cet instant du montage. */
+function seeFound(at: number): void {
+  player.pause();
+  seekTime(at);
+}
 
 const entry = currentEntry;
 /** Vignette de l'objet, quand l'élément affiché ne porte que sur un seul. */
@@ -108,6 +115,8 @@ function addBlur(): void {
 
 <template>
   <section class="pane review-pane" @click="releaseFocus">
+    <!-- instants restés nets dans la dernière vidéo exportée (contrôle de l'export) -->
+    <FoundBar @seek="seeFound" />
     <!-- Écran de choix -->
     <template v-if="review.mode === 'home'">
       <h4>{{ manualOnly ? "Vos flous" : "Vérifier le floutage" }}</h4>
