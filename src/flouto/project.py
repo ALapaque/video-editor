@@ -256,8 +256,9 @@ class ClipAnalysis:
     # font partie du passage illisible. Voir `analyze.stale_reading`.
     reader: int = 3
     # Passages illisibles (vidéo abîmée) sautés par l'analyse : couples [a, b] de PTS. a : la
-    # dernière image lue (fiable) avant l'endroit abîmé, ou le début de la partie lue si l'endroit
-    # abîmé est au tout début ; b : la première image fiable après, une image clé (voir
+    # dernière image lue (fiable) avant l'endroit abîmé, ou l'instant juste avant le début de la
+    # partie lue si l'endroit abîmé est au tout début (anciens projets : ce début lui-même, voir
+    # `render.Damage.open_at`) ; b : la première image fiable après, une image clé (voir
     # `video.Repairs`), ou la fin de la partie lue. Les images strictement entre les deux n'ont
     # jamais été montrées au détecteur : l'export les floute en entier (voir `render`). Vidé
     # quand l'analyse du clip repart de zéro.

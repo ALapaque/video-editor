@@ -437,3 +437,48 @@ def test_a_sign_cleared_by_the_same_key_frame_still_leaves_an_unreadable_passage
     assert spans and any(a < key - 1 < b and b >= key for a, b in spans), spans
     assert [r for r in project.review if r.get("unreadable")]
     render_project(project, tmp_path / "out.mp4", encoder="software")  # avant : refusé « ailleurs »
+
+
+# --- Raccords du coordinateur ---------------------------------------------------------------------
+
+
+def test_a_piece_that_begins_in_doubt_hides_its_first_frame_once_the_pieces_are_joined(tmp_path, monkeypatch):
+    """Analyse en deux morceaux. La seconde lecture part d'une image clé placée avant la jointure
+    et relève un signe de réparation que la première n'avait pas relevé (le marquage du décodeur
+    dépend du partage du travail entre ses fils) : la première image du second morceau est
+    douteuse, elle n'est pas montrée au détecteur. Une fois les deux morceaux réunis en une seule
+    partie analysée, cette image ne commence plus aucune partie : elle doit rester floutée en
+    entier à l'export, comme toutes celles du passage."""
+    from unittest import mock
+
+    from flouto import video as vid
+
+    fmt = FORMATS["mp4"]
+    (tmp_path / "v").mkdir()
+    clip_path = make_clip(tmp_path / "v" / ("t" + fmt.suffix), fmt, frames=150, audio=False)
+    project = make_project(tmp_path, clip_path)
+    clip = project.clips[0]
+    v = clip.video
+    step = round(v.frame_pts)
+    project.timeline[0] = pj.Segment(clip.id, 0.0, 0.8)  # analysé jusqu'à 1,8 s
+    seen = analyze_recording(project, monkeypatch)
+    joint = project.analysis[clip.id].analyzed[0][1]  # première image du second morceau
+    assert project.analysis[clip.id].unreadable == [] and joint - step in seen and joint not in seen
+
+    original = vid.Repairs.frame
+
+    def frame(self, f):
+        if f.pts == joint - 4 * step:
+            self.alarm(f.pts)  # comme une image marquée abîmée, dans cette lecture seulement
+        return original(self, f)
+
+    project.timeline[0] = pj.Segment(clip.id, 0.0, v.duration_s)
+    with mock.patch.object(vid.Repairs, "frame", frame):
+        seen.update(analyze_recording(project, monkeypatch))
+    state = project.analysis[clip.id]
+    assert needed_intervals(project, clip) == [] and len(state.analyzed) == 1
+    assert joint not in seen  # jamais montrée au détecteur, dans aucune des deux lectures
+    assert state.unreadable
+    written = export_recording(project, tmp_path / "out.mp4", monkeypatch)
+    assert joint in {pts for pts, _, _ in written}
+    assert leaks(seen, written) == []  # avant : l'image de la jointure sortait sans flou complet

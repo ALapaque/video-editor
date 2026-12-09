@@ -548,8 +548,14 @@ def timing_lines(
 def _close_gap(before: int | None, after: int, begin: int | None, out: list) -> None:
     """Note un passage illisible entre l'image `before` (None : début du passage) et `after`.
     Un début illisible dont on ne peut garantir qu'aucune image n'y a manqué n'est pas noté : il
-    reste hors de la partie analysée, donc « à analyser »."""
-    start = before if before is not None else begin
+    reste hors de la partie analysée, donc « à analyser ».
+
+    Sans image lue avant (`before` None), le passage part juste AVANT le début de la partie lue
+    (`begin - 1`) : la première image de cette partie, jamais montrée au détecteur, est ainsi
+    strictement dans le passage. Partir de `begin` ne la couvrait que tant qu'elle commençait une
+    partie analysée (`render.Damage.open_at`) : une fois cette partie réunie à celle qui la
+    précède (analyse en plusieurs morceaux), l'image sortait sans flou complet."""
+    start = before if before is not None else (begin - 1 if begin is not None else None)
     if start is not None and after > start:
         out.append((int(start), int(after)))
 
