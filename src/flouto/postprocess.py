@@ -763,6 +763,8 @@ EDGE_SIZES = 1.0  # « loin du bord » : au moins une taille d'objet entre la bo
 
 LOST_END = "le flou s'arrête en pleine image : l'objet est peut-être encore visible ensuite"
 LOST_START = "le flou commence en pleine image : l'objet était peut-être déjà visible avant"
+# Code stable de ces raisons, pour que l'interface les reconnaisse sans dépendre de leur texte.
+REASON_CODES = {LOST_END: "lost_end", LOST_START: "lost_start"}
 
 
 def _continued(track: Track, at_end: bool, others: list[Track], video: VideoInfo) -> bool:

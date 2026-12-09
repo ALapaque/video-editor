@@ -122,6 +122,9 @@ export interface Project {
   default_output?: string;
   /** Objets vus mais non floutés, par clip (absent d'un moteur plus ancien). */
   unblurred?: Record<string, Unblurred>;
+  /** Code stable de certaines raisons de relecture, par texte exact de la raison
+   *  (`lost_end`, `lost_start`). Absent d'un moteur plus ancien. */
+  reason_codes?: Record<string, string>;
 }
 
 /** Objets vus mais non floutés d'un clip, calculés par le moteur (fiches Z4, Z8). */

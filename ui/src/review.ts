@@ -144,14 +144,20 @@ const plain: [string, string][] = [
   ["objet partiel au bord de l'image", "Objet coupé par le bord de l'image."],
   ["suivi du compteur incertain", "Le suivi du compteur a hésité : vérifiez qu'il reste couvert."],
 ];
+/** Raisons que le moteur désigne par un code (`project.reason_codes`) : reconnues à ce code. */
+const byCode: Record<string, string> = {
+  lost_end: "Le flou s'arrête alors que l'objet est peut-être encore visible : regardez la suite.",
+  lost_start: "Le flou commence alors que l'objet était peut-être déjà visible : regardez juste avant.",
+};
 const lostObject = "suivi de l'objet";
 const notFollowed = "objet « ";
 
 /** Raisons techniques du moteur traduites en phrases simples ; la raison brute reste en infobulle. */
 export function explain(reasons: string[]): { text: string; raw: string }[] {
   const out: { text: string; raw: string }[] = [];
+  const codes = project.value?.reason_codes ?? {};
   for (const raw of reasons) {
-    let text = plain.find(([prefix]) => raw.startsWith(prefix))?.[1] ?? raw;
+    let text = byCode[codes[raw] ?? ""] ?? plain.find(([prefix]) => raw.startsWith(prefix))?.[1] ?? raw;
     const name = raw.match(/«\s*(.+?)\s*»/)?.[1] ?? "l'objet";
     if (raw.startsWith(lostObject)) {
       text = `Le suivi de « ${name} » a hésité : vérifiez qu'il reste couvert.`;

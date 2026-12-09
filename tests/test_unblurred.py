@@ -110,3 +110,13 @@ def test_old_project_sweep_still_reads(tmp_path):
     again = pj.load(project.path)
     assert again.sweep == {"position": 1.5, "done": True}
     assert Engine(again).state()["project"]["sweep"]["done"] is True
+
+
+def test_state_gives_codes_of_lost_alerts(tmp_path):
+    """Les alertes « le flou s'arrête / commence en pleine image » ont un code stable dans l'état,
+    pour que l'interface les reconnaisse sans dépendre de leur texte (qui, lui, ne change pas)."""
+    project, _clip = _project(tmp_path)
+    codes = Engine(project).state()["project"]["reason_codes"]
+    assert codes[postprocess.LOST_END] == "lost_end"
+    assert codes[postprocess.LOST_START] == "lost_start"
+    assert postprocess.LOST_END.startswith("le flou s'arrête en pleine image")

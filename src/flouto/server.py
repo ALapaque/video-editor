@@ -293,6 +293,14 @@ def sweep_watch(engine: Engine, project: pj.Project) -> None:
         pj.save(project)
 
 
+def reason_codes() -> dict[str, str]:
+    """{texte exact d'une raison de relecture: code stable} (`postprocess.REASON_CODES`), exposé
+    dans l'état pour que l'interface reconnaisse ces raisons à leur code, jamais à leur texte."""
+    from . import postprocess
+
+    return dict(postprocess.REASON_CODES)
+
+
 class Job:
     """Traitement long en arrière-plan (proxy, analyse, suivi, rendu). Un seul à la fois."""
 
@@ -618,6 +626,8 @@ class Engine:
                     "default_output": default_output(project),
                     # Objets vus mais non floutés, par clip (voir `unblurred_summary`).
                     "unblurred": unblurred_summary(self, project),
+                    # Codes des raisons de relecture qui en ont un (voir `reason_codes`).
+                    "reason_codes": reason_codes(),
                 },
                 "job": job,
                 "version": self.version,
