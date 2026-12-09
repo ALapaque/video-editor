@@ -642,9 +642,10 @@ class Job:
 
 # Étapes d'un traitement (`Job.stage`) : chargement des modèles, téléchargement d'un modèle,
 # analyse d'un clip, contre-vérification des flous douteux, aperçu (rapide ou net), recherche puis
-# suivi d'un objet du profil, suivi d'un objet désigné, suivi d'un flou ajouté.
+# suivi d'un objet du profil, suivi d'un objet désigné, suivi d'un flou ajouté, contrôle de la
+# vidéo exportée (la vidéo est alors déjà écrite : voir `Job.export`).
 STAGES = ("models", "download", "analyze", "recheck", "proxy", "proxy_fine", "profile_search",
-          "follow_object", "follow")
+          "follow_object", "follow", "check")
 # Issue d'un traitement terminé (`Job.result`) : analyse complète ou interrompue, vidéo entière ou
 # extrait écrit, objet suivi en entier ou perdu en route (un passage où il n'est pas flouté).
 RESULTS = ("complete", "partial", "video", "extract", "followed", "lost")

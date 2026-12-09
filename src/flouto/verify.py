@@ -261,7 +261,7 @@ def check_export(
             # Avancement (barre de l'interface, annulation par le crochet habituel) : le nombre
             # d'images à regarder n'est connu qu'après la première ; unité autre que « images »,
             # pour ne pas afficher d'images par seconde.
-            bar = Progress("Contrôle de la vidéo exportée", CHECK_MIN_IMAGES, 0, unit="vues")
+            bar = Progress("Contrôle de la vidéo exportée", CHECK_MIN_IMAGES, 0, unit="vues", stage="check")
             while target < duration:
                 frame = None
                 for f in frames:

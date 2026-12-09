@@ -127,6 +127,7 @@ def test_the_server_job_runs_until_the_check_is_done_with_its_progress(analysed,
     assert job["export"] == {"output": str(out), "check": None, "report": None, "report_error": "",
                              "pending": True}
     assert job["label"] == "Contrôle de la vidéo exportée" and job["fps"] == 0.0 and job["total"] >= 2
+    assert job["stage"] == "check"  # l'interface reconnaît l'étape à son code, pas à son libellé
     assert not (tmp_path / "sortie_flouto.txt").exists()
     detect.gate.set()
     _until(lambda: engine.job.state != "running")
