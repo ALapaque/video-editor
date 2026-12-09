@@ -14,6 +14,21 @@ a = Analysis(
     hiddenimports=["onnxruntime", "av", "cv2", "onnx"],
     excludes=["tkinter", "matplotlib", "pytest"],
 )
+
+
+# Windows seulement : OpenCV livre son propre FFmpeg dans un greffon séparé
+# (cv2/opencv_videoio_ffmpeg*.dll, environ 30 Mo), chargé uniquement par la lecture
+# et l'écriture vidéo d'OpenCV (VideoCapture, VideoWriter). Le moteur ne s'en sert pas :
+# la vidéo passe par PyAV, OpenCV ne lit et n'écrit que des images. On retire donc
+# ce greffon du paquet. Sous Linux et macOS, ce FFmpeg est lié directement à
+# cv2 lui-même : le retirer empêcherait « import cv2 », on n'y touche pas.
+# Pour revenir en arrière : supprimer ce filtre (les deux lignes a.binaries / a.datas).
+def _sans_ffmpeg_opencv(toc):
+    return [e for e in toc if not e[0].replace("\\", "/").split("/")[-1].lower().startswith("opencv_videoio_ffmpeg")]
+
+
+a.binaries = _sans_ffmpeg_opencv(a.binaries)
+a.datas = _sans_ffmpeg_opencv(a.datas)
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="flouto-engine", console=True, upx=False)
 coll = COLLECT(exe, a.binaries, a.datas, name="flouto-engine", upx=False)
