@@ -306,7 +306,7 @@ onBeforeUnmount(() => {
 .sheet-head { flex-wrap: wrap; row-gap: 8px; }
 .sheet-modes { margin-left: 6px; }
 .sheet-modes button { gap: 5px; }
-.dialog label.sheet-all { flex: none; font-size: 12.5px; color: var(--dim); white-space: nowrap; }
+.dialog label.sheet-all { flex: none; font-size: .9643rem; color: var(--dim); white-space: nowrap; }
 .sheet-offer { background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--text); animation: fade-in var(--m-panel) var(--ease); }
 .sheet-offer > .icon { color: var(--accent); }
 /* objets non floutés : cocher = flouter, donc en vert et sans assombrir la vignette */

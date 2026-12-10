@@ -73,10 +73,10 @@ async function copySource(): Promise<void> {
 
 <style>
 .about-source { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.about-source input { flex: 1 1 220px; min-width: 0; font-family: var(--mono); font-size: 12px; }
+.about-source input { flex: 1 1 220px; min-width: 0; font-family: var(--mono); font-size: .9286rem; }
 .about-mentions {
   max-height: 260px; overflow: auto; margin: 6px 0 0; padding: 8px; white-space: pre-wrap; word-break: break-word;
-  font-family: var(--mono); font-size: 11.5px; line-height: 1.45; border: 1px solid var(--line);
+  font-family: var(--mono); font-size: .8929rem; line-height: 1.45; border: 1px solid var(--line);
   border-radius: 6px;
 }
 </style>

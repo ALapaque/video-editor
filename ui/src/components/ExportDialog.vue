@@ -177,6 +177,6 @@ useDialog(box, { escape: () => emit("close") });
 
 <style>
 /* === nouveau flux : ce qui reste avant d'exporter === */
-.unchecked-list { margin: -3px 0 0; padding: 0 0 0 41px; display: flex; flex-direction: column; gap: 4px; color: var(--dim); font-size: 12.5px; line-height: 1.45; }
+.unchecked-list { margin: -3px 0 0; padding: 0 0 0 41px; display: flex; flex-direction: column; gap: 4px; color: var(--dim); font-size: .9643rem; line-height: 1.45; }
 .unchecked-list strong { color: var(--text); font-weight: 600; }
 </style>

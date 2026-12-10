@@ -50,5 +50,5 @@ async function save(folder?: string): Promise<void> {
 .notice-list .banner.notice { display: flex; align-items: flex-start; gap: 10px; }
 .notice-list .notice-text { flex: 1; min-width: 0; line-height: 1.45; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .notice-list .notice-text .row { flex-wrap: wrap; }
-.notice-list.simple { margin-bottom: 12px; font-size: 14px; }
+.notice-list.simple { margin-bottom: 12px; font-size: 1rem; }
 </style>

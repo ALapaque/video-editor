@@ -69,7 +69,7 @@ function fileName(path: string): string {
 .recovery-dialog h3 .icon { color: var(--danger); }
 .recovery-choices { display: flex; flex-direction: column; gap: 8px; }
 .recovery-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; height: auto; padding: 10px 12px; text-align: left; white-space: normal; }
-.recovery-choice small { color: var(--dim); font-size: 12px; font-weight: 400; }
+.recovery-choice small { color: var(--dim); font-size: .9286rem; font-weight: 400; }
 .recovery-choice.primary small { color: inherit; opacity: .85; }
 .recovery-aside { display: flex; gap: 8px; align-items: flex-start; color: var(--text); }
 .recovery-aside span { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }

@@ -128,18 +128,18 @@ async function putBack(): Promise<void> {
 <style>
 .sheet-scroll { flex: 1; min-height: 120px; align-self: stretch; overflow-y: auto; padding: 4px 6px 4px 4px; margin: 0 -4px; }
 .sheet-grid { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 10px; }
-.sheet-item { position: relative; width: 100%; height: auto; flex-direction: column; align-items: stretch; gap: 5px; padding: 5px 5px 6px; background: var(--surface); border-radius: var(--r-md); font-size: 13px; font-weight: 500; white-space: normal; }
+.sheet-item { position: relative; width: 100%; height: auto; flex-direction: column; align-items: stretch; gap: 5px; padding: 5px 5px 6px; background: var(--surface); border-radius: var(--r-md); font-size: 1rem; font-weight: 500; white-space: normal; }
 .sheet-caption { display: flex; justify-content: space-between; gap: 6px; padding: 0 3px; color: var(--dim); }
 .sheet-caption .mono { color: var(--faint); }
-.sheet-level { align-self: flex-start; margin: -2px 3px 0; color: var(--faint); font-size: 12px; font-weight: 500; }
+.sheet-level { align-self: flex-start; margin: -2px 3px 0; color: var(--faint); font-size: .9286rem; font-weight: 500; }
 .sheet-item.picked { background: var(--danger-soft); border-color: var(--danger); }
 .sheet-item.picked .wiz-thumb img { filter: grayscale(1) brightness(.45); }
 .sheet-item.picked .sheet-caption { color: var(--text); }
-.sheet-mark { position: absolute; top: 5px; left: 5px; right: 5px; aspect-ratio: 4 / 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: #fff; font-size: 13px; font-weight: 650; pointer-events: none; }
+.sheet-mark { position: absolute; top: 5px; left: 5px; right: 5px; aspect-ratio: 4 / 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: #fff; font-size: 1rem; font-weight: 650; pointer-events: none; }
 .sheet-mark .icon { color: var(--danger); }
-.sheet-more { width: 100%; height: auto; flex-direction: column; gap: 2px; margin-top: 12px; padding: 11px 14px; font-size: 15px; border-radius: var(--r-md); }
-.sheet-more small { color: var(--dim); font-size: 12.5px; font-weight: 400; }
-.sheet-status { display: flex; align-items: center; gap: 9px; min-height: 32px; color: var(--face); font-size: 15px; opacity: 0; transition: opacity var(--m-in) var(--ease); }
+.sheet-more { width: 100%; height: auto; flex-direction: column; gap: 2px; margin-top: 12px; padding: 11px 14px; font-size: 1.0715rem; border-radius: var(--r-md); }
+.sheet-more small { color: var(--dim); font-size: .9643rem; font-weight: 400; }
+.sheet-status { display: flex; align-items: center; gap: 9px; min-height: 32px; color: var(--face); font-size: 1.0715rem; opacity: 0; transition: opacity var(--m-in) var(--ease); }
 .sheet-status.shown { opacity: 1; }
-.sheet-status button.small { height: 30px; padding: 0 11px; font-size: 14px; }
+.sheet-status button.small { height: 30px; padding: 0 11px; font-size: 1rem; }
 </style>

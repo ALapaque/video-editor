@@ -640,7 +640,7 @@ onBeforeUnmount(() => {
   .tools button { padding: 0 8px; }
   .tools .zoom input { width: 64px; }
 }
-.keys-btn { font-weight: 650; font-size: 14px; color: var(--dim); }
+.keys-btn { font-weight: 650; font-size: 1rem; color: var(--dim); }
 /* file d'attente : bouton de la barre du haut, indicateur de l'écran d'accueil */
 .batch-btn { flex: none; white-space: nowrap; }
 .batch-btn .spinner { margin: 0 2px; }

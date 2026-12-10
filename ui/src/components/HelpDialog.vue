@@ -126,11 +126,11 @@ useDialog(box, { escape: () => emit("close") });
 <style>
 .help-dialog { width: min(560px, calc(100vw - 32px)); overflow-y: auto; }
 .help-part { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
-.help-part h4 { margin: 0; font-size: 13.5px; }
+.help-part h4 { margin: 0; font-size: 1rem; }
 .help-part p { margin: 0; line-height: 1.45; }
 .help-part .row { flex-wrap: wrap; }
-.help-note { font-size: 12.5px; color: var(--dim); word-break: break-word; }
+.help-note { font-size: .9643rem; color: var(--dim); word-break: break-word; }
 .help-note.warn { color: var(--danger); }
-.help-notes { margin: 0; padding-left: 20px; font-size: 12.5px; color: var(--dim); }
-.help-details textarea { width: 100%; font-family: var(--mono); font-size: 11.5px; resize: vertical; }
+.help-notes { margin: 0; padding-left: 20px; font-size: .9643rem; color: var(--dim); }
+.help-details textarea { width: 100%; font-family: var(--mono); font-size: .8929rem; resize: vertical; }
 </style>

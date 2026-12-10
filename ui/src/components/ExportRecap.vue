@@ -125,7 +125,7 @@ useDialog(box, { open: () => !!open.value, escape: close });
 .recap-line { height: auto; padding: 2px 0; background: none; border: 0; color: var(--text); text-decoration: underline; text-underline-offset: 3px; text-align: left; white-space: normal; font-weight: 500; }
 .recap-line:hover { color: var(--accent); }
 .recap-all { align-self: flex-start; margin-left: 24px; }
-.recap.simple { font-size: 15px; }
+.recap.simple { font-size: 1.0715rem; }
 .recap-modal { z-index: 40; }
 .recap-dialog { width: min(520px, calc(100vw - 32px)); }
 .recap-items { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; min-height: 0; }

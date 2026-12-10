@@ -98,10 +98,10 @@ onBeforeUnmount(() => {
 .dialog.shortcuts-dialog { width: min(760px, 94vw); overflow-y: auto; }
 .shortcuts-dialog:focus { outline: none; }
 .keys-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 28px; }
-.keys-grid h4 { margin-bottom: 6px; font-size: 12px; font-weight: 650; color: var(--faint); letter-spacing: .04em; text-transform: uppercase; }
+.keys-grid h4 { margin-bottom: 6px; font-size: .9286rem; font-weight: 650; color: var(--faint); letter-spacing: .04em; text-transform: uppercase; }
 .keys-grid dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; align-items: baseline; }
 .keys-grid dt { display: flex; gap: 4px; white-space: nowrap; }
 .keys-grid dt kbd { margin: 0; opacity: 1; color: var(--text); border-color: var(--line-strong); background: var(--raised); }
-.keys-grid dd { margin: 0; color: var(--dim); font-size: 12.5px; line-height: 1.4; }
+.keys-grid dd { margin: 0; color: var(--dim); font-size: .9643rem; line-height: 1.4; }
 @media (max-width: 720px) { .keys-grid { grid-template-columns: 1fr; } }
 </style>

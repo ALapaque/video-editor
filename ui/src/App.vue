@@ -68,7 +68,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onHistoryKey));
 .zones-unavailable {
   position: fixed; z-index: 31; top: 58px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
   max-width: min(640px, calc(100vw - 32px)); padding: 7px 12px; background: #2a181b; border: 1px solid var(--danger-line);
-  border-radius: var(--r-md); color: #ffd9dc; font-size: 12.5px; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); pointer-events: none;
+  border-radius: var(--r-md); color: #ffd9dc; font-size: .9643rem; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); pointer-events: none;
 }
 .zones-unavailable .icon { color: var(--danger); flex: none; }
 </style>

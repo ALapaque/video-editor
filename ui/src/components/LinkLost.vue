@@ -59,8 +59,8 @@ watch(() => connection.checking, (now) => !now && document.activeElement === box
 .link-dialog { display: flex; flex-direction: column; gap: 12px; width: min(480px, calc(100vw - 32px)); padding: 22px 24px; }
 .link-head { display: flex; align-items: center; gap: 10px; }
 .link-head .icon { color: var(--danger); }
-.link-head h1 { font-size: 18px; font-weight: 600; }
+.link-head h1 { font-size: 1.2858rem; font-weight: 600; }
 .link-status { color: var(--text); font-variant-numeric: tabular-nums; }
 .link-actions { display: flex; gap: 8px; }
-.link-help { font-size: 12px; }
+.link-help { font-size: .9286rem; }
 </style>

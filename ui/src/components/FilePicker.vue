@@ -168,7 +168,7 @@ onMounted(async () => {
 .files li.pickable.taken:hover { background: var(--accent-soft); }
 .files li.pickable.taken .fname { color: var(--dim); }
 .picker .row.end { align-items: center; }
-.picker-count { font-size: 12.5px; }
+.picker-count { font-size: .9643rem; }
 .files li.file.shown { cursor: default; color: var(--dim); }
 /* une ligne = un vrai bouton (clavier : Tab, flèches, Entrée), sur toute la largeur */
 .files li.has-row, .wiz .picker .files li.has-row { padding: 0; }

@@ -401,7 +401,7 @@ function addBlur(): void {
 
 <style>
 /* === 12 points : vérification objet par objet === */
-.blur-list-head { color: var(--dim); font-size: 12px; line-height: 1.45; }
+.blur-list-head { color: var(--dim); font-size: .9286rem; line-height: 1.45; }
 .blur-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .blur-list > li { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; transition: border-color var(--m-out) var(--ease); }
 .blur-list > li:hover, .blur-list > li.pinned { border-color: var(--line-strong); }
@@ -410,25 +410,25 @@ function addBlur(): void {
 .blur-pick:hover:not(:disabled) { background: transparent; border-color: transparent; }
 .blur-pick:active:not(:disabled) { transform: none; background: transparent; }
 .blur-remove { position: absolute; top: 6px; right: 5px; }
-.why.small { margin: 0 4px 2px 70px; padding-left: 12px; gap: 1px; color: var(--dim); font-size: 12px; line-height: 1.4; }
+.why.small { margin: 0 4px 2px 70px; padding-left: 12px; gap: 1px; color: var(--dim); font-size: .9286rem; line-height: 1.4; }
 .card-object .level { font-weight: 600; }
 
 /* === nouveau flux : plus rien à valider === */
 .entry-main { gap: 8px; animation: none; }
 .entry-main.todo { border-color: var(--accent-line); }
-.entry-main .choice-title { font-size: 14px; }
-.entry-text { color: var(--dim); font-size: 12.5px; line-height: 1.45; }
-.rules { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; line-height: 1.4; }
+.entry-main .choice-title { font-size: 1rem; }
+.entry-text { color: var(--dim); font-size: .9643rem; line-height: 1.45; }
+.rules { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: .9643rem; line-height: 1.4; }
 .rules li { display: flex; align-items: flex-start; gap: 8px; color: var(--dim); }
 .rules li .icon { margin-top: 2px; color: var(--faint); }
 .rules strong { color: var(--text); font-weight: 600; }
 .sweep-rules { padding: 9px 10px; background: var(--raised); border-radius: 8px; }
-.choices .entry-main button { justify-content: center; padding: 0 11px; text-align: center; white-space: nowrap; border-radius: var(--r-sm); font-size: 13px; }
-.choices .entry-main .entry-go { height: 38px; font-size: 14px; }
-.choices .entry-main button.small { align-self: center; height: 26px; font-size: 12px; }
-.review-home .choice { font-size: 13.5px; }
-.review-home .choice small { font-size: 12px; }
+.choices .entry-main button { justify-content: center; padding: 0 11px; text-align: center; white-space: nowrap; border-radius: var(--r-sm); font-size: 1rem; }
+.choices .entry-main .entry-go { height: 38px; font-size: 1rem; }
+.choices .entry-main button.small { align-self: center; height: 26px; font-size: .9286rem; }
+.review-home .choice { font-size: 1rem; }
+.review-home .choice small { font-size: .9286rem; }
 .result-line.todo .icon { color: var(--accent); }
 .why.left-list { color: var(--dim); }
-.near-label { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 13px; font-weight: 600; }
+.near-label { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 1rem; font-weight: 600; }
 </style>

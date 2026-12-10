@@ -19,5 +19,5 @@ watch(() => props.src, () => (status.value = "loading"));
 .wiz-thumb { position: relative; display: block; width: 100%; aspect-ratio: 4 / 3; background: var(--raised); border-radius: 8px; overflow: hidden; }
 .wiz-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--m-panel) var(--ease); }
 .wiz-thumb.ok img { opacity: 1; }
-.wiz-thumb-missing { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 6px; color: var(--faint); font-size: 12.5px; text-align: center; }
+.wiz-thumb-missing { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 6px; color: var(--faint); font-size: .9643rem; text-align: center; }
 </style>

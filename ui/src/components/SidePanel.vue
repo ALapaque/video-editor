@@ -718,7 +718,7 @@ async function confirmProfile(): Promise<void> {
 /* === 12 points : liste des flous, réglages en clair === */
 .kind-filter { align-self: flex-start; }
 .kind-filter button { gap: 5px; padding: 0 8px; }
-.kind-count { color: var(--faint); font-size: 11px; }
+.kind-count { color: var(--faint); font-size: .8572rem; }
 .kind-filter button.on .kind-count { color: var(--accent-hi); }
 .list.zones li { padding: 6px 8px 6px 6px; }
 .zones li:focus-visible { outline-offset: -2px; }
@@ -733,22 +733,22 @@ async function confirmProfile(): Promise<void> {
 .fold.expert { padding-top: 6px; border-top: 1px solid var(--line); }
 .fold.expert .fold-head { margin-left: -6px; font-weight: 600; }
 .expert-body { display: flex; flex-direction: column; gap: 9px; animation: fade-in var(--m-panel) var(--ease); }
-.expert-body h5 { margin: 6px 0 0; font-size: 12.5px; font-weight: 650; color: var(--text); }
+.expert-body h5 { margin: 6px 0 0; font-size: .9643rem; font-weight: 650; color: var(--text); }
 /* régler d'après mes corrections : la proposition, en clair */
 .tune-ask p[title] { cursor: help; }
 .tune-ask p.dim { color: var(--dim); }
 
 /* flou posé à la main sélectionné : son début et sa fin */
-.zones .actions .span-line { flex: 1 0 100%; margin: 0; color: var(--dim); font-size: 12px; line-height: 1.45; }
+.zones .actions .span-line { flex: 1 0 100%; margin: 0; color: var(--dim); font-size: .9286rem; line-height: 1.45; }
 .span-line .mono { color: var(--text); }
-.span-line small { display: block; color: var(--faint); font-size: 11.5px; }
+.span-line small { display: block; color: var(--faint); font-size: .8929rem; }
 .zones .head > button.small { flex: none; margin-top: 4px; }
 .settings .help strong { color: var(--text); font-weight: 600; }
 
 /* === nouveau flux : endroits à ne jamais flouter === */
 .ignore-tool { align-self: stretch; }
 .ignore-note strong { font-weight: 600; }
-.list.ignores li { align-items: center; padding: 6px 6px 6px 10px; font-size: 12.5px; }
+.list.ignores li { align-items: center; padding: 6px 6px 6px 10px; font-size: .9643rem; }
 .list.ignores li small { margin-top: 0; }
 .list.ignores .sw-ignore { width: 18px; height: 14px; }
 </style>
