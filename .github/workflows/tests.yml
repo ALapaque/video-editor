@@ -113,6 +113,37 @@ jobs:
       - run: npm run e2e
         working-directory: ui
 
+  # Le moteur tel qu'il est livré (empaqueté par PyInstaller) sait-il télécharger ses modèles sur
+  # un ordinateur ordinaire, sous Windows et sous macOS ? Le défaut de la 0.0.8 (aucun
+  # téléchargement possible dans l'application installée sous macOS) ne se voyait ni dans les
+  # tests du code source, ni sur la machine de fabrication : voir desktop/essai_telechargement.sh.
+  # Deux petits modèles, un par site (Hugging Face, GitHub) ; la fabrication des installeurs
+  # refait l'essai avec tous les modèles.
+  moteur-empaquete:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Moteur autonome (PyInstaller)
+        run: |
+          uv sync --no-dev
+          # Même version de PyInstaller que dans installeurs.yml.
+          uv run --with pyinstaller==6.22.3 pyinstaller desktop/engine.spec --distpath desktop/engine-dist --workpath desktop/engine-build -y
+          ./desktop/engine-dist/flouto-engine/flouto-engine info
+          if [ -z "$(find desktop/engine-dist/flouto-engine -name cacert.pem)" ]; then
+            echo "::error::cacert.pem (autorités de certification, pour télécharger les modèles) manque dans le moteur fabriqué."
+            exit 1
+          fi
+      - name: Essai du téléchargement des modèles sur un ordinateur ordinaire
+        run: bash desktop/essai_telechargement.sh ./desktop/engine-dist/flouto-engine/flouto-engine vittrack yolo-v9-t-640
+
   # L'application de bureau compile-t-elle sur les trois systèmes ? Attrape avant la fusion ce
   # qui ferait échouer la fabrication des installeurs, en particulier le code propre à Windows
   # ou à macOS, que personne ne peut compiler ailleurs.

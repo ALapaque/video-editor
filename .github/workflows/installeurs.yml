@@ -230,6 +230,12 @@ jobs:
             echo "::error::MENTIONS.md (licences des logiciels inclus) manque dans le moteur fabriqué."
             exit 1
           fi
+          # La liste d'autorités de certification voyage avec le moteur : sans elle, l'application
+          # installée ne peut vérifier le certificat d'aucun site, donc télécharger aucun modèle.
+          if [ -z "$(find desktop/engine-dist/flouto-engine -name cacert.pem)" ]; then
+            echo "::error::cacert.pem (autorités de certification, pour télécharger les modèles) manque dans le moteur fabriqué."
+            exit 1
+          fi
 
       # Essai réel du moteur empaqueté sur ce système : accélération (CoreML, DirectML),
       # encodeur retenu, suivi du compteur. Bloquant : un moteur qui échoue ici n'est pas publié.
@@ -314,6 +320,20 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           [ "$VERDICT" = "réussi" ]
+
+      # Ordinateur ordinaire (défaut de la 0.0.8 sous macOS). Sur la machine de fabrication, le
+      # Python embarqué retrouve le fichier d'autorités de certification du Python qui a servi à
+      # le fabriquer ; chez l'utilisateur ce fichier n'existe pas, et aucun modèle ne se
+      # téléchargeait (« pas de connexion à Internet »), alors que tous les essais ci-dessus
+      # réussissaient ici. Le script cache ce fichier, puis télécharge tous les modèles dans un
+      # dossier neuf avec chacune des deux listes d'autorités du moteur (celles du système,
+      # celle livrée avec Flouto). Il vérifie aussi que chaque modèle se télécharge encore, avec
+      # la bonne empreinte. Bloquant : un moteur qui ne sait pas télécharger ses modèles n'est
+      # pas publié. Le même essai, sur deux petits modèles, passe à chaque demande de fusion
+      # (tests.yml, « moteur-empaquete »).
+      - name: Essai du téléchargement des modèles sur un ordinateur ordinaire
+        shell: bash
+        run: bash desktop/essai_telechargement.sh ./desktop/engine-dist/flouto-engine/flouto-engine
 
       - name: Dépendances de l'application
         working-directory: desktop

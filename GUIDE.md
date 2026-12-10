@@ -554,3 +554,6 @@ calculs. **Vos corrections sont enregistrées au fur et à mesure : elles ne son
 | Trop de faux flous | réglages : montez « Score minimal des visages » ou « Images sûres exigées » (au prix d'un risque plus élevé) ; ou retirez-les pendant la relecture |
 | Les couleurs de l'aperçu sont ternes (vidéo HDR) | seul l'aperçu est concerné ; la vidéo enregistrée garde les couleurs d'origine |
 | Disque plein | Flouto vérifie la place avant d'analyser ou d'enregistrer et le dit ; libérez de la place (« Libérer de la place » supprime les aperçus) |
+| « impossible de télécharger le modèle… : pas de connexion à Internet » | vérifiez la connexion et recommencez : le téléchargement reprend là où il s'était arrêté |
+| « … la connexion sécurisée avec le site n'a pas pu être vérifiée (certificat refusé) » | vérifiez la date et l'heure de l'ordinateur ; si un antivirus ou le réseau d'une entreprise surveille les connexions, essayez avec une autre connexion (partage de connexion d'un téléphone, par exemple) |
+| « impossible d'enregistrer le modèle… » | le disque est plein, ou le dossier des modèles (partie 7) est interdit en écriture : le message dit lequel |

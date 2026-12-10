@@ -7,18 +7,25 @@ rendu ne font aucun appel réseau. Licences : voir MODELS.md.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import http.client
+import logging
 import os
+import ssl
 import sys
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import names
 from .progress import Progress
+
+log = logging.getLogger("flouto.models")
 
 _HF = "https://huggingface.co/deepghs/yolo-face/resolve/e3662574830c534dfcc9c3b7ea4d89272f8aae4e"
 _OIM = "https://github.com/ankandrew/open-image-models/releases/download/assets"
@@ -317,24 +324,135 @@ CHUNK = 100_000
 
 
 class DownloadError(OSError):
-    """Téléchargement impossible (pas de réseau, site injoignable, connexion figée).
+    """Téléchargement impossible (pas de réseau, site injoignable, connexion figée, certificat
+    du site refusé, modèle impossible à enregistrer sur cet ordinateur).
 
     Le morceau déjà reçu est gardé : le prochain essai reprend là où celui-ci s'est arrêté.
     """
 
 
-def _offline_message(label: str, exc: BaseException) -> str:
+class _Local(Exception):
+    """Le fichier du modèle n'a pas pu être écrit sur cet ordinateur (disque plein, dossier
+    interdit) : ce n'est pas une panne du réseau, et recommencer tout de suite n'y change rien.
+    L'erreur du système est dans `__cause__`."""
+
+
+@contextlib.contextmanager
+def _local() -> Iterator[None]:
+    try:
+        yield
+    except OSError as exc:
+        raise _Local() from exc
+
+
+# Vérification du certificat des sites de téléchargement (connexions HTTPS). Deux listes
+# d'autorités de certification, essayées dans cet ordre ; la vérification n'est jamais coupée :
+# - « system » : celles que reconnaît le système (trousseau de macOS, magasin de Windows), comme
+#   le fait un navigateur. Suit aussi un antivirus ou un réseau d'entreprise qui ouvre les
+#   connexions sécurisées avec sa propre autorité ;
+# - « bundled » : la liste livrée avec Flouto (paquet certifi), ajoutée à ce que Python trouve
+#   seul. Sans elle, l'application installée n'a parfois aucune autorité : son Python cherche
+#   les siennes dans un dossier de la machine qui a fabriqué l'installeur, absent chez
+#   l'utilisateur (défaut de la 0.0.8 sous macOS : aucun modèle ne se téléchargeait).
+# La variable `FLOUTO_TRUST` (`system` ou `bundled`) n'en garde qu'une : essais et dépannage.
+def _system_trust() -> ssl.SSLContext:
+    import truststore
+
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
+def _bundled_trust() -> ssl.SSLContext:
+    import certifi
+
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=certifi.where())
+    return context
+
+
+TRUSTS: dict[str, Callable[[], ssl.SSLContext]] = {"system": _system_trust, "bundled": _bundled_trust}
+
+
+def _trusts() -> list[tuple[str, Callable[[], ssl.SSLContext]]]:
+    only = (names.env("TRUST") or "").strip().lower()
+    return [(only, TRUSTS[only])] if only in TRUSTS else list(TRUSTS.items())
+
+
+def _certificate_refused(exc: BaseException) -> bool:
+    return isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError)
+
+
+def _timed_out(exc: BaseException) -> bool:
     reason = getattr(exc, "reason", exc)
+    return isinstance(reason, TimeoutError) or "timed out" in str(reason)
+
+
+def _open(request: urllib.request.Request, label: str):
+    """Ouvre l'adresse en vérifiant le certificat du site avec chaque liste d'autorités, dans
+    l'ordre, et s'arrête à la première qui convient.
+
+    Une réponse du site (même une erreur) et un délai dépassé ne dépendent pas de la liste : ils
+    remontent tout de suite. Si toutes les listes refusent le certificat, c'est ce refus qui
+    remonte ; sinon la dernière panne de réseau (qui mérite un nouvel essai)."""
+    if not request.full_url.lower().startswith("https:"):
+        return urllib.request.urlopen(request, timeout=TIMEOUT)
+    failures: list[BaseException] = []
+    for name, trust in _trusts():
+        try:
+            context = trust()
+            context.set_alpn_protocols(["http/1.1"])
+            return urllib.request.urlopen(request, timeout=TIMEOUT, context=context)
+        except urllib.error.HTTPError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - liste inutilisable ici, certificat refusé, panne
+            if _timed_out(exc):
+                raise
+            if not isinstance(exc, (OSError, http.client.HTTPException)):
+                # liste d'autorités inutilisable sur cette machine : comptée comme un refus
+                exc = ssl.SSLCertVerificationError(f"autorités « {name} » inutilisables : {exc!r}")
+            log.warning("téléchargement de %s : échec avec les autorités « %s » : %r",
+                        label, name, getattr(exc, "reason", exc))
+            failures.append(exc)
+    network = [exc for exc in failures if not _certificate_refused(exc)]
+    raise (network or failures)[-1]
+
+
+def _disk_full(exc: BaseException) -> bool:
+    # codes 39 et 112 de Windows : disque plein
+    return isinstance(exc, OSError) and (
+        exc.errno in {errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)}
+        or getattr(exc, "winerror", None) in {39, 112}
+    )
+
+
+def _failure_message(label: str, exc: BaseException, folder: Path) -> str:
+    once = "Il n'est téléchargé qu'une fois, puis reste sur cet ordinateur."
+    if isinstance(exc, _Local):
+        cause = exc.__cause__
+        if _disk_full(cause):
+            return (f"impossible d'enregistrer le modèle {label} : le disque est plein. Libérez de la "
+                    "place, puis réessayez : le téléchargement reprendra là où il s'est arrêté.")
+        if isinstance(cause, PermissionError):
+            return (f"impossible d'enregistrer le modèle {label} : l'écriture est refusée dans le "
+                    f"dossier {folder}. Vérifiez que ce dossier n'est pas en lecture seule, puis "
+                    "réessayez.")
+        return (f"impossible d'enregistrer le modèle {label} dans le dossier {folder}. Le détail "
+                "a été noté dans le journal de Flouto.")
+    if _certificate_refused(exc):
+        return (
+            f"impossible de télécharger le modèle {label} : la connexion sécurisée avec le site n'a "
+            f"pas pu être vérifiée (certificat refusé). {once} Vérifiez que la date et l'heure de "
+            "l'ordinateur sont justes, puis réessayez ; si un antivirus ou le réseau d'une "
+            "entreprise surveille les connexions, essayez avec une autre connexion."
+        )
     if isinstance(exc, urllib.error.HTTPError):
         why = f"le site a répondu par une erreur ({exc.code})"
-    elif isinstance(reason, TimeoutError) or "timed out" in str(reason):
+    elif _timed_out(exc):
         why = "la connexion ne répond plus"
     else:
         why = "pas de connexion à Internet, ou le site est injoignable"
     return (
-        f"impossible de télécharger le modèle {label} : {why}. Il n'est téléchargé qu'une fois, "
-        "puis reste sur cet ordinateur. Vérifiez la connexion et réessayez : le téléchargement "
-        "reprendra là où il s'est arrêté."
+        f"impossible de télécharger le modèle {label} : {why}. {once} Vérifiez la connexion et "
+        "réessayez : le téléchargement reprendra là où il s'est arrêté."
     )
 
 
@@ -346,7 +464,7 @@ def _fetch(url: str, tmp: Path, label: str, size_mb: float) -> None:
         headers["Range"] = f"bytes={have}-"
     request = urllib.request.Request(url, headers=headers)
     try:
-        response = urllib.request.urlopen(request, timeout=TIMEOUT)
+        response = _open(request, label)
     except urllib.error.HTTPError as exc:
         if exc.code == 416 and have:  # rien au-delà de ce qu'on a : le fichier est complet
             return
@@ -360,10 +478,18 @@ def _fetch(url: str, tmp: Path, label: str, size_mb: float) -> None:
         progress = Progress(f"Téléchargement du modèle {label}", max(1, total // CHUNK), 0, unit="x 100 ko",
                             stage="download")
         progress.done = have // CHUNK
-        with open(tmp, "ab" if resumed else "wb") as out:
+        # Lecture (réseau) et écriture (disque) alternent : seules les erreurs d'écriture, y
+        # compris celle de la fermeture qui vide le tampon, sont rangées dans `_Local`.
+        with _local():
+            out = open(tmp, "ab" if resumed else "wb")  # noqa: SIM115 - fermé dans le « finally »
+        try:
             while chunk := response.read(CHUNK):
-                out.write(chunk)
+                with _local():
+                    out.write(chunk)
                 progress.step()
+        finally:
+            with _local():
+                out.close()
         progress.clear()
         if length and tmp.stat().st_size < have + length:
             raise ConnectionError("téléchargement interrompu avant la fin")
@@ -375,19 +501,25 @@ def _download(
     """Télécharge un fichier et vérifie son empreinte ; rien n'est gardé si elle ne correspond pas.
 
     Délai d'attente sur chaque lecture, reprise d'un téléchargement interrompu (y compris d'une
-    tâche à l'autre : le morceau reçu reste dans le fichier `.part`), message clair hors ligne.
+    tâche à l'autre : le morceau reçu reste dans le fichier `.part`), message qui dit la vraie
+    cause (hors ligne, certificat du site refusé, disque plein, dossier interdit).
     L'empreinte SHA-256 est toujours vérifiée sur le fichier complet.
     """
-    target.parent.mkdir(parents=True, exist_ok=True)
     tmp = tmp or target.with_name(target.name + ".part")
     for attempt in range(ATTEMPTS):
         try:
+            with _local():
+                target.parent.mkdir(parents=True, exist_ok=True)
             _fetch(url, tmp, label, size_mb)
             break
+        except _Local as exc:  # disque plein, dossier interdit : inutile d'insister
+            log.warning("modèle %s impossible à enregistrer dans %s : %r", label, target.parent, exc.__cause__)
+            raise DownloadError(_failure_message(label, exc, target.parent)) from exc.__cause__
         except (OSError, http.client.HTTPException) as exc:  # hors ligne, délai, coupure…
             refused = isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500
-            if refused or attempt == ATTEMPTS - 1:  # adresse refusée : inutile d'insister
-                raise DownloadError(_offline_message(label, exc)) from exc
+            # adresse refusée, ou certificat refusé par toutes les listes : inutile d'insister
+            if refused or _certificate_refused(exc) or attempt == ATTEMPTS - 1:
+                raise DownloadError(_failure_message(label, exc, target.parent)) from exc
     digest = _sha256(tmp)
     if digest != sha256:
         tmp.unlink()
@@ -427,6 +559,11 @@ def _file_sets() -> dict[str, list[tuple[str, str, str, float]]]:
     return {"sam2.1-tiny": SAM_FILES}
 
 
+def known() -> list[str]:
+    """Noms de tout ce que Flouto sait télécharger (modèles en un ou en plusieurs fichiers)."""
+    return [*MODELS, *_file_sets()]
+
+
 def missing() -> list[tuple[str, float]]:
     """Modèles de Flouto pas encore sur cet ordinateur : (nom, taille en Mo à télécharger)."""
     folder = models_dir()
@@ -438,21 +575,26 @@ def missing() -> list[tuple[str, float]]:
     return result
 
 
-def download_all() -> list[tuple[str, str | None]]:
+def download_all(only: Collection[str] | None = None) -> list[tuple[str, str | None]]:
     """Prépare l'utilisation hors ligne : télécharge (et vérifie) tous les modèles de Flouto
-    qui manquent, et prépare la version « par lot » des modèles de plaques.
+    qui manquent, et prépare la version « par lot » des modèles de plaques. `only` : seulement
+    les modèles de ces noms.
 
     Continue après un échec ; renvoie, pour chaque modèle, (nom, `None` s'il est prêt, sinon
     le message d'erreur). Seuls les téléchargements font un appel réseau.
     """
     results: list[tuple[str, str | None]] = []
     for spec in MODELS.values():
+        if only is not None and spec.name not in only:
+            continue
         try:
             batchable(spec, ensure_model(spec))
             results.append((spec.name, None))
         except (OSError, RuntimeError) as exc:
             results.append((spec.name, str(exc)))
     for name, files in _file_sets().items():
+        if only is not None and name not in only:
+            continue
         try:
             ensure_files(name, files)
             results.append((name, None))

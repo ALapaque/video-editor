@@ -4,6 +4,10 @@
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 datas = collect_data_files("flouto")  # interface web compilée
+# Liste d'autorités de certification (certifi/cacert.pem), pour le téléchargement des modèles.
+# Indispensable : le Python embarqué cherche sinon ses autorités dans un dossier de la machine
+# de fabrication, qui n'existe pas chez l'utilisateur (aucun téléchargement possible, 0.0.8 Mac).
+datas += collect_data_files("certifi")
 binaries = collect_dynamic_libs("onnxruntime")
 
 a = Analysis(
@@ -11,7 +15,7 @@ a = Analysis(
     pathex=[],
     binaries=binaries,
     datas=datas,
-    hiddenimports=["onnxruntime", "av", "cv2", "onnx"],
+    hiddenimports=["onnxruntime", "av", "cv2", "onnx", "truststore", "certifi"],
     excludes=["tkinter", "matplotlib", "pytest"],
 )
 
