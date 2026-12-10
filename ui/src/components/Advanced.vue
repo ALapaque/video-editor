@@ -25,13 +25,14 @@ import { addMark, allClear, guided, leave, remaining, remainingList, resume, res
 import { begun, OLD_TEXT, sweepOld, unwatchedText } from "../watched";
 import {
   addMute, busy, current, deleteSegment, duration, formatTime, job, moveSegment, needsAnalysis, notify, player, project, refresh, saveManual, segments, send,
-  setMode, splitAtPlayhead, start, state, time,
+  seekTime, setMode, splitAtPlayhead, start, state, time,
 } from "../store";
+import { checking, checkPercent, checkText } from "../exported";
 
 const picker = ref<"" | "open" | "add">("");
 const exporting = ref(false);
 const missing = computed(() => project.value?.clips.filter((c) => c.missing) ?? []);
-const percent = computed(() => (job.value ? Math.min(100, Math.round((100 * job.value.done) / Math.max(1, job.value.total))) : 0));
+const percent = computed(() => (checking.value ? checkPercent.value : job.value ? Math.min(100, Math.round((100 * job.value.done) / Math.max(1, job.value.total))) : 0));
 const eta = computed(() => {
   const j = job.value;
   if (!j || j.fps <= 0) return "";
@@ -99,6 +100,13 @@ function analyse(): void {
 function beginReview(): void {
   if (review.mode !== "home") leave();
   goStep(3);
+}
+/** Un instant de la vidéo exportée où le contrôle a trouvé quelque chose de net : la vérification,
+ *  tête de lecture à cet instant du montage (les instants restent listés en tête de l'onglet). */
+function seeFound(at: number): void {
+  beginReview();
+  player.pause();
+  void nextTick(() => seekTime(at));
 }
 /** La chose à faire maintenant : la relecture, puis les signalements, puis les alertes. */
 const nextTodo = computed<"sweep" | "marks" | "alerts" | "">(() => {
@@ -293,7 +301,7 @@ const batchLabel = computed(() => {
   return batch.last ? "Résultat de la file" : "File d'attente…";
 });
 /** Libellé de l'indicateur de progression : pour la file, la vidéo en cours plutôt que l'étape technique. */
-const jobLabel = computed(() => (batchRunning.value ? `File d'attente · ${batchItemText.value}` : (job.value?.label ?? "")));
+const jobLabel = computed(() => (batchRunning.value ? `File d'attente · ${batchItemText.value}` : checking.value ? "Contrôle de la vidéo exportée" : (job.value?.label ?? "")));
 function openJob(): void {
   if (job.value?.kind === "batch") openBatch();
   else state.jobOpen = true;
@@ -307,6 +315,7 @@ async function openAnalysed(path: string): Promise<void> {
 function cancelJob(): void {
   const kind = job.value?.kind;
   if (kind === "batch") openBatch(true);
+  else if (checking.value) void send("POST", "/api/cancel"); // vidéo écrite : seul le contrôle est passé
   else if (kind === "analyze" || kind === "render") {
     state.jobConfirm = true;
     state.jobOpen = true;
@@ -481,11 +490,11 @@ onBeforeUnmount(() => {
               <span class="job-text">
                 <span class="job-label">{{ jobLabel }}</span>
                 <span class="job-num">{{ percent }} %</span>
-                <span class="job-meta"><template v-if="job.fps">{{ job.fps }} i/s</template><template v-if="job.fps && eta"> · </template><template v-if="eta">{{ eta }}</template></span>
+                <span class="job-meta"><template v-if="checking">{{ checkText }}</template><template v-else><template v-if="job.fps">{{ job.fps }} i/s</template><template v-if="job.fps && eta"> · </template><template v-if="eta">{{ eta }}</template></template></span>
               </span>
               <span class="bar"><span :style="{ transform: `scaleX(${percent / 100})` }"></span></span>
             </button>
-            <button @click="cancelJob">Annuler</button>
+            <button data-job-cancel @click="cancelJob">{{ checking ? "Passer le contrôle" : "Annuler" }}</button>
           </template>
           <template v-else-if="job && state.jobFinished">
             <button class="job done" :class="job.state" title="Afficher le résultat" @click="state.jobOpen = true">
@@ -573,7 +582,7 @@ onBeforeUnmount(() => {
       <FilePicker v-if="picker" :title="picker === 'open' ? 'Ouvrir une vidéo ou un projet' : 'Ajouter un clip au montage'" @pick="picked" @close="picker = ''" />
     </Transition>
     <Transition name="modal">
-      <JobDialog v-if="job && state.jobOpen && job.kind !== 'batch'" @review="beginReview" />
+      <JobDialog v-if="job && state.jobOpen && job.kind !== 'batch'" @review="beginReview" @seek="seeFound" />
     </Transition>
     <Transition name="modal">
       <BatchDialog v-if="batch.open" @open="openAnalysed" />

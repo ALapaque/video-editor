@@ -18,11 +18,13 @@ const UI = path.resolve(__dirname, "..");
 const ROOT = path.resolve(UI, "..");
 const DIST = path.join(__dirname, ".dist");
 
-/** Démarre le moteur d'essai. Renvoie { url, info, api(method, path, body), stop() }. */
-async function startEngine() {
+/** Démarre le moteur d'essai. Renvoie { url, info, api(method, path, body), stop() }.
+ *  `env` : variables d'environnement en plus pour le moteur (FLOUTO_E2E_CHECK : voir
+ *  serveur_essai.py). */
+async function startEngine({ env = {} } = {}) {
   const [cmd, ...args] = (process.env.FLOUTO_E2E_PYTHON || "uv run --no-sync python").split(" ");
   const child = spawn(cmd, [...args, path.join(__dirname, "serveur_essai.py"), "--ui", DIST], {
-    cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+    cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", ...env },
   });
   let out = "";
   let err = "";

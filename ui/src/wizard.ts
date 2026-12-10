@@ -2,7 +2,7 @@
 // par le mode avancé ; à l'ouverture d'un projet, elle est de toute façon déduite de son état.
 
 import { reactive } from "vue";
-import type { ExportPreset } from "./api";
+import type { ExportPreset, ExportResult } from "./api";
 import { getPref, setPref, whenPrefsLoaded } from "./prefs";
 
 export type Screen = "video" | "profile" | "what" | "object" | "trim" | "type" | "analyse" | "verify" | "export" | "done";
@@ -15,6 +15,7 @@ export const wiz = reactive({
   launchedExport: false,
   exportFor: "", // projet pour lequel le nom du fichier de sortie a été proposé
   output: "", // chemin de la dernière vidéo créée
+  exported: null as ExportResult | null, // contrôle et compte rendu de la dernière vidéo créée
   profileAsked: "", // projet pour lequel « Reprendre vos réglages habituels ? » a déjà reçu une réponse
   profileSaved: "", // projet dont les réglages viennent d'être enregistrés comme réglages habituels
   format: "source" as ExportPreset, // format choisi pour la vidéo à créer

@@ -19,6 +19,7 @@ import { playback } from "../playback";
 import {
   addMark, almostItems, currentEntry, currentIndex, droppedInPassage, entries, explain, extra, forceZone, leave, loop, markEntries, next, objectHere,
   plausibleItems, previous, redoCount, relocate, sweepRedo, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, sweepResume, validate,
+  blurless, NEAR_LABEL, nearOf,
 } from "../review";
 import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
@@ -40,6 +41,9 @@ import ExportPlan from "./ExportPlan.vue";
 import MissingVideo from "./MissingVideo.vue";
 import NoticeList from "./NoticeList.vue";
 import ExportRecap from "./ExportRecap.vue";
+import ExportCheck from "./ExportCheck.vue";
+import FoundBar from "./FoundBar.vue";
+import { checking, checkPercent, checkText, CHECKING_TEXT } from "../exported";
 import WizDoubts from "./WizDoubts.vue";
 import WizSheet from "./WizSheet.vue";
 import WizSpan from "./WizSpan.vue";
@@ -173,6 +177,7 @@ function sync(): void {
     wiz.objectWanted = false; // un souhait exprimé pour une autre vidéo ne vaut pas pour celle-ci
     wiz.launched = false;
     wiz.output = "";
+    wiz.exported = null;
     wiz.extract = "";
     wiz.format = "source";
     const target = derive();
@@ -677,9 +682,15 @@ const reasons = computed(() => {
   const item = entry.value?.item;
   if (!item) return [];
   // une raison sans traduction resterait du jargon : phrase générale à la place
-  const texts = explain(item.reasons, item.unreadable).map((r) => (r.text === r.raw ? "Quelque chose peut rester visible ici." : nb(r.text)));
+  // (sauf la raison d'un passage « proche sans flou » : la phrase du moteur, telle quelle)
+  const close = nearOf(item) !== "";
+  const texts = explain(item.reasons, item.unreadable).map((r) => (r.text === r.raw && !close ? "Quelque chose peut rester visible ici." : nb(r.text)));
   return [...new Set(texts)].slice(0, 2);
 });
+/** Personne ou véhicule proche que rien ne floute (passage sans flou) : "" sinon. */
+const near = computed(() => nearOf(entry.value?.item));
+/** Passage sans aucun flou (images illisibles, proche sans flou) : pas de « flou en trop ». */
+const noBlur = computed(() => blurless(entry.value?.item));
 function initVerify(): void {
   if (hand.value) return enterHand();
   vphase.value = "intro";
@@ -1208,7 +1219,7 @@ function pickFormat(id: ExportPreset): void {
 function renderOptions(): Partial<RenderOptions> {
   // « Comme l'original » et « YouTube » gardent le format de la vidéo ; les deux autres laissent le moteur choisir
   const sameAsSource = wiz.format === "source" || wiz.format === "youtube";
-  return { preset: wiz.format, quality: form.quality, ...(sameAsSource ? { codec: "source" } : {}), encoder: "auto", debug: false, keep_date: form.keepDate };
+  return { preset: wiz.format, quality: form.quality, ...(sameAsSource ? { codec: "source" } : {}), encoder: "auto", debug: false, keep_date: form.keepDate, check: true, report: true }; // contrôle et compte rendu : toujours
 }
 /** Réglages qui changent le plan de l'export (le plan est redemandé quand ils changent). */
 const planOptions = computed(() => ({ output: form.output.trim(), preset: wiz.format, quality: form.quality, ...(wiz.format === "source" || wiz.format === "youtube" ? { codec: "source" } : {}) }));
@@ -1276,6 +1287,28 @@ async function reveal(path: string = wiz.output): Promise<void> {
     revealError.value = (error as Error).message;
   }
 }
+/** Le contrôle de la vidéo créée y a trouvé un visage ou une plaque nets. */
+const foundInExport = computed(() => wiz.exported?.check?.code === "check_found" && wiz.exported.check.found.length > 0);
+/** « Voir ces instants » : la relecture, en pause à cet instant de la vidéo (le flou en trop se
+ *  retire d'un clic, « Il manque un flou ici » signale ce qui reste lisible) ; en « Posez vos
+ *  flous », la vidéo à cet instant. Les instants restent listés à côté (`FoundBar`). */
+async function seeFound(at: number): Promise<void> {
+  if (wiz.screen !== "verify") show("verify");
+  if (vphase.value === "hand") {
+    player.pause();
+    seekTime(at);
+    return;
+  }
+  if (review.mode !== "home") leave();
+  vphase.value = "sweep";
+  setFast(false);
+  state.lastRemoved = null;
+  state.clickRemoves = true;
+  await nextTick(); // le lecteur doit être à l'écran
+  if (!alive || wiz.screen !== "verify" || vphase.value !== "sweep") return;
+  startSweep(false, false);
+  seekTime(at);
+}
 function another(): void {
   show("video");
   picker.value = true;
@@ -1340,6 +1373,7 @@ watch(() => job.value?.state, (now, before) => {
     const extract = now === "done" && j.result === "extract" ? j.output : "";
     if (path) {
       wiz.output = path;
+      wiz.exported = j.export ?? null; // contrôle de la vidéo créée, compte rendu
       show("done");
     } else if (extract) wiz.extract = extract;
     else if (now === "cancelled") stopped.value = true;
@@ -1899,6 +1933,8 @@ onBeforeUnmount(() => {
 
         <!-- 5. Vérification : rien à valider ; une relecture, puis les endroits signalés et les alertes -->
         <template v-else-if="wiz.screen === 'verify'">
+          <!-- instants restés nets dans la dernière vidéo créée (contrôle de la vidéo créée) -->
+          <FoundBar v-if="vphase === 'intro' || vphase === 'sweep' || (vphase === 'hand' && hstep === 'watch')" simple @seek="seeFound" />
           <!-- planche facultative : jamais sur le chemin principal -->
           <WizSheet v-if="vphase === 'sheet'" @done="vphase = 'intro'" />
           <!-- objets vus mais non floutés, les plus plausibles d'abord -->
@@ -2134,15 +2170,27 @@ onBeforeUnmount(() => {
             <!-- alerte : quelque chose peut rester visible ; une question pour tout le passage -->
             <template v-else>
               <p class="wiz-count" data-count="risks"><strong>Alerte {{ currentIndex + 1 }} sur {{ entries.length }}</strong><span class="bar still"><span :style="{ transform: `scaleX(${(currentIndex + 1) / Math.max(1, entries.length)})` }"></span></span><span v-if="entry.done" class="tag ok"><Icon name="check" :size="12" />déjà regardée</span></p>
+              <!-- personne ou véhicule proche que rien ne floute : la regarder, ou y ajouter un flou (rien à retirer) -->
+              <template v-if="near">
+                <h1 :data-near="near">{{ NEAR_LABEL[near] }}</h1>
+                <p v-for="r in reasons" :key="r" class="wiz-lead">{{ r }}</p>
+                <div class="wiz-actions column">
+                  <button class="primary big" data-primary data-near-ok :disabled="busy" @click="validate"><Icon name="check" :size="18" />J'ai regardé, rien à flouter</button>
+                  <button class="big" data-missing data-near-add :disabled="busy" @click="missing"><Icon name="plus" :size="18" />Ajouter un flou ici</button>
+                  <button class="big quiet" data-later :disabled="busy" @click="next">Plus tard<Icon name="chevronRight" :size="18" /></button>
+                </div>
+              </template>
+              <template v-else>
               <h1>Tout ce qui doit être flouté <span class="wiz-keep-together">l'est-il ?</span></h1>
               <p v-for="r in reasons" :key="r" class="wiz-lead">{{ r }}</p>
               <div class="wiz-actions column">
                 <button class="primary big" data-primary :disabled="busy" @click="validate"><Icon name="check" :size="18" />Oui, c'est bon</button>
                 <button v-if="objectHere" class="big" data-object :disabled="busy" @click="showObject"><Icon name="target" :size="18" />Montrer « {{ objectHere }} » ici</button>
                 <button class="big" data-missing :disabled="busy" @click="missing">Il manque un flou</button>
-                <button class="big" data-extra :disabled="busy" @click="extra">Un flou est en trop</button>
+                <button v-if="!noBlur" class="big" data-extra :disabled="busy" @click="extra">Un flou est en trop</button>
                 <button class="big quiet" data-later :disabled="busy" @click="next">Plus tard<Icon name="chevronRight" :size="18" /></button>
               </div>
+              </template>
               <ul v-if="review.removed.length" class="wiz-list">
                 <li v-for="r in review.removed" :key="`${r.clip}:${r.id}`">
                   <span class="grow">Flou retiré</span>
@@ -2156,9 +2204,17 @@ onBeforeUnmount(() => {
         <!-- 6. Enregistrer -->
         <template v-else-if="wiz.screen === 'export'">
           <template v-if="exportView === 'running'">
-            <h1>{{ extracting ? "Création de l'extrait…" : "Création de la vidéo floutée…" }}</h1>
-            <p class="wiz-lead">Ne fermez pas cette fenêtre. Votre vidéo d'origine n'est pas modifiée.</p>
-            <WizProgress ref="progress" :phase="extracting ? 'Écriture de l\'extrait.' : 'Écriture de la vidéo.'" :confirm="extracting ? undefined : 'Arrêter ? La vidéo en cours de création sera abandonnée.'" keep-going="Continuer" />
+            <template v-if="checking">
+              <!-- la vidéo est écrite : le logiciel la relit ; l'arrêter ne fait que passer ce contrôle -->
+              <h1>Contrôle de la vidéo créée…</h1>
+              <p class="wiz-lead" data-checking>Votre vidéo est enregistrée. Le logiciel la relit pour vérifier qu'aucun visage ni aucune plaque n'y est resté net.</p>
+              <WizProgress ref="progress" :phase="CHECKING_TEXT" :status="checkText" :value="checkPercent" stop="Passer le contrôle" />
+            </template>
+            <template v-else>
+              <h1>{{ extracting ? "Création de l'extrait…" : "Création de la vidéo floutée…" }}</h1>
+              <p class="wiz-lead">Ne fermez pas cette fenêtre. Votre vidéo d'origine n'est pas modifiée.</p>
+              <WizProgress ref="progress" :phase="extracting ? 'Écriture de l\'extrait.' : 'Écriture de la vidéo.'" :confirm="extracting ? undefined : 'Arrêter ? La vidéo en cours de création sera abandonnée.'" keep-going="Continuer" />
+            </template>
           </template>
           <template v-else-if="exportView === 'error'">
             <span class="wiz-icon warn"><Icon name="alert" :size="34" /></span>
@@ -2173,6 +2229,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else-if="p">
             <h1>Enregistrer la vidéo</h1>
+            <FoundBar simple @seek="seeFound" />
             <ul class="wiz-summary">
               <li><Icon name="clock" :size="18" /><span>Durée : <strong>{{ human(duration) }}</strong></span></li>
               <li><Icon name="lock" :size="18" /><span>Flouté : <strong>{{ blurred }}</strong></span></li>
@@ -2242,17 +2299,27 @@ onBeforeUnmount(() => {
 
         <!-- Fin -->
         <template v-else>
-          <span class="wiz-icon ok"><Icon name="check" :size="34" /></span>
-          <h1>Votre vidéo est prête</h1>
+          <span v-if="foundInExport" class="wiz-icon warn"><Icon name="alert" :size="34" /></span>
+          <span v-else class="wiz-icon ok"><Icon name="check" :size="34" /></span>
+          <h1>{{ foundInExport ? "Votre vidéo est enregistrée, mais quelque chose reste net" : "Votre vidéo est prête" }}</h1>
           <p class="wiz-lead">Elle a été enregistrée ici :</p>
           <p class="wiz-path mono" tabindex="0">{{ wiz.output }}</p>
+          <!-- contrôle de la vidéo créée (relue par le logiciel) et compte rendu écrit à côté -->
+          <ExportCheck :result="wiz.exported" simple @seek="seeFound" />
           <p v-if="wiz.unchecked.length" class="wiz-note shown warn" data-unchecked-done role="note">
             <Icon name="alert" /><span>Elle a été créée sans vérification complète ({{ wiz.unchecked.join(", ") }}). Regardez-la avant de la partager.</span>
           </p>
           <p v-if="revealError" class="wiz-note shown warn" role="alert"><Icon name="alert" /><span>Le dossier n'a pas pu s'ouvrir tout seul. Votre vidéo est bien à l'emplacement indiqué ci-dessus.<small class="dim">{{ revealError }}</small></span></p>
           <div class="wiz-actions">
-            <button class="primary big" data-primary @click="reveal()"><Icon name="folderOpen" :size="18" />Ouvrir le dossier</button>
-            <button class="big" @click="another">Flouter une autre vidéo</button>
+            <!-- quelque chose reste net : regarder ces instants passe avant le dossier -->
+            <template v-if="foundInExport">
+              <button class="primary big" data-primary data-see-found @click="seeFound(wiz.exported!.check!.found[0].time)"><Icon name="eye" :size="18" />Voir ces instants</button>
+              <button class="big" data-reveal @click="reveal()"><Icon name="folderOpen" :size="18" />Ouvrir le dossier</button>
+            </template>
+            <template v-else>
+              <button class="primary big" data-primary data-reveal @click="reveal()"><Icon name="folderOpen" :size="18" />Ouvrir le dossier</button>
+              <button class="big" @click="another">Flouter une autre vidéo</button>
+            </template>
           </div>
           <!-- proposition discrète, seulement si les corrections permettent d'améliorer les réglages -->
           <div v-if="tune" class="wiz-tune" data-tune>

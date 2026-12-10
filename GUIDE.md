@@ -180,6 +180,11 @@ qui doit être flouté l'est-il ? » :
 - « Un flou est en trop » : cliquez-le sur la vidéo ; il est retiré.
 - « Plus tard » : l'enregistrement vous le rappellera.
 
+Pour une personne ou un véhicule proche sur lequel aucun flou n'est posé, l'écran s'intitule
+« Personne proche sans flou » ou « Véhicule proche sans flou ». Regardez le passage : « J'ai
+regardé, rien à flouter » si le visage ou la plaque ne se reconnaît pas ; sinon « Ajouter un
+flou ici », puis entourez ce qui doit être caché.
+
 Sur le premier écran de l'étape, « Retirer des flous en trop d'un coup » ouvre une planche
 facultative : **les flous qui se voient le plus** (gros ou longs), en vignettes. Touchez ceux qui
 sont en trop (un reflet, une affiche), puis retirez-les d'un coup. « Voir tous les flous »
@@ -187,37 +192,46 @@ montre aussi les petits.
 
 ### Étape 6 : enregistrer la vidéo
 
-<!-- À RELIRE : l'écran d'enregistrement du mode simple (résumé, case à cocher quand il reste
-un signalement, formats, essai sur 10 secondes, nom du bouton qui crée la vidéo, écran de fin
-avec le résultat du contrôle et le compte rendu) est en cours de modification. Vérifier chaque
-libellé et l'ordre des écrans contre l'interface définitive. -->
-Un résumé rappelle la durée et ce qui sera flouté, et ce que l'export retire du fichier
-d'origine (position GPS, date de tournage, marque de l'appareil…). S'il reste un endroit
-signalé ou une alerte, Flouto le dit et vous demande de confirmer que vous créez la vidéo
-quand même ; si la vidéo n'a pas été regardée en entier, il le rappelle sans bloquer.
+L'écran « Enregistrer la vidéo » rappelle la durée et ce qui est flouté, ce qui **ne sera pas
+flouté** (les flous que vous avez retirés, ce que le logiciel a vu sans en être assez sûr, vos
+zones « à ne jamais flouter ») et ce que l'export retire du fichier d'origine (position GPS,
+date de tournage, marque de l'appareil…). S'il reste un endroit signalé ou une alerte, ou si
+vous n'avez pas regardé la vidéo en entier, Flouto le dit, propose d'y retourner (« Le
+regarder », « La regarder ») et vous demande de cocher « Je crée la vidéo quand même ».
 
-Vous choisissez le format : comme l'original (par défaut), pour YouTube, pour les réseaux
-sociaux, ou un fichier léger. Un essai sur 10 secondes permet de contrôler le résultat réel
-avant de créer la vidéo entière. La vidéo est enregistrée à côté de votre vidéo d'origine
+Vous choisissez le format : « Comme l'original » (par défaut), « YouTube », « Réseaux sociaux »
+ou « Fichier léger ». « Essayer d'abord sur 10 secondes » crée un court extrait, pris au milieu
+de la vidéo : vous voyez le résultat réel sans attendre la vidéo entière. « Créer la vidéo
+floutée » lance l'enregistrement. La vidéo est enregistrée à côté de votre vidéo d'origine
 (si ce dossier est protégé en écriture, dans votre dossier Vidéos), sous un nouveau nom :
 l'original n'est jamais remplacé.
 
-<!-- À RELIRE : ce paragraphe décrit ce que fait le moteur après l'export ; vérifier comment
-l'écran de fin le présente (texte du résultat, bouton pour voir les instants signalés,
-lien vers le compte rendu) et le compléter si utile, sans changer le sens. -->
 **Après l'enregistrement, Flouto contrôle la vidéo écrite** : il la relit avec son détecteur,
-une image de temps en temps, et dit s'il y a retrouvé un visage ou une plaque encore net. S'il
-en trouve, il donne les instants : regardez-les avant de publier. Ce contrôle ne remplace pas
+une image de temps en temps, et dit s'il y a retrouvé un visage ou une plaque encore net.
+Pendant ce contrôle, l'écran s'intitule « Contrôle de la vidéo créée… » : votre vidéo est déjà
+enregistrée, et « Passer le contrôle » l'arrête sans rien perdre. Ce contrôle ne remplace pas
 votre relecture : il ne regarde qu'une partie des images et ne voit pas ce que le logiciel n'a
 jamais détecté. Ce que vous avez choisi de laisser net (un flou retiré, une zone « à ne jamais
 flouter ») ne donne pas d'alerte.
 
-<!-- À RELIRE : vérifier que l'écran de fin mentionne ou ouvre ce fichier, et sous quel nom. -->
+Le dernier écran donne le résultat :
+
+- **« Votre vidéo est prête »** : le contrôle n'a rien trouvé de net (ou n'a pas pu se faire :
+  l'écran le dit). « Ouvrir le dossier » montre la vidéo.
+- **« Votre vidéo est enregistrée, mais quelque chose reste net »** : le contrôle a retrouvé un
+  visage ou une plaque. L'écran donne les instants (« visage à 0:04 », « plaque à 1:12 »…).
+  Cliquez un instant, ou « Voir ces instants » : la vidéo s'ouvre à cet endroit. Ajoutez un flou
+  là où quelque chose reste reconnaissable, puis créez de nouveau la vidéo. **Ne publiez pas la
+  vidéo déjà écrite sans avoir regardé ces instants.** La liste reste affichée pendant que vous
+  corrigez. Si vous coupez la vidéo entre-temps, ces instants ne tombent plus au même endroit :
+  Flouto ne les propose plus et vous demande de créer la vidéo de nouveau ; elle sera contrôlée
+  à son tour.
+
 Flouto écrit aussi, à côté de la vidéo, un petit **compte rendu** : un fichier texte qui porte
-le nom de la vidéo suivi de `_flouto.txt`. Il dit ce qui a été flouté, ce qui a été retiré à la
-main, ce qui n'a pas été flouté faute de certitude, si la relecture a été faite, ce que
-l'export a retiré du fichier d'origine, et le résultat du contrôle. Il ne contient aucune image.
-Gardez-le avec la vidéo : il dit ce qui a été vérifié.
+le nom de la vidéo suivi de `_flouto.txt` (le dernier écran donne son nom). Il dit ce qui a été
+flouté, ce qui a été retiré à la main, ce qui n'a pas été flouté faute de certitude, si la
+relecture a été faite, ce que l'export a retiré du fichier d'origine, et le résultat du
+contrôle. Il ne contient aucune image. Gardez-le avec la vidéo : il dit ce qui a été vérifié.
 
 Sur le dernier écran, « Enregistrer ces réglages pour mes prochaines vidéos » mémorise ce qu'il
 faut flouter, le type de vidéo, vos réglages de flou et l'aspect de vos objets.
@@ -284,7 +298,12 @@ passages gardés : il suffit de ne garder qu'un court passage pour essayer vite.
 5. **Vérifier.** Cliquez « Commencer la relecture ». Tout ce que Flouto a trouvé est déjà
    flouté ; vous regardez la vidéo une fois, à 2× : un clic sur un flou en trop le retire, la
    touche S signale ce qui reste lisible.
-6. **Exporter.** Cliquez « Passer à l'export » puis « Exporter… ».
+6. **Exporter.** Cliquez « Passer à l'export » puis « Exporter… ». Deux cases sont cochées
+   d'avance : « Contrôler la vidéo exportée (recommandé) » et « Écrire un compte rendu à côté
+   de la vidéo » (voir l'étape 6 du mode simple). Si le contrôle retrouve un visage ou une
+   plaque encore net, la fenêtre de fin le dit (« Export terminé : quelque chose reste net »)
+   et « Voir ces instants » ouvre la vérification au bon endroit ; les instants restent listés
+   en haut du panneau de vérification pendant que vous corrigez.
 
 ### Montage
 
