@@ -71,8 +71,8 @@ const full = computed(() => exportRefusal.code === "disk_full");
 </template>
 
 <style>
-.export-plan { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--dim); }
-.export-plan.simple { font-size: 14px; }
+.export-plan { display: flex; flex-direction: column; gap: 5px; font-size: .9643rem; color: var(--dim); }
+.export-plan.simple { font-size: 1rem; }
 .plan-line { display: flex; align-items: flex-start; gap: 8px; margin: 0; line-height: 1.45; }
 .plan-line > svg { flex: none; margin-top: 2px; }
 .plan-line strong { color: var(--text); font-weight: 600; }
@@ -82,5 +82,5 @@ const full = computed(() => exportRefusal.code === "disk_full");
 .plan-line .mono { word-break: break-all; }
 .plan-notes { margin: 0; padding: 0 0 0 24px; display: flex; flex-direction: column; gap: 2px; }
 .export-plan .check { margin-top: 2px; color: var(--text); }
-.field-error { color: var(--danger); font-size: 12.5px; line-height: 1.4; }
+.field-error { color: var(--danger); font-size: .9643rem; line-height: 1.4; }
 </style>

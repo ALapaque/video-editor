@@ -72,7 +72,7 @@ const tally = computed(() => {
 
 <style>
 .doubts-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
-.doubt-item { display: flex; flex-direction: column; gap: 5px; padding: 5px 5px 7px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); font-size: 13px; }
+.doubt-item { display: flex; flex-direction: column; gap: 5px; padding: 5px 5px 7px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); font-size: 1rem; }
 .doubt-actions { display: flex; gap: 6px; padding: 0 2px; }
 .doubt-actions button { flex: 1; padding: 0 6px; }
 </style>

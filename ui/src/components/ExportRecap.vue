@@ -4,6 +4,7 @@
 // retirés (à remettre), les objets vus mais non floutés (à flouter), les zones « à ne jamais
 // flouter » (à lever). Rien n'est affiché si tout ce que le logiciel a vu est flouté.
 import { computed, ref } from "vue";
+import { useDialog } from "../dialog";
 import type { Track } from "../api";
 import { blurAllDoubtful, blurAnyway, blurName, blurSpan, nothingThere, removeIgnoreZone, setTracksDisabled, thumbUrl } from "../extras";
 import { exportRecap, plausibleItems } from "../review";
@@ -48,6 +49,10 @@ const others = computed(() => Math.max(0, r.value.unblurred - r.value.plausible)
 function close(): void {
   open.value = "";
 }
+// détail ouvert par-dessus le dialogue d'export ou l'écran du mode simple : comportement commun
+// des dialogues, Échap le ferme et rend le focus à la ligne cliquée
+const box = ref<HTMLDivElement>();
+useDialog(box, { open: () => !!open.value, escape: close });
 </script>
 
 <template>
@@ -63,10 +68,10 @@ function close(): void {
     <button v-if="r.doubtful" class="small recap-all" data-blur-all :disabled="busy" title="Les objets douteux comptés par le logiciel seront floutés" @click="blurAllDoubtful()">Flouter quand même {{ r.doubtful > 1 ? `les ${r.doubtful} objets douteux` : "l'objet douteux" }}</button>
   </div>
 
-  <div v-if="open" class="modal recap-modal" @pointerdown.self="close" @keydown.esc.stop="close">
-    <div class="dialog recap-dialog" role="dialog" aria-modal="true" aria-labelledby="recap-title" :data-recap-detail="open">
+  <div v-if="open" class="modal recap-modal" @pointerdown.self="close">
+    <div ref="box" class="dialog recap-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="recap-title" :data-recap-detail="open">
       <template v-if="open === 'removed'">
-        <h3 id="recap-title"><Icon name="close" :size="18" />Flous retirés à la main</h3>
+        <h2 id="recap-title"><Icon name="close" :size="18" />Flous retirés à la main</h2>
         <p>Le logiciel les avait posés ; vous les avez retirés. Ils ne seront pas dans la vidéo.</p>
         <ul class="recap-items">
           <li v-for="x in removedList.slice(0, 60)" :key="`${x.clip}:${x.track.id}`">
@@ -82,7 +87,7 @@ function close(): void {
         </div>
       </template>
       <template v-else-if="open === 'unblurred'">
-        <h3 id="recap-title"><Icon name="eye" :size="18" />Vus mais non floutés</h3>
+        <h2 id="recap-title"><Icon name="eye" :size="18" />Vus mais non floutés</h2>
         <p>Le logiciel n'en était pas assez sûr. {{ plausibleItems.length ? "Les plus probables d'abord : flouter, ou dire que ce n'est rien." : "" }}</p>
         <ul class="recap-items">
           <li v-for="x in plausibleItems" :key="x.key" :data-doubt="x.track.id">
@@ -99,7 +104,7 @@ function close(): void {
         </div>
       </template>
       <template v-else>
-        <h3 id="recap-title"><Icon name="ban" :size="18" />Zones jamais floutées</h3>
+        <h2 id="recap-title"><Icon name="ban" :size="18" />Zones jamais floutées</h2>
         <p>À ces endroits de l'image, le logiciel ne floute rien, même un vrai visage ou une vraie plaque.</p>
         <ul class="recap-items">
           <li v-for="z in zoneList" :key="`${z.clip}:${z.index}`" data-zone>
@@ -120,7 +125,7 @@ function close(): void {
 .recap-line { height: auto; padding: 2px 0; background: none; border: 0; color: var(--text); text-decoration: underline; text-underline-offset: 3px; text-align: left; white-space: normal; font-weight: 500; }
 .recap-line:hover { color: var(--accent); }
 .recap-all { align-self: flex-start; margin-left: 24px; }
-.recap.simple { font-size: 15px; }
+.recap.simple { font-size: 1.0715rem; }
 .recap-modal { z-index: 40; }
 .recap-dialog { width: min(520px, calc(100vw - 32px)); }
 .recap-items { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; min-height: 0; }

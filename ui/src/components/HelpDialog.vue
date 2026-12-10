@@ -3,7 +3,8 @@
 // journal, sans rien de la vidéo, dossier personnel abrégé en « ~ »), « Ouvrir le dossier du
 // journal », et « Préparer l'utilisation hors ligne » (modèles téléchargés d'un coup, la place
 // nécessaire annoncée avant). En bas, « À propos » (version, licence, code source, mentions des tiers).
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
+import { useDialog } from "../dialog";
 import { ApiError, call } from "../api";
 import { bytesText } from "../notices";
 import { busy, startQuiet, state } from "../store";
@@ -71,21 +72,19 @@ watch(() => job.value?.state, (now, before) => {
   if (before === "running" && now !== "running") void load();
 });
 
-function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape") emit("close");
-}
-onMounted(() => window.addEventListener("keydown", onKey));
-onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+// clavier : comportement commun des dialogues, Échap ferme l'aide
+const box = ref<HTMLDivElement>();
+useDialog(box, { escape: () => emit("close") });
 </script>
 
 <template>
   <div class="modal" @pointerdown.self="emit('close')">
-    <div class="dialog help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" data-help-dialog>
-      <h3 id="help-title"><Icon name="info" :size="18" />Aide</h3>
+    <div ref="box" class="dialog help-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="help-title" data-help-dialog>
+      <h2 id="help-title"><Icon name="info" :size="18" />Aide</h2>
       <p v-if="error" class="error">{{ error }}</p>
 
       <section class="help-part">
-        <h4>Signaler un problème</h4>
+        <h3>Signaler un problème</h3>
         <p class="dim">Le diagnostic décrit Flouto et cet ordinateur, avec la fin du journal. Il ne contient rien de vos vidéos.</p>
         <div class="row">
           <button class="primary" data-copy-diagnostic :disabled="!info" @click="copy">Copier le diagnostic</button>
@@ -100,7 +99,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       </section>
 
       <section class="help-part" data-offline>
-        <h4>Utilisation hors ligne</h4>
+        <h3>Utilisation hors ligne</h3>
         <template v-if="running && job">
           <p role="status" data-offline-running>Téléchargement des modèles… {{ percent }}&nbsp;%</p>
           <span class="bar"><span :style="{ transform: `scaleX(${percent / 100})` }"></span></span>
@@ -127,11 +126,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 <style>
 .help-dialog { width: min(560px, calc(100vw - 32px)); overflow-y: auto; }
 .help-part { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
-.help-part h4 { margin: 0; font-size: 13.5px; }
+.help-part h3 { margin: 0; font-size: 1rem; }
 .help-part p { margin: 0; line-height: 1.45; }
 .help-part .row { flex-wrap: wrap; }
-.help-note { font-size: 12.5px; color: var(--dim); word-break: break-word; }
+.help-note { font-size: .9643rem; color: var(--dim); word-break: break-word; }
 .help-note.warn { color: var(--danger); }
-.help-notes { margin: 0; padding-left: 20px; font-size: 12.5px; color: var(--dim); }
-.help-details textarea { width: 100%; font-family: var(--mono); font-size: 11.5px; resize: vertical; }
+.help-notes { margin: 0; padding-left: 20px; font-size: .9643rem; color: var(--dim); }
+.help-details textarea { width: 100%; font-family: var(--mono); font-size: .8929rem; resize: vertical; }
 </style>

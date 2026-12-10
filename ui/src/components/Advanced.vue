@@ -20,6 +20,7 @@ import WelcomeArt from "./WelcomeArt.vue";
 import { batch, batchItemText, batchJob, batchRunning, openBatch } from "../batch";
 import { followBlur, formatDuration, manualOnly, MANUAL_WARNING, measureEstimate, redo, undo } from "../extras";
 import { panels } from "../blurs";
+import { dialogOpen, useDialog } from "../dialog";
 import { openProject } from "../recovery";
 import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepRedo, sweepResume, validate } from "../review";
 import { begun, OLD_TEXT, sweepOld, unwatchedText } from "../watched";
@@ -230,9 +231,12 @@ async function dashChoice(mode: "track" | "fixed" | "cancel"): Promise<void> {
 const followButton = ref<HTMLButtonElement>();
 /** Suivi lancé depuis le dialogue : clip du flou à sélectionner à la fin, et retour à la boucle de vérification. */
 let followed: { clip: string; guided: boolean } | null = null;
-watch(() => state.pendingBlur, (pending) => {
-  if (pending) void nextTick(() => followButton.value?.focus()); // Entrée = le choix par défaut
-});
+// les deux questions posées après un tracé : comportement commun des dialogues ; Échap annule le
+// tracé (rien n'est ajouté ni retiré), Entrée choisit le bouton qui a le focus
+const dashBox = ref<HTMLDivElement>();
+const blurBox = ref<HTMLDivElement>();
+useDialog(dashBox, { open: () => !!state.pendingDash, escape: () => void dashChoice("cancel"), initial: "input[type='text']" });
+useDialog(blurBox, { open: () => !!state.pendingBlur, escape: () => void blurChoice("cancel"), initial: "button.primary" }); // Entrée = le choix par défaut
 
 async function blurChoice(mode: "follow" | "fixed" | "cancel"): Promise<void> {
   const pending = state.pendingBlur;
@@ -340,16 +344,8 @@ function toSimple(): void {
 
 function onKey(event: KeyboardEvent): void {
   const target = event.target as HTMLElement;
-  if (event.key === "Escape" && state.pendingDash) {
-    void dashChoice("cancel");
-    return;
-  }
-  if (event.key === "Escape" && state.pendingBlur) {
-    void blurChoice("cancel");
-    return;
-  }
   if (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA") return;
-  if (picker.value || exporting.value || state.pendingDash || state.pendingBlur || review.sheet || state.jobOpen || panels.shortcuts || panels.help || batch.open) return; // un dialogue est ouvert
+  if (dialogOpen() || picker.value || exporting.value || state.pendingDash || state.pendingBlur || review.sheet || state.jobOpen || panels.shortcuts || panels.help || batch.open) return; // un dialogue est ouvert
   if (event.key === "?" && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
     panels.shortcuts = true;
@@ -424,6 +420,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="app">
     <header class="top">
+      <h1 class="sr-only">Flouto, mode avancé</h1>
       <span class="brand"><Logo /><strong>Flouto</strong></span>
       <span v-if="project" class="project" :title="project.path">{{ project.name }}</span>
       <nav v-if="project" class="steps" aria-label="Étapes">
@@ -446,17 +443,19 @@ onBeforeUnmount(() => {
           :aria-label="project.history?.redo ? `Rétablir : ${project.history.redo}` : 'Rétablir (rien à rétablir)'" @click="redo()"
         ><Icon name="redo" /></button>
       </span>
-      <button class="icon-btn" data-help title="Aide : diagnostic, utilisation hors ligne" aria-label="Aide : diagnostic, utilisation hors ligne" @click="panels.help = true"><Icon name="info" /></button>
+      <button class="icon-btn" data-help title="Aide : diagnostic, utilisation hors ligne, à propos" aria-label="Aide : diagnostic, utilisation hors ligne, à propos" @click="panels.help = true"><Icon name="info" /></button>
       <button class="icon-btn keys-btn" title="Raccourcis clavier (?)" aria-label="Raccourcis clavier" @click="panels.shortcuts = true">?</button>
-      <button :disabled="busy" @click="picker = 'open'"><Icon name="folder" />Ouvrir…</button>
-      <button v-if="project" :disabled="busy" @click="picker = 'add'"><Icon name="plus" />Ajouter un clip…</button>
+      <!-- fenêtre étroite (moins de 1 100 px) : ces boutons ne montrent plus que leur icône ; leur nom
+           reste lu par les lecteurs d'écran et s'affiche en infobulle -->
+      <button class="top-btn" :disabled="busy" title="Ouvrir une vidéo ou un projet" @click="picker = 'open'"><Icon name="folder" /><span class="top-label">Ouvrir…</span></button>
+      <button v-if="project" class="top-btn" :disabled="busy" title="Ajouter un clip au montage" @click="picker = 'add'"><Icon name="plus" /><span class="top-label">Ajouter un clip…</span></button>
       <button
         class="batch-btn" :class="{ on: batchRunning }" data-batch
         :aria-label="batchRunning ? `${batchLabel} : afficher la file` : batch.last ? 'Résultat de la dernière file d\'attente' : 'File d\'attente : analyser plusieurs vidéos à la suite'"
         :title="batchRunning ? 'Des vidéos sont en cours d\'analyse : afficher la file' : batch.last ? 'Afficher le résultat de la dernière file' : 'Analyser plusieurs vidéos à la suite, sans rester devant l\'écran'"
         @click="openBatch()"
       ><span v-if="batchRunning" class="spinner small"></span><Icon v-else name="layers" /><span class="batch-btn-label"><template v-if="batchRunning && batchJob?.item">File : <span class="batch-btn-long">vidéo </span>{{ batchJob.item[0] }} sur {{ batchJob.item[1] }}</template><template v-else>{{ batchLabel }}</template></span></button>
-      <button class="mode-switch" title="L'assistant pas à pas, une question à la fois. Le projet ouvert est conservé." @click="toSimple"><Icon name="steps" />Passer en mode simple</button>
+      <button class="mode-switch" title="L'assistant pas à pas, une question à la fois. Le projet ouvert est conservé." data-to-simple @click="toSimple"><Icon name="steps" /><span class="top-long">Passer en mode simple</span><span class="top-short" aria-hidden="true">Mode simple</span></button>
     </header>
 
     <Transition name="toast">
@@ -596,8 +595,8 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="modal">
       <div v-if="state.pendingDash" class="modal">
-        <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dash-title">
-          <h3 id="dash-title"><Icon name="target" :size="18" />Flouter un objet</h3>
+        <div ref="dashBox" class="dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="dash-title">
+          <h2 id="dash-title"><Icon name="target" :size="18" />Flouter un objet</h2>
           <label>Quel est cet objet ?
             <span class="row quick">
               <button v-for="n in quickNames" :key="n" type="button" class="small" :class="{ on: chosenName.toLowerCase() === n.toLowerCase() }" @click="objectName = n">{{ capital(n) }}</button>
@@ -617,8 +616,8 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="modal">
       <div v-if="state.pendingBlur" class="modal">
-        <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="blur-title">
-          <h3 id="blur-title"><Icon name="plus" :size="18" />Ajouter un flou</h3>
+        <div ref="blurBox" class="dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="blur-title">
+          <h2 id="blur-title"><Icon name="plus" :size="18" />Ajouter un flou</h2>
           <p>Que faire du rectangle que vous venez de tracer ?</p>
           <div class="choices">
             <button ref="followButton" class="primary" @click="blurChoice('follow')"><span>Suivre ce que j'ai entouré<small>Le flou suit ce que vous avez entouré, image par image, dans tout ce passage du montage. Il s'arrête seul à un changement de plan. À choisir pour une personne, une plaque, tout ce qui bouge dans l'image.</small></span></button>
@@ -642,7 +641,7 @@ onBeforeUnmount(() => {
   .tools button { padding: 0 8px; }
   .tools .zoom input { width: 64px; }
 }
-.keys-btn { font-weight: 650; font-size: 14px; color: var(--dim); }
+.keys-btn { font-weight: 650; font-size: 1rem; color: var(--dim); }
 /* file d'attente : bouton de la barre du haut, indicateur de l'écran d'accueil */
 .batch-btn { flex: none; white-space: nowrap; }
 .batch-btn .spinner { margin: 0 2px; }
@@ -651,6 +650,31 @@ onBeforeUnmount(() => {
 @media (max-width: 1420px) {
   .batch-btn:not(.on) .batch-btn-label, .batch-btn.on .batch-btn-long { display: none; }
   .batch-btn:not(.on) { width: 32px; padding: 0; }
+}
+/* En-tête replié sous 1 100 px de large : les étapes gardent leur numéro, « Ouvrir… » et
+   « Ajouter un clip… » leur icône (le nom reste lu par les lecteurs d'écran, l'infobulle le
+   montre), « Passer en mode simple » devient « Mode simple ». Tous les boutons restent dans la
+   fenêtre jusqu'à 750 px de large. */
+/* Fenêtre basse (petit écran, zoom à 200 %…) : la vidéo garde une hauteur utile, jamais 0 × 0 ;
+   la colonne de gauche défile pour atteindre la barre « Montage » et la timeline. */
+@media (max-height: 700px) {
+  .work > .left:not(.portrait) { overflow-y: auto; }
+  .work > .left:not(.portrait) > .player { flex: 1 0 auto; }
+  .work > .left:not(.portrait) .stage { flex: 1 0 180px; min-height: 180px; }
+}
+.top-short { display: none; }
+@media (max-width: 1100px) {
+  .top .step-label, .top .top-label, .top .top-long { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+  .top .top-short { display: inline; }
+  .top .top-btn { width: 32px; padding: 0; }
+  .top .step { padding: 0 6px; }
+  .top .step + .step { margin-left: 8px; }
+  .top .step + .step::before { left: -7px; width: 6px; }
+  .top { gap: 6px; padding: 0 10px; }
+  .top .mode-switch { margin-left: 0; padding: 0 7px; }
+  /* barre « Lecture » : le minutage n'est jamais recouvert, le volume passe à la ligne s'il le faut */
+  .left .transport { flex-wrap: wrap; row-gap: 6px; }
+  .left .transport .timecode { flex: 1 0 auto; }
 }
 .welcome .welcome-job { align-self: stretch; text-align: left; }
 .welcome .welcome-batch { height: 32px; color: var(--dim); }

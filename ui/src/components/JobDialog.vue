@@ -2,7 +2,8 @@
 // Dialogue de progression : il s'ouvre au lancement d'un traitement (aperçu, analyse, suivi,
 // export), se réduit à l'indicateur de la ligne de guide, et montre le résultat à la fin.
 // Le traitement continue qu'il soit ouvert ou réduit.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { useDialog } from "../dialog";
 import { job, project, send, state } from "../store";
 import { checkCount, checking, checkPercent, CHECKING_TEXT } from "../exported";
 import ExportCheck from "./ExportCheck.vue";
@@ -11,7 +12,6 @@ import Icon from "./Icon.vue";
 const emit = defineEmits<{ review: []; seek: [time: number] }>();
 const box = ref<HTMLDivElement>();
 const confirming = ref(false);
-let opener: Element | null = null;
 
 const j = computed(() => job.value!);
 const running = computed(() => j.value.state === "running");
@@ -133,40 +133,19 @@ function review(): void {
   emit("review");
 }
 
-// --- Clavier : focus retenu dans le dialogue tant qu'il est ouvert, rendu à la fermeture ---
-function focusables(): HTMLElement[] {
-  return [...(box.value?.querySelectorAll<HTMLElement>("button:not(:disabled), [tabindex='0']") ?? [])];
-}
-function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape") {
-    event.stopPropagation();
+// --- Clavier : comportement commun des dialogues (focus retenu, rendu à la fermeture) ; Échap
+// abandonne la demande d'arrêt, sinon réduit la fenêtre (le traitement continue) ---
+const { refocus } = useDialog(box, {
+  escape: () => {
     if (confirming.value) confirming.value = false;
     else close();
-  } else if (event.key === "Tab") {
-    const list = focusables();
-    if (!list.length) return;
-    const index = list.indexOf(document.activeElement as HTMLElement);
-    const next = event.shiftKey ? (index <= 0 ? list.length - 1 : index - 1) : index === list.length - 1 || index < 0 ? 0 : index + 1;
-    event.preventDefault();
-    list[next].focus();
-  }
-}
-function focusMain(): void {
-  void nextTick(() => (box.value?.querySelector<HTMLElement>("[data-main]") ?? box.value)?.focus());
-}
+  },
+});
 onMounted(() => {
-  opener = document.activeElement;
-  window.addEventListener("keydown", onKey, true);
   if (state.jobConfirm) confirming.value = needsConfirm.value;
   state.jobConfirm = false;
-  focusMain();
 });
-watch(running, focusMain); // passage à l'écran de résultat : le bouton principal change
-onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onKey, true);
-  if (opener instanceof HTMLElement && document.contains(opener)) opener.focus({ preventScroll: true });
-  else (document.activeElement as HTMLElement | null)?.blur?.();
-});
+watch(running, () => void nextTick(refocus)); // passage à l'écran de résultat : le bouton principal change
 </script>
 
 <template>
@@ -174,7 +153,7 @@ onBeforeUnmount(() => {
     <div ref="box" class="dialog job-dialog" role="dialog" aria-modal="true" aria-labelledby="job-title" tabindex="-1">
       <!-- Traitement en cours -->
       <template v-if="running">
-        <h3 id="job-title"><span class="spinner"></span>{{ title }}</h3>
+        <h2 id="job-title"><span class="spinner"></span>{{ title }}</h2>
         <p class="job-phase">{{ phase }}</p>
         <div class="job-big" role="status" aria-live="off">
           <span class="job-percent mono">{{ percent }}<small> %</small></span>
@@ -200,7 +179,7 @@ onBeforeUnmount(() => {
 
       <!-- Résultat -->
       <template v-else>
-        <h3 id="job-title" :class="found ? 'error' : j.state"><Icon :name="j.state === 'done' && !found ? 'check' : 'alert'" :size="18" />{{ resultTitle }}</h3>
+        <h2 id="job-title" :class="found ? 'error' : j.state"><Icon :name="j.state === 'done' && !found ? 'check' : 'alert'" :size="18" />{{ resultTitle }}</h2>
         <div class="job-result" :class="j.state">
           <p v-for="l in lines" :key="l">{{ l }}</p>
           <p v-if="outputPath" class="job-path mono" tabindex="0">{{ outputPath }}</p>

@@ -4,6 +4,7 @@
 // de plus en plus espacés ; « Réessayer maintenant » en lance un tout de suite. À la reprise, le
 // message de reprise (store.ts) dit ce qui a été interrompu.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { useDialog } from "../dialog";
 import Icon from "./Icon.vue";
 import { checkLink, connection, jobPhrase } from "../store";
 
@@ -17,18 +18,18 @@ const status = computed(() => {
   return wait.value > 0 ? `Nouvel essai dans ${wait.value} s.` : "Nouvel essai en cours…";
 });
 
-const retry = ref<HTMLButtonElement | null>(null);
-watch(
-  () => connection.lost,
-  (lost) => lost && void nextTick(() => retry.value?.focus()),
-  { immediate: true },
-);
+// comportement commun des dialogues : le focus va sur « Réessayer maintenant » et reste dans
+// l'écran ; Échap ne le ferme pas (il n'y a rien derrière qui marche tant que le moteur ne répond pas)
+const box = ref<HTMLDivElement>();
+const { refocus } = useDialog(box, { open: () => connection.lost, initial: "[data-retry]" });
+// le bouton est inactif pendant un essai : il reprend le focus dès qu'il redevient actif
+watch(() => connection.checking, (now) => !now && document.activeElement === box.value && void nextTick(refocus));
 </script>
 
 <template>
   <Transition name="modal">
     <div v-if="connection.lost" class="modal link-lost" data-link-lost>
-      <div class="dialog link-dialog" role="alertdialog" aria-modal="true" aria-labelledby="link-title" aria-describedby="link-text">
+      <div ref="box" class="dialog link-dialog" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="link-title" aria-describedby="link-text">
         <div class="link-head">
           <Icon name="alert" />
           <h1 id="link-title">Flouto ne répond plus</h1>
@@ -42,7 +43,7 @@ watch(
         <p class="dim">Vos corrections sont enregistrées au fur et à mesure : elles ne sont pas perdues.</p>
         <p class="link-status" role="status" aria-live="polite">{{ status }}</p>
         <div class="link-actions">
-          <button ref="retry" class="primary" :disabled="connection.checking" @click="checkLink()">Réessayer maintenant</button>
+          <button class="primary" data-retry :disabled="connection.checking" @click="checkLink()">Réessayer maintenant</button>
         </div>
         <p class="dim link-help">
           Si cela dure : si Flouto vous propose de relancer le moteur, acceptez ; sinon, fermez Flouto puis
@@ -58,8 +59,8 @@ watch(
 .link-dialog { display: flex; flex-direction: column; gap: 12px; width: min(480px, calc(100vw - 32px)); padding: 22px 24px; }
 .link-head { display: flex; align-items: center; gap: 10px; }
 .link-head .icon { color: var(--danger); }
-.link-head h1 { font-size: 18px; font-weight: 600; }
+.link-head h1 { font-size: 1.2858rem; font-weight: 600; }
 .link-status { color: var(--text); font-variant-numeric: tabular-nums; }
 .link-actions { display: flex; gap: 8px; }
-.link-help { font-size: 12px; }
+.link-help { font-size: .9286rem; }
 </style>
