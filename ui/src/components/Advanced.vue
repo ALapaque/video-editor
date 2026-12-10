@@ -444,15 +444,17 @@ onBeforeUnmount(() => {
       </span>
       <button class="icon-btn" data-help title="Aide : diagnostic, utilisation hors ligne, à propos" aria-label="Aide : diagnostic, utilisation hors ligne, à propos" @click="panels.help = true"><Icon name="info" /></button>
       <button class="icon-btn keys-btn" title="Raccourcis clavier (?)" aria-label="Raccourcis clavier" @click="panels.shortcuts = true">?</button>
-      <button :disabled="busy" @click="picker = 'open'"><Icon name="folder" />Ouvrir…</button>
-      <button v-if="project" :disabled="busy" @click="picker = 'add'"><Icon name="plus" />Ajouter un clip…</button>
+      <!-- fenêtre étroite (moins de 1 100 px) : ces boutons ne montrent plus que leur icône ; leur nom
+           reste lu par les lecteurs d'écran et s'affiche en infobulle -->
+      <button class="top-btn" :disabled="busy" title="Ouvrir une vidéo ou un projet" @click="picker = 'open'"><Icon name="folder" /><span class="top-label">Ouvrir…</span></button>
+      <button v-if="project" class="top-btn" :disabled="busy" title="Ajouter un clip au montage" @click="picker = 'add'"><Icon name="plus" /><span class="top-label">Ajouter un clip…</span></button>
       <button
         class="batch-btn" :class="{ on: batchRunning }" data-batch
         :aria-label="batchRunning ? `${batchLabel} : afficher la file` : batch.last ? 'Résultat de la dernière file d\'attente' : 'File d\'attente : analyser plusieurs vidéos à la suite'"
         :title="batchRunning ? 'Des vidéos sont en cours d\'analyse : afficher la file' : batch.last ? 'Afficher le résultat de la dernière file' : 'Analyser plusieurs vidéos à la suite, sans rester devant l\'écran'"
         @click="openBatch()"
       ><span v-if="batchRunning" class="spinner small"></span><Icon v-else name="layers" /><span class="batch-btn-label"><template v-if="batchRunning && batchJob?.item">File : <span class="batch-btn-long">vidéo </span>{{ batchJob.item[0] }} sur {{ batchJob.item[1] }}</template><template v-else>{{ batchLabel }}</template></span></button>
-      <button class="mode-switch" title="L'assistant pas à pas, une question à la fois. Le projet ouvert est conservé." @click="toSimple"><Icon name="steps" />Passer en mode simple</button>
+      <button class="mode-switch" title="L'assistant pas à pas, une question à la fois. Le projet ouvert est conservé." data-to-simple @click="toSimple"><Icon name="steps" /><span class="top-long">Passer en mode simple</span><span class="top-short" aria-hidden="true">Mode simple</span></button>
     </header>
 
     <Transition name="toast">
@@ -647,6 +649,31 @@ onBeforeUnmount(() => {
 @media (max-width: 1420px) {
   .batch-btn:not(.on) .batch-btn-label, .batch-btn.on .batch-btn-long { display: none; }
   .batch-btn:not(.on) { width: 32px; padding: 0; }
+}
+/* En-tête replié sous 1 100 px de large : les étapes gardent leur numéro, « Ouvrir… » et
+   « Ajouter un clip… » leur icône (le nom reste lu par les lecteurs d'écran, l'infobulle le
+   montre), « Passer en mode simple » devient « Mode simple ». Tous les boutons restent dans la
+   fenêtre jusqu'à 750 px de large. */
+/* Fenêtre basse (petit écran, zoom à 200 %…) : la vidéo garde une hauteur utile, jamais 0 × 0 ;
+   la colonne de gauche défile pour atteindre la barre « Montage » et la timeline. */
+@media (max-height: 700px) {
+  .work > .left:not(.portrait) { overflow-y: auto; }
+  .work > .left:not(.portrait) > .player { flex: 1 0 auto; }
+  .work > .left:not(.portrait) .stage { flex: 1 0 180px; min-height: 180px; }
+}
+.top-short { display: none; }
+@media (max-width: 1100px) {
+  .top .step-label, .top .top-label, .top .top-long { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+  .top .top-short { display: inline; }
+  .top .top-btn { width: 32px; padding: 0; }
+  .top .step { padding: 0 6px; }
+  .top .step + .step { margin-left: 8px; }
+  .top .step + .step::before { left: -7px; width: 6px; }
+  .top { gap: 6px; padding: 0 10px; }
+  .top .mode-switch { margin-left: 0; padding: 0 7px; }
+  /* barre « Lecture » : le minutage n'est jamais recouvert, le volume passe à la ligne s'il le faut */
+  .left .transport { flex-wrap: wrap; row-gap: 6px; }
+  .left .transport .timecode { flex: 1 0 auto; }
 }
 .welcome .welcome-job { align-self: stretch; text-align: left; }
 .welcome .welcome-batch { height: 32px; color: var(--dim); }
