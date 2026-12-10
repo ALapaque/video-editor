@@ -270,12 +270,14 @@ avancé.
 
 ## 4. Le mode avancé
 
-<!-- À RELIRE : sur les petites fenêtres, l'en-tête du mode avancé va être replié ; vérifier
-que les boutons cités ici (étapes, « Passer en mode simple », aide, annuler / rétablir) se
-trouvent toujours où ce texte le dit. -->
-En haut de la fenêtre, quatre étapes : **Montage, Analyse, Vérification, Export**. Juste
-au-dessus de la vidéo, une ligne dit quoi faire maintenant et propose le bouton de l'action
-suivante. Ce guide ne bloque rien : vous pouvez cliquer n'importe quelle étape à tout moment.
+En haut de la fenêtre, quatre étapes : **Montage, Analyse, Vérification, Export**. À leur
+droite : annuler / rétablir (flèches), l'aide (« i »), les raccourcis clavier (« ? »),
+« Ouvrir… », « Ajouter un clip… », la file d'attente et « Passer en mode simple ». Sur une
+fenêtre de moins de 1 100 pixels de large, l'en-tête se replie : les étapes ne gardent que
+leur numéro, « Ouvrir » et « Ajouter un clip » n'affichent que leur icône (leur nom apparaît
+en survolant), et « Passer en mode simple » devient « Mode simple ». Juste au-dessus de la
+vidéo, une ligne dit quoi faire maintenant et propose le bouton de l'action suivante. Ce
+guide ne bloque rien : vous pouvez cliquer n'importe quelle étape à tout moment.
 
 > [Capture à ajouter : `guide/avance-ecran.png` — le mode avancé, avec les quatre étapes, la
 > vidéo, la timeline et l'onglet « Flous ».]
@@ -395,17 +397,22 @@ Onglet « Réglages ». La partie « Flou » s'applique sans rien réanalyser. L
 
 ## 5. Lecture et réglages de lecture
 
-<!-- À RELIRE : les raccourcis clavier vont être retouchés ; vérifier ce tableau contre la
-fenêtre des raccourcis (« ? ») de l'interface définitive. -->
-
 | Action | Souris | Clavier |
 |---|---|---|
 | Lecture / pause | bouton de lecture | Espace |
 | Image précédente / suivante | | ← et → |
 | Reculer / avancer d'une seconde | | Maj + ← et Maj + → |
+| Aller au début / à la fin du montage | | Début et Fin |
+| Voir le flou / voir les contours | | V |
 | Annuler / rétablir | flèches en haut | Ctrl+Z / Ctrl+Y (Cmd+Z / Maj+Cmd+Z sur Mac) |
 | Zoomer sur la vidéo | molette sur la vidéo | + et −, 0 pour revenir |
+| Fermer une fenêtre, annuler un tracé | croix de la fenêtre | Échap |
 | Voir tous les raccourcis | bouton « ? » | ? |
+
+Ces touches marchent tant que le curseur n'est pas dans un champ de saisie ; l'image de la
+vidéo se rejoint aussi avec la touche Tab. Dans la fenêtre de choix des fichiers, les flèches
+parcourent la liste, Entrée ouvre le dossier ou choisit le fichier, Retour arrière remonte
+d'un dossier.
 
 Les **réglages de lecture** (roue dentée en bas à droite de la vidéo en mode simple, barre
 « Lecture » sous la vidéo en mode avancé) changent seulement ce que vous voyez, jamais la vidéo
