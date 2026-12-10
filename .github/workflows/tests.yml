@@ -23,8 +23,8 @@ jobs:
   moteur:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync
       # Dossier des modèles commun à toute la session de test (lu par models_dir() via
       # FLOUTO_MODELS) : c'est lui qui est mis en cache. « ~ » n'est pas développé dans
@@ -32,7 +32,7 @@ jobs:
       - name: Dossier des modèles
         run: echo "FLOUTO_MODELS=$HOME/.flouto/models" >> "$GITHUB_ENV"
       # Les tests téléchargent quelques modèles (dont celui du contour précis, 155 Mo) : on les garde.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.flouto/models
           key: modeles-${{ hashFiles('src/flouto/models.py', 'src/flouto/contour.py', 'tests/test_vraie_detection.py') }}
@@ -53,14 +53,14 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync
       # Chemin natif du système (sous Windows, « $HOME » de bash donnerait /c/Users/…, que
       # Python ne comprend pas) : le même dossier que « ~/.flouto/models » du cache.
       - name: Dossier des modèles
         run: echo "FLOUTO_MODELS=$(uv run python -c 'import pathlib; print(pathlib.Path.home() / ".flouto" / "models")')" >> "$GITHUB_ENV"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.flouto/models
           key: modeles-${{ runner.os }}-${{ hashFiles('src/flouto/models.py', 'src/flouto/contour.py', 'tests/test_vraie_detection.py') }}
@@ -69,8 +69,8 @@ jobs:
   interface:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci
@@ -95,10 +95,10 @@ jobs:
   parcours:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci
@@ -129,8 +129,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
       - name: Moteur autonome (PyInstaller)
         run: |
           uv sync --no-dev
@@ -154,14 +154,14 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Bibliothèques système de Tauri
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
