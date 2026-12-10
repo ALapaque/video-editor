@@ -1587,7 +1587,7 @@ onBeforeUnmount(() => {
             <!-- « Posez vos flous » : lecture libre ; pendant le tracé, le curseur ; pendant le réglage, la barre du flou -->
             <div v-if="hstep === 'watch'" class="wiz-controls">
               <button class="wiz-play" data-hand-play @click="toggle"><Icon :name="state.playing ? 'pause' : 'play'" />{{ state.playing ? "Pause" : "Lecture" }}</button>
-              <button class="wiz-rewind" data-rewind title="Revenir 5 secondes en arrière" aria-label="Revenir 5 secondes en arrière" @click="rewind"><Icon name="stepBack" />5 s</button>
+              <button class="wiz-rewind" data-rewind title="Revenir 5 secondes en arrière" aria-label="Revenir 5 s en arrière" @click="rewind"><Icon name="stepBack" />5 s</button>
               <WizTime kind="slider" @seek="seekTime" />
               <span class="wiz-speed" role="group" aria-label="Vitesse de lecture">
                 <span class="dim">Vitesse</span>
@@ -1618,7 +1618,7 @@ onBeforeUnmount(() => {
             <!-- relecture : lecture, retour de 5 s, avancement, vitesse (2× par défaut) -->
             <div class="wiz-controls">
               <button class="wiz-play" @click="toggle"><Icon :name="state.playing ? 'pause' : 'play'" />{{ state.playing ? "Pause" : "Lecture" }}</button>
-              <button class="wiz-rewind" data-rewind title="Revenir 5 secondes en arrière" aria-label="Revenir 5 secondes en arrière" @click="rewind"><Icon name="stepBack" />5 s</button>
+              <button class="wiz-rewind" data-rewind title="Revenir 5 secondes en arrière" aria-label="Revenir 5 s en arrière" @click="rewind"><Icon name="stepBack" />5 s</button>
               <WizTime kind="bar" />
               <span class="wiz-speed" role="group" aria-label="Vitesse de lecture">
                 <span class="dim">Vitesse</span>
@@ -2353,7 +2353,7 @@ onBeforeUnmount(() => {
     <Transition name="modal">
       <div v-if="dropAsk" class="modal" @pointerdown.self="dropAsk = ''">
         <div ref="dropBox" class="dialog wiz-drop" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="wiz-drop-title">
-          <h3 id="wiz-drop-title"><Icon name="film" :size="18" />Ouvrir cette vidéo ?</h3>
+          <h2 id="wiz-drop-title"><Icon name="film" :size="18" />Ouvrir cette vidéo ?</h2>
           <p><strong>{{ fileName(dropAsk) }}</strong></p>
           <p>La vidéo en cours est enregistrée telle qu'elle est : vous la retrouverez dans vos vidéos récentes.</p>
           <div class="row end">

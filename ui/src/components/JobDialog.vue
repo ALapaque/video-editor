@@ -153,7 +153,7 @@ watch(running, () => void nextTick(refocus)); // passage à l'écran de résulta
     <div ref="box" class="dialog job-dialog" role="dialog" aria-modal="true" aria-labelledby="job-title" tabindex="-1">
       <!-- Traitement en cours -->
       <template v-if="running">
-        <h3 id="job-title"><span class="spinner"></span>{{ title }}</h3>
+        <h2 id="job-title"><span class="spinner"></span>{{ title }}</h2>
         <p class="job-phase">{{ phase }}</p>
         <div class="job-big" role="status" aria-live="off">
           <span class="job-percent mono">{{ percent }}<small> %</small></span>
@@ -179,7 +179,7 @@ watch(running, () => void nextTick(refocus)); // passage à l'écran de résulta
 
       <!-- Résultat -->
       <template v-else>
-        <h3 id="job-title" :class="found ? 'error' : j.state"><Icon :name="j.state === 'done' && !found ? 'check' : 'alert'" :size="18" />{{ resultTitle }}</h3>
+        <h2 id="job-title" :class="found ? 'error' : j.state"><Icon :name="j.state === 'done' && !found ? 'check' : 'alert'" :size="18" />{{ resultTitle }}</h2>
         <div class="job-result" :class="j.state">
           <p v-for="l in lines" :key="l">{{ l }}</p>
           <p v-if="outputPath" class="job-path mono" tabindex="0">{{ outputPath }}</p>

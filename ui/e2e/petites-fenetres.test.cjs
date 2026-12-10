@@ -75,3 +75,31 @@ test("K2 (simple, 800 × 600) : l'assistant reste entier : bouton principal et c
     await engine.stop();
   }
 });
+
+test("K2 (advanced, 750 × 450) : « Flous en cours de chargement… » et la consigne de l'outil ne se recouvrent pas et restent dans l'image", { timeout: 60000 }, async () => {
+  const engine = await startEngine();
+  let ui;
+  try {
+    ui = await openUi(engine, { mode: "advanced", width: 750, height: 450 });
+    const { page } = ui;
+    await page.route("**/api/zones?**", () => {}); // réponses retenues : les flous restent inconnus
+    await page.reload();
+    await page.locator('[data-entry="sweep"]').waitFor({ timeout: 30000 });
+    await until(async () => (await page.locator("[role=dialog]").count()) === 0, "la fenêtre de progression de l'aperçu est fermée", 30000);
+    await page.locator(".tabs button", { hasText: "Flous" }).click();
+    await page.getByRole("button", { name: "Ajouter un flou" }).click();
+    const note = page.locator("[data-zones-note]");
+    const hint = page.locator(".frame .hint");
+    await until(async () => (await note.count()) && (await hint.count()), "la mention et la consigne sont affichées");
+    const [a, b, frame] = [await note.boundingBox(), await hint.boundingBox(), await page.locator(".frame").first().boundingBox()];
+    const apart = a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5 || a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5;
+    assert.ok(apart, `la mention ${JSON.stringify(a)} et la consigne ${JSON.stringify(b)} se recouvrent`);
+    for (const [name, box] of [["mention", a], ["consigne", b]]) {
+      assert.ok(box.x >= frame.x - 0.5 && box.x + box.width <= frame.x + frame.width + 0.5, `${name} dans la largeur de l'image`);
+    }
+    await page.keyboard.press("Escape");
+  } finally {
+    await ui?.close();
+    await engine.stop();
+  }
+});

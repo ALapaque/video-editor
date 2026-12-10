@@ -397,7 +397,7 @@ async function confirmProfile(): Promise<void> {
           <span v-else>{{ ignoreZones.length > 1 ? "À ces endroits" : "À cet endroit" }}, le logiciel ne pose plus de flou dans ce clip, même après une nouvelle analyse. <strong>Un visage ou une plaque qui s'y tiendrait ne sera pas flouté.</strong></span>
         </p>
         <template v-if="ignoreZones.length">
-          <h4 class="plain">Endroits jamais floutés</h4>
+          <h2 class="plain">Endroits jamais floutés</h2>
           <ul class="list ignores" @mouseleave="panels.ignoreHover = null">
             <li v-for="(z, i) in ignoreZones" :key="z.box.join()" :class="{ here: panels.ignoreHover === i }" @mouseenter="panels.ignoreHover = i">
               <i class="sw sw-ignore" aria-hidden="true"></i>
@@ -410,7 +410,7 @@ async function confirmProfile(): Promise<void> {
           </ul>
         </template>
         <template v-if="objects.length">
-          <h4 class="plain">Objets suivis</h4>
+          <h2 class="plain">Objets suivis</h2>
           <ul class="list objects">
             <li v-for="o in objects" :key="o.name">
               <span class="dot dash"></span>
@@ -435,7 +435,7 @@ async function confirmProfile(): Promise<void> {
             </li>
           </ul>
         </template>
-        <h4 class="plain">Flous de cette image</h4>
+        <h2 class="plain">Flous de cette image</h2>
         <div v-if="tracksHere.length" class="joined kind-filter" role="group" aria-label="Type de flou à afficher">
           <button
             v-for="f in kindFilters" :key="f.id" class="small" :class="{ on: filter === f.id }" :aria-pressed="filter === f.id"
@@ -532,7 +532,7 @@ async function confirmProfile(): Promise<void> {
         </div>
 
         <template v-if="mutesList.length">
-          <h4>Son coupé</h4>
+          <h2>Son coupé</h2>
           <ul class="list mutes">
             <li v-for="m in mutesList" :key="m.index">
               <Icon name="volumeOff" />
@@ -545,7 +545,7 @@ async function confirmProfile(): Promise<void> {
 
       <section v-else key="settings" class="pane settings">
         <!-- ce que le logiciel floute tout seul : visages, plaques, ou rien (tout se pose à la main) -->
-        <h4>Flous automatiques</h4>
+        <h2>Flous automatiques</h2>
         <p class="help">Ce que le logiciel cherche et floute tout seul pendant l'analyse.</p>
         <label>Visages <input type="checkbox" data-auto="face" :checked="shownKinds.includes('face')" :disabled="busy" @change="toggleKind('face', ($event.target as HTMLInputElement).checked)" /></label>
         <label>Plaques <input type="checkbox" data-auto="plate" :checked="shownKinds.includes('plate')" :disabled="busy" @change="toggleKind('plate', ($event.target as HTMLInputElement).checked)" /></label>
@@ -562,7 +562,7 @@ async function confirmProfile(): Promise<void> {
         </p>
         <button v-else class="wrap" data-auto-off :disabled="busy" title="Plus rien n'est cherché automatiquement : seul ce que vous entourez est flouté. Évite les flous posés à tort (arbre, reflet…)." @click="toggleKind('none', false)">Aucun : je pose tout à la main</button>
 
-        <h4>Flou</h4>
+        <h2>Flou</h2>
         <p class="help">Appliqué au prochain export, sans refaire l'analyse.</p>
         <label>Type de flou
           <select v-model="blur.style" @change="saveBlur"><option value="pixelate">mosaïque lissée</option><option value="solid">aplat de couleur</option></select>
@@ -590,7 +590,7 @@ async function confirmProfile(): Promise<void> {
           <p id="confirm-help" class="help">Un objet douteux que le logiciel ne retrouve pas en le revoyant de plus près n'est pas flouté (arbre, reflet…). Il reste dans la liste des non floutés.</p>
         </template>
 
-        <h4>Ce qui est flouté</h4>
+        <h2>Ce qui est flouté</h2>
         <div class="slider-row sens">
           <label for="sensitivity" class="sens-ends"><span>Moins de faux flous</span><span aria-hidden="true">↔</span><span>Moins de risques</span></label>
           <input
@@ -620,7 +620,7 @@ async function confirmProfile(): Promise<void> {
           </template>
         </div>
         <template v-if="project?.mismatch">
-          <h4>Clips de formats différents</h4>
+          <h2>Clips de formats différents</h2>
           <label>Aligner sur
             <select :value="project.conform" @change="send('PUT', '/api/settings', { conform: ($event.target as HTMLSelectElement).value })">
               <option value="" disabled>à choisir</option>
@@ -631,14 +631,14 @@ async function confirmProfile(): Promise<void> {
         </template>
         <!-- objets suivis (compteur, téléphone…) : le logiciel les cherche-t-il seul après une coupure ? -->
         <template v-if="project?.settings.blur.dash_reacquire !== undefined">
-          <h4>Objets suivis</h4>
+          <h2>Objets suivis</h2>
           <label>Rechercher l'objet tout seul après une coupure <input v-model="blur.dash_reacquire" type="checkbox" data-reacquire aria-describedby="reacquire-help" :disabled="busy" @change="saveBlur" /></label>
           <p id="reacquire-help" class="help">
             <strong>Décoché (conseillé)</strong> : quand l'objet suivi disparaît ou après un changement de plan, le flou s'arrête et une alerte vous demande de le remontrer.
             <strong>Coché</strong> : le logiciel essaie de le retrouver tout seul, mais il peut se tromper d'objet (un rétroviseur pris pour le compteur). Les morceaux retrouvés ainsi sont marqués « retrouvé par le logiciel » dans la liste des flous. S'applique aux prochains suivis.
           </p>
         </template>
-        <h4>Analyse</h4>
+        <h2>Analyse</h2>
         <PresetChoice />
 
         <div class="fold expert" :class="{ open: expert }">
@@ -662,7 +662,7 @@ async function confirmProfile(): Promise<void> {
               <input id="min-hits" v-model.number="minScore.hits" type="range" min="1" max="8" step="1" :disabled="busy" @input="setMinScore" />
             </div>
             <p class="help">Un objet n'est flouté que s'il atteint ce score minimal sur ce nombre d'images (une seule suffit s'il est très net). Les faux flous clignotent ; les vrais visages et plaques restent à l'écran. Plus haut : moins de faux flous, mais un vrai visage aperçu très brièvement peut être manqué.</p>
-            <h5>Détection</h5>
+            <h3>Détection</h3>
             <label>Modèle de visages
               <select v-model="analysis.face_model"><option v-for="m in faceModels" :key="m">{{ m }}</option></select>
             </label>
@@ -686,7 +686,7 @@ async function confirmProfile(): Promise<void> {
           </div>
         </div>
 
-        <h4>Profil « ma moto »</h4>
+        <h2>Profil « ma moto »</h2>
         <p class="help">Le profil garde les réglages de ce projet et l'aspect de vos objets suivis (compteur, téléphone…), pour les retrouver dans vos prochaines vidéos.</p>
         <div v-if="profile" class="profile-card">
           <Icon name="user" :size="18" />
@@ -733,7 +733,7 @@ async function confirmProfile(): Promise<void> {
 .fold.expert { padding-top: 6px; border-top: 1px solid var(--line); }
 .fold.expert .fold-head { margin-left: -6px; font-weight: 600; }
 .expert-body { display: flex; flex-direction: column; gap: 9px; animation: fade-in var(--m-panel) var(--ease); }
-.expert-body h5 { margin: 6px 0 0; font-size: .9643rem; font-weight: 650; color: var(--text); }
+.expert-body h3 { margin: 6px 0 0; font-size: .9643rem; font-weight: 650; color: var(--text); }
 /* régler d'après mes corrections : la proposition, en clair */
 .tune-ask p[title] { cursor: help; }
 .tune-ask p.dim { color: var(--dim); }

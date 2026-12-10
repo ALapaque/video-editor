@@ -80,11 +80,11 @@ useDialog(box, { escape: () => emit("close") });
 <template>
   <div class="modal" @pointerdown.self="emit('close')">
     <div ref="box" class="dialog help-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="help-title" data-help-dialog>
-      <h3 id="help-title"><Icon name="info" :size="18" />Aide</h3>
+      <h2 id="help-title"><Icon name="info" :size="18" />Aide</h2>
       <p v-if="error" class="error">{{ error }}</p>
 
       <section class="help-part">
-        <h4>Signaler un problème</h4>
+        <h3>Signaler un problème</h3>
         <p class="dim">Le diagnostic décrit Flouto et cet ordinateur, avec la fin du journal. Il ne contient rien de vos vidéos.</p>
         <div class="row">
           <button class="primary" data-copy-diagnostic :disabled="!info" @click="copy">Copier le diagnostic</button>
@@ -99,7 +99,7 @@ useDialog(box, { escape: () => emit("close") });
       </section>
 
       <section class="help-part" data-offline>
-        <h4>Utilisation hors ligne</h4>
+        <h3>Utilisation hors ligne</h3>
         <template v-if="running && job">
           <p role="status" data-offline-running>Téléchargement des modèles… {{ percent }}&nbsp;%</p>
           <span class="bar"><span :style="{ transform: `scaleX(${percent / 100})` }"></span></span>
@@ -126,7 +126,7 @@ useDialog(box, { escape: () => emit("close") });
 <style>
 .help-dialog { width: min(560px, calc(100vw - 32px)); overflow-y: auto; }
 .help-part { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
-.help-part h4 { margin: 0; font-size: 1rem; }
+.help-part h3 { margin: 0; font-size: 1rem; }
 .help-part p { margin: 0; line-height: 1.45; }
 .help-part .row { flex-wrap: wrap; }
 .help-note { font-size: .9643rem; color: var(--dim); word-break: break-word; }

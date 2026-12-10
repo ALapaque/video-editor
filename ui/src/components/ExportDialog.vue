@@ -102,7 +102,7 @@ useDialog(box, { escape: () => emit("close") });
 <template>
   <div class="modal" @pointerdown.self="emit('close')">
     <div ref="box" class="dialog export-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="export-title">
-      <h3 id="export-title"><Icon name="export" :size="18" />Exporter la vidéo</h3>
+      <h2 id="export-title"><Icon name="export" :size="18" />Exporter la vidéo</h2>
       <p v-if="p.problem" class="error">{{ p.problem }}</p>
       <div v-if="!allClear" class="unchecked">
         <p><Icon name="alert" /><span><strong>Avant d'exporter, il reste :</strong></span></p>

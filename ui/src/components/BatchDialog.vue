@@ -227,7 +227,7 @@ onBeforeUnmount(() => {
     <div ref="box" class="dialog batch" :data-view="view" role="dialog" aria-modal="true" aria-labelledby="batch-title" tabindex="-1">
       <!-- La file en cours -->
       <template v-if="view === 'running'">
-        <h3 id="batch-title"><span class="spinner"></span>Analyse de plusieurs vidéos</h3>
+        <h2 id="batch-title"><span class="spinner"></span>Analyse de plusieurs vidéos</h2>
         <p class="batch-item" data-item role="status">{{ batchItemText }}</p>
         <div class="job-big" aria-live="off">
           <span class="job-percent mono">{{ batchPercent }}<small> %</small></span>
@@ -261,7 +261,7 @@ onBeforeUnmount(() => {
 
       <!-- Le résultat : il reste affiché jusqu'à « Nouvelle file » -->
       <template v-else-if="view === 'result' && batch.last">
-        <h3 id="batch-title" :class="allOk ? 'done' : 'partial'"><Icon :name="allOk ? 'check' : 'alert'" :size="18" />{{ resultTitle }}</h3>
+        <h2 id="batch-title" :class="allOk ? 'done' : 'partial'"><Icon :name="allOk ? 'check' : 'alert'" :size="18" />{{ resultTitle }}</h2>
         <p v-if="resultLead" class="batch-lead">{{ resultLead }}</p>
         <div v-if="batch.last.state === 'error'" class="job-result error"><p>{{ batch.last.message }}</p></div>
         <ul v-if="batch.last.results.length || skipped.count" class="batch-list results" aria-label="Résultat de chaque vidéo">
@@ -293,7 +293,7 @@ onBeforeUnmount(() => {
 
       <!-- La liste à préparer -->
       <template v-else>
-        <h3 id="batch-title"><Icon name="layers" :size="18" />Analyser plusieurs vidéos</h3>
+        <h2 id="batch-title"><Icon name="layers" :size="18" />Analyser plusieurs vidéos</h2>
         <p>Le logiciel analyse vos vidéos l'une après l'autre, sans vous. Lancez la file le soir : le matin, il ne reste qu'à les vérifier.</p>
         <ul v-if="batch.paths.length" class="batch-list" aria-label="Vidéos à analyser">
           <li v-for="(path, i) in batch.paths" :key="path">
@@ -353,8 +353,8 @@ onBeforeUnmount(() => {
 .batch { width: min(620px, 92vw); gap: 13px; font-size: 1rem; overflow-y: auto; }
 .batch:focus { outline: none; }
 .batch > p { line-height: 1.5; }
-.batch h3.done .icon { color: var(--face); }
-.batch h3 .spinner { margin-right: 1px; }
+.batch h2.done .icon { color: var(--face); }
+.batch h2 .spinner { margin-right: 1px; }
 .batch-item { margin-top: -4px; color: var(--text) !important; font-size: 1.1429rem; font-weight: 600; overflow-wrap: anywhere; }
 .batch-phase, .batch-lead { margin-top: -4px; }
 .batch-list { flex: none; margin: 0; padding: 4px; list-style: none; max-height: 34vh; overflow-y: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }

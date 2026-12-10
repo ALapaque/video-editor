@@ -71,7 +71,7 @@ useDialog(box, { open: () => !!open.value, escape: close });
   <div v-if="open" class="modal recap-modal" @pointerdown.self="close">
     <div ref="box" class="dialog recap-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="recap-title" :data-recap-detail="open">
       <template v-if="open === 'removed'">
-        <h3 id="recap-title"><Icon name="close" :size="18" />Flous retirés à la main</h3>
+        <h2 id="recap-title"><Icon name="close" :size="18" />Flous retirés à la main</h2>
         <p>Le logiciel les avait posés ; vous les avez retirés. Ils ne seront pas dans la vidéo.</p>
         <ul class="recap-items">
           <li v-for="x in removedList.slice(0, 60)" :key="`${x.clip}:${x.track.id}`">
@@ -87,7 +87,7 @@ useDialog(box, { open: () => !!open.value, escape: close });
         </div>
       </template>
       <template v-else-if="open === 'unblurred'">
-        <h3 id="recap-title"><Icon name="eye" :size="18" />Vus mais non floutés</h3>
+        <h2 id="recap-title"><Icon name="eye" :size="18" />Vus mais non floutés</h2>
         <p>Le logiciel n'en était pas assez sûr. {{ plausibleItems.length ? "Les plus probables d'abord : flouter, ou dire que ce n'est rien." : "" }}</p>
         <ul class="recap-items">
           <li v-for="x in plausibleItems" :key="x.key" :data-doubt="x.track.id">
@@ -104,7 +104,7 @@ useDialog(box, { open: () => !!open.value, escape: close });
         </div>
       </template>
       <template v-else>
-        <h3 id="recap-title"><Icon name="ban" :size="18" />Zones jamais floutées</h3>
+        <h2 id="recap-title"><Icon name="ban" :size="18" />Zones jamais floutées</h2>
         <p>À ces endroits de l'image, le logiciel ne floute rien, même un vrai visage ou une vraie plaque.</p>
         <ul class="recap-items">
           <li v-for="z in zoneList" :key="`${z.clip}:${z.index}`" data-zone>

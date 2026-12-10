@@ -1206,11 +1206,6 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
             ref="canvas" tabindex="0" role="img" data-frame :aria-label="FRAME_LABEL" :data-dropped="state.showDropped ? droppedCount : undefined"
             @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp" @pointerleave="pointerLeave" @auxclick.prevent
           ></canvas>
-          <!-- flous de cette image pas encore connus : ne pas laisser croire qu'il n'y en a aucun -->
-          <div v-if="clip.proxy && zonesNote" class="zones-note" role="status" :data-zones-note="zonesNote">
-            <template v-if="zonesNote === 'loading'"><span class="spinner small"></span>Flous en cours de chargement…</template>
-            <template v-else><Icon name="alert" :size="14" />Aperçu des flous indisponible</template>
-          </div>
           <div v-if="!clip.proxy" class="veil"><span class="spinner"></span>Préparation de l'aperçu de ce clip…</div>
           <!-- assistant : pas de barre de commandes, la capture apparaît au survol dans le coin de l'image -->
           <button
@@ -1247,6 +1242,14 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
               <Icon name="zoom" :size="14" />Image entière<span class="mono">{{ zoomText }}</span>
             </button>
           </Transition>
+          <!-- en haut au centre de l'image : la mention des flous et la consigne de l'outil, l'une sous
+               l'autre (jamais l'une sur l'autre), sans dépasser de l'image -->
+          <div class="frame-notes">
+          <!-- flous de cette image pas encore connus : ne pas laisser croire qu'il n'y en a aucun -->
+          <div v-if="clip.proxy && zonesNote" class="zones-note" role="status" :data-zones-note="zonesNote">
+            <template v-if="zonesNote === 'loading'"><span class="spinner small"></span>Flous en cours de chargement…</template>
+            <template v-else><Icon name="alert" :size="14" />Aperçu des flous indisponible</template>
+          </div>
           <Transition name="hint">
             <div v-if="state.tool !== 'none' && simple" class="hint tool">{{ state.toolHint || (state.tool === "dash" ? "Entourez l'objet avec la souris" : "Entourez avec la souris ce qui doit être flouté") }}</div>
             <div v-else-if="state.tool !== 'none'" class="hint tool">
@@ -1255,6 +1258,7 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
             <div v-else-if="review.sub === 'extra'" class="hint tool">{{ simple ? "Cliquez sur le flou à retirer" : "Cliquez le flou à retirer — Échap pour annuler" }}</div>
             <div v-else-if="exactLoading && exact && !state.playing" class="hint"><span class="spinner small"></span>Chargement de l'image exacte…</div>
           </Transition>
+          </div>
         </div>
       </template>
       <div v-else class="empty">
@@ -1431,10 +1435,16 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
   background: rgba(13, 14, 16, .88); border: 1px solid var(--accent-line); border-radius: 999px; font-size: 1rem; white-space: nowrap;
 }
 .hidden-chip .icon { color: var(--accent); }
+.frame-notes {
+  position: absolute; z-index: 2; left: 50%; top: 10px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px;
+  width: max-content; max-width: calc(100% - 20px); pointer-events: none;
+}
+.frame-notes .hint { position: static; transform: none; max-width: 100%; white-space: normal; text-align: center; }
+.frame-notes .hint-enter-from, .frame-notes .hint-leave-to { transform: translateY(-4px); }
 .zones-note {
-  position: absolute; z-index: 2; left: 50%; top: 10px; transform: translateX(-50%); display: flex; align-items: center; gap: 7px;
-  height: 28px; padding: 0 11px; max-width: calc(100% - 20px); pointer-events: none;
-  background: rgba(13, 14, 16, .82); border: 1px solid var(--line-strong); border-radius: 999px; font-size: .9643rem; white-space: nowrap;
+  display: flex; align-items: center; gap: 7px;
+  min-height: 28px; padding: 0 11px; max-width: 100%; pointer-events: none; text-align: center;
+  background: rgba(13, 14, 16, .82); border: 1px solid var(--line-strong); border-radius: 999px; font-size: .9643rem; white-space: normal;
 }
 .zones-note .icon { color: var(--accent); }
 .hidden-chip button.small { height: 24px; padding: 0 10px; border-radius: 999px; font-size: .9643rem; }

@@ -141,7 +141,7 @@ test("K2 (advanced) : dialogue d'export : focus à l'ouverture, Tab retenu, la p
     await until(async () => ((await focused(page)).dialog ?? "").includes("export-dialog"), "le focus est dans le dialogue");
     await trapped(page, "export-dialog");
     // derrière le dialogue, Espace ne lance pas la lecture
-    await page.locator(".export-dialog h3").click(); // focus sur rien de particulier dans le dialogue
+    await page.locator(".export-dialog h2").click(); // focus sur rien de particulier dans le dialogue
     await page.keyboard.press("Space");
     assert.equal(await page.evaluate(() => document.querySelector(".frame video").paused), true, "la vidéo reste en pause derrière le dialogue");
     await page.keyboard.press("Escape");

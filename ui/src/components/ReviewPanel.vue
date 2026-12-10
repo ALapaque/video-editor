@@ -123,7 +123,7 @@ function addBlur(): void {
     <FoundBar @seek="seeFound" />
     <!-- Écran de choix -->
     <template v-if="review.mode === 'home'">
-      <h4>{{ manualOnly ? "Vos flous" : "Vérifier le floutage" }}</h4>
+      <h2>{{ manualOnly ? "Vos flous" : "Vérifier le floutage" }}</h2>
       <p v-if="manualOnly" class="note warn" data-manual-note><Icon name="alert" /><span>{{ MANUAL_WARNING }}</span></p>
       <p v-else class="help" data-sure-note>Tout ce dont le logiciel est sûr est flouté{{ almostItems.length ? ` ; ${almostItems.length > 1 ? `${almostItems.length} détections moins sûres ne le sont pas` : "1 détection moins sûre ne l'est pas"}` : "" }}. Il vous reste à regarder la vidéo une fois.</p>
       <p v-if="needsAnalysis && !busy" class="note warn"><Icon name="alert" />L'analyse n'est pas à jour : lancez-la d'abord, sinon des passages sortiraient sans flou.</p>
@@ -191,7 +191,7 @@ function addBlur(): void {
     <!-- Un passage à la fois -->
     <template v-else-if="review.mode === 'queue'">
       <div class="guided-head">
-        <h4>{{ review.scope === "doubt" ? "Alertes" : "Signalements" }}</h4>
+        <h2>{{ review.scope === "doubt" ? "Alertes" : "Signalements" }}</h2>
         <button class="quiet small" title="Revenir au choix du mode de vérification" @click="leave"><Icon name="close" :size="14" />Quitter</button>
       </div>
       <div v-if="review.scope === 'doubt'" class="progress" :title="`${doubtDone} regardées sur ${doubtEntries.length}`">
@@ -334,7 +334,7 @@ function addBlur(): void {
     <!-- Relecture -->
     <template v-else-if="review.mode === 'sweep'">
       <div class="guided-head">
-        <h4>Relecture</h4>
+        <h2>Relecture</h2>
         <button class="quiet small" title="Revenir au choix de la vérification" @click="leave"><Icon name="close" :size="14" />Quitter</button>
       </div>
       <ul class="rules sweep-rules">
@@ -372,7 +372,7 @@ function addBlur(): void {
 
     <!-- Bilan : ce qui reste vraiment avant d'exporter -->
     <template v-else>
-      <h4>Bilan</h4>
+      <h2>Bilan</h2>
       <div class="card result">
         <p v-if="allClear" class="result-line"><Icon name="check" :size="18" /><span><strong>Relecture faite :</strong> vous pouvez exporter.</span></p>
         <template v-else>

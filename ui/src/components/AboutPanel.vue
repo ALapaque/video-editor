@@ -42,7 +42,7 @@ async function copySource(): Promise<void> {
 
 <template>
   <section class="help-part" data-about>
-    <h4>À propos</h4>
+    <h3>À propos</h3>
     <p v-if="error" class="error">{{ error }}</p>
     <template v-if="about">
       <p data-about-version>

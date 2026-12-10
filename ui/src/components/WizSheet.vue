@@ -95,8 +95,7 @@ async function putBack(): Promise<void> {
     <ul class="sheet-grid" :aria-label="everything ? 'Tous les flous' : 'Les flous qui se voient le plus'">
       <li v-for="item in shown" :key="item.key">
         <button
-          class="sheet-item" :class="{ picked: picked.has(item.key) }" :aria-pressed="picked.has(item.key)" :disabled="working"
-          :aria-label="`${blurName(item.track)} à ${clock(item.at)}, pendant ${lasts(item.track)}${picked.has(item.key) ? ', choisi pour être retiré' : ''}`" @click="toggle(item)"
+          class="sheet-item" :class="{ picked: picked.has(item.key) }" :aria-pressed="picked.has(item.key)" :disabled="working" @click="toggle(item)"
         >
           <WizThumb :src="url(item)" alt="" />
           <span class="sheet-caption"><span>{{ blurName(item.track) }}</span><span class="mono">{{ clock(item.at) }}</span></span>

@@ -59,7 +59,7 @@ async function recreate(): Promise<void> {
     <FilePicker v-if="picking" :title="`Où est « ${clip.name} » ?`" :start="start" :simple="props.simple" @pick="picked" @close="picking = false" />
     <div v-if="asking" class="modal" @pointerdown.self="asking = false">
       <div ref="askBox" class="dialog" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="recreate-title" data-recreate-ask>
-        <h3 id="recreate-title"><Icon name="alert" :size="18" />Recréer le projet&nbsp;?</h3>
+        <h2 id="recreate-title"><Icon name="alert" :size="18" />Recréer le projet&nbsp;?</h2>
         <p>Un projet neuf sera créé à partir des vidéos encore présentes. L'analyse et vos corrections seront à refaire.</p>
         <p class="dim">Le projet actuel est mis de côté, jamais effacé.</p>
         <div class="row end">

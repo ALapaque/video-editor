@@ -68,7 +68,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 <template>
   <div class="modal" @pointerdown.self="emit('close')">
     <div ref="box" class="dialog storage" role="dialog" aria-modal="true" aria-labelledby="storage-title" tabindex="-1">
-      <h3 id="storage-title"><Icon name="drive" :size="18" />Libérer de la place</h3>
+      <h2 id="storage-title"><Icon name="drive" :size="18" />Libérer de la place</h2>
       <p>Ces fichiers servent seulement à l'aperçu ; ils se refabriquent à la prochaine ouverture du projet. Vos vidéos ne sont jamais touchées.</p>
 
       <div v-if="loading" class="storage-state"><span class="spinner"></span>Calcul de la place occupée…</div>

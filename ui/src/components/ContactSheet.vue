@@ -255,7 +255,7 @@ onBeforeUnmount(() => {
   <div class="modal" @pointerdown.self="close">
     <div ref="box" class="dialog sheet" :class="{ almost }" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">
       <div class="sheet-head">
-        <h3 id="sheet-title"><Icon :name="almost ? 'eye' : 'grid'" :size="18" />{{ almost ? "Non floutés à regarder" : all || review.sheetFilter ? "Planche des flous" : "Flous gênants" }}</h3>
+        <h2 id="sheet-title"><Icon :name="almost ? 'eye' : 'grid'" :size="18" />{{ almost ? "Non floutés à regarder" : all || review.sheetFilter ? "Planche des flous" : "Flous gênants" }}</h2>
         <span class="joined sheet-modes" role="group" aria-label="Ce que montre la planche">
           <button class="small" :class="{ on: !almost }" :aria-pressed="!almost" @click="setMode('annoying')">Flous<span class="mono kind-count">{{ all ? sheetItems.length : annoyingItems.length }}</span></button>
           <button class="small" :class="{ on: almost }" :aria-pressed="almost" :disabled="!almostItems.length && !almost" @click="setMode('almost')">Non floutés<span class="mono kind-count">{{ almostItems.length }}</span></button>

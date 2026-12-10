@@ -420,6 +420,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="app">
     <header class="top">
+      <h1 class="sr-only">Flouto, mode avancé</h1>
       <span class="brand"><Logo /><strong>Flouto</strong></span>
       <span v-if="project" class="project" :title="project.path">{{ project.name }}</span>
       <nav v-if="project" class="steps" aria-label="Étapes">
@@ -595,7 +596,7 @@ onBeforeUnmount(() => {
     <Transition name="modal">
       <div v-if="state.pendingDash" class="modal">
         <div ref="dashBox" class="dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="dash-title">
-          <h3 id="dash-title"><Icon name="target" :size="18" />Flouter un objet</h3>
+          <h2 id="dash-title"><Icon name="target" :size="18" />Flouter un objet</h2>
           <label>Quel est cet objet ?
             <span class="row quick">
               <button v-for="n in quickNames" :key="n" type="button" class="small" :class="{ on: chosenName.toLowerCase() === n.toLowerCase() }" @click="objectName = n">{{ capital(n) }}</button>
@@ -616,7 +617,7 @@ onBeforeUnmount(() => {
     <Transition name="modal">
       <div v-if="state.pendingBlur" class="modal">
         <div ref="blurBox" class="dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="blur-title">
-          <h3 id="blur-title"><Icon name="plus" :size="18" />Ajouter un flou</h3>
+          <h2 id="blur-title"><Icon name="plus" :size="18" />Ajouter un flou</h2>
           <p>Que faire du rectangle que vous venez de tracer ?</p>
           <div class="choices">
             <button ref="followButton" class="primary" @click="blurChoice('follow')"><span>Suivre ce que j'ai entouré<small>Le flou suit ce que vous avez entouré, image par image, dans tout ce passage du montage. Il s'arrête seul à un changement de plan. À choisir pour une personne, une plaque, tout ce qui bouge dans l'image.</small></span></button>

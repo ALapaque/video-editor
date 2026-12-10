@@ -28,12 +28,16 @@ html { font-size: 87.5%; }
 html, body, #app { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); font: 1rem/1.45 var(--font); -webkit-font-smoothing: antialiased; overflow: hidden; }
 button, select, input { font: inherit; color: inherit; }
-h1, h3, h4, p { margin: 0; }
+h1, h2, h3, h4, h5, p { margin: 0; }
 .dim { color: var(--dim); }
 .mono { font-family: var(--mono); font-size: .94em; font-variant-numeric: tabular-nums; }
 .spacer { flex: 1; }
 .grow { flex: 1; min-width: 0; }
 .error { color: var(--danger); white-space: pre-wrap; }
+/* lu par les lecteurs d'écran, invisible à l'écran */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+/* compte dans un bouton choisi (fond orangé) : contraste suffisant (color-contrast) */
+button.on .kind-count { color: var(--accent-hi); }
 .icon { flex: none; display: block; }
 ::selection { background: rgba(245, 166, 35, .35); }
 * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
@@ -268,8 +272,8 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .pane-leave-active { transition: opacity 70ms linear; }
 .pane-enter-from { opacity: 0; transform: translateY(6px); }
 .pane-leave-to { opacity: 0; }
-.pane h4 { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 1rem; font-weight: 650; }
-.pane h4:first-child { margin-top: 0; padding-top: 2px; border-top: 0; }
+.pane h2 { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 1rem; font-weight: 650; }
+.pane h2:first-child { margin-top: 0; padding-top: 2px; border-top: 0; }
 .pane label { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 30px; }
 .pane label input[type="number"] { width: 84px; }
 .pane label select { max-width: 172px; }
@@ -317,7 +321,7 @@ button.small { height: 26px; padding: 0 8px; font-size: .9286rem; }
 button.wide { width: 100%; }
 button.left { align-self: flex-start; }
 kbd { margin-left: 4px; padding: 1px 5px; border: 1px solid currentColor; border-radius: 4px; font: 500 .8215rem/1.3 var(--font); opacity: .7; }
-.review-pane h4 { font-size: 1rem; }
+.review-pane h2 { font-size: 1rem; }
 .note { display: flex; gap: 8px; padding: 9px 10px; background: var(--raised); border-radius: 8px; color: var(--dim); font-size: .9286rem; line-height: 1.5; }
 .note .icon { margin-top: 1px; color: var(--faint); }
 .note.warn { background: var(--accent-soft); color: var(--text); }
@@ -328,7 +332,7 @@ kbd { margin-left: 4px; padding: 1px 5px; border: 1px solid currentColor; border
 .count { min-width: 20px; padding: 0 6px; background: rgba(0, 0, 0, .28); border-radius: 10px; font: 600 .8572rem/20px var(--mono); text-align: center; }
 button:not(.primary) .count { background: var(--press); }
 .guided-head { display: flex; align-items: center; justify-content: space-between; }
-.guided-head h4 { margin: 0; padding: 0; border: 0; }
+.guided-head h2 { margin: 0; padding: 0; border: 0; }
 .progress { display: flex; align-items: center; gap: 10px; }
 .progress .bar { flex: 1; }
 .progress-text { color: var(--dim); font-size: .9286rem; white-space: nowrap; }
@@ -377,9 +381,9 @@ button.job.done .icon { color: var(--face); }
 button.job.done.error .icon, button.job.done.cancelled .icon { color: var(--accent); }
 .job-dialog { width: min(520px, 92vw); gap: 14px; }
 .job-dialog:focus { outline: none; }
-.job-dialog h3 .spinner { margin-right: 1px; }
-.job-dialog h3.done .icon { color: var(--face); }
-.job-dialog h3.error .icon { color: var(--danger); }
+.job-dialog h2 .spinner { margin-right: 1px; }
+.job-dialog h2.done .icon { color: var(--face); }
+.job-dialog h2.error .icon { color: var(--danger); }
 .job-phase { margin-top: -6px; }
 .job-big { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
 .job-percent { font-size: 3.7143rem; font-weight: 650; line-height: 1; letter-spacing: -.03em; color: var(--text); }
@@ -397,7 +401,7 @@ button.job.done.error .icon, button.job.done.cancelled .icon { color: var(--acce
 .job-path { padding: 7px 9px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font-size: .9286rem; cursor: text; }
 
 /* --- Objets suivis, détections écartées, scores minimaux --------------------- */
-.pane h4.plain { margin-top: 4px; padding-top: 0; border-top: 0; }
+.pane h2.plain { margin-top: 4px; padding-top: 0; border-top: 0; }
 .row.pair > button { min-width: 0; padding: 0 4px; }
 .dot.off { background: transparent; border: 1px dashed #c3c9d1; }
 .fold { display: flex; flex-direction: column; gap: 7px; }
@@ -421,8 +425,8 @@ button.wrap { height: auto; min-height: 30px; padding: 6px 10px; white-space: no
 /* --- Dialogues ------------------------------------------------------------- */
 .modal { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: rgba(5, 6, 7, .68); }
 .dialog { display: flex; flex-direction: column; gap: 12px; width: min(560px, 92vw); max-height: 86vh; padding: 18px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: 0 24px 64px rgba(0, 0, 0, .5); }
-.dialog h3 { display: flex; align-items: center; gap: 9px; font-size: 1.1429rem; font-weight: 650; letter-spacing: -.01em; }
-.dialog h3 .icon { color: var(--accent); }
+.dialog h2 { display: flex; align-items: center; gap: 9px; font-size: 1.1429rem; font-weight: 650; letter-spacing: -.01em; }
+.dialog h2 .icon { color: var(--accent); }
 .dialog p { color: var(--dim); }
 .dialog p.error { color: var(--danger); }
 .dialog label { display: flex; flex-direction: column; gap: 6px; color: var(--dim); font-size: .9286rem; }
@@ -479,6 +483,9 @@ button.wrap { height: auto; min-height: 30px; padding: 6px 10px; white-space: no
 /* --- Fenêtres étroites ----------------------------------------------------- */
 @media (max-width: 1280px) {
   .side { width: 300px; }
+  /* vitesses du passage en boucle : les cinq boutons tiennent dans le panneau étroit */
+  .side .speed .joined button { min-width: 36px; padding: 0 4px; }
+  .speed { flex-wrap: wrap; row-gap: 6px; }
   .tools .total, .zoom > span { display: none; }
   .tools, .transport { gap: 8px; }
   .volume input { width: 48px; }
@@ -778,6 +785,9 @@ button.sheet-link .icon { color: var(--dim); }
 
 /* --- Export : format, extrait d'essai, relecture --- */
 .export-dialog { overflow-y: auto; }
+/* fenêtre basse : un dialogue plus haut que la fenêtre défile, ses boutons restent atteignables
+   (fin d'export avec la liste des instants, aide, progression) */
+.job-dialog, .help-dialog, .link-dialog, .recap-dialog, .picker { overflow-y: auto; }
 .dialog .preset-text { color: var(--dim); font-size: .9286rem; line-height: 1.45; }
 .dialog .fold-head { margin: -2px 0 -2px -6px; }
 .sweep-note strong { color: var(--text); font-weight: 600; }

@@ -105,7 +105,7 @@ onMounted(async () => {
 <template>
   <div class="modal" @pointerdown.self="emit('close')">
     <div ref="box" class="dialog picker" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="picker-title">
-      <h3 id="picker-title"><Icon name="folder" :size="18" />{{ title }}</h3>
+      <h2 id="picker-title"><Icon name="folder" :size="18" />{{ title }}</h2>
       <p v-if="simple && listing" class="picker-where"><span class="dim">Dossier :</span> <span class="mono">{{ listing.dir }}</span></p>
       <form v-else-if="!simple" class="row" @submit.prevent="submitTyped">
         <input v-model="typed" type="text" spellcheck="false" placeholder="Chemin d'un dossier ou d'une vidéo" aria-label="Chemin d'un dossier ou d'une vidéo" />
