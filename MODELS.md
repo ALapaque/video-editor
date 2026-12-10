@@ -10,6 +10,12 @@ autres arrivent quand la fonction qui en a besoin sert pour la première fois.
 téléchargent tous d'un coup. Les autres échanges avec Internet sont décrits dans
 [SECURITY.md](SECURITY.md).
 
+Le certificat du site est vérifié avec les autorités de certification reconnues par le système
+(trousseau de macOS, magasin de Windows), puis, si elles le refusent, avec la liste livrée dans
+Flouto (paquet `certifi`) ; il n'est jamais accepté sans vérification. Pour un dépannage, la
+variable `FLOUTO_TRUST` ne garde qu'une des deux listes : `system` ou `bundled`. Le journal du
+moteur (`flouto journal`) note chaque refus.
+
 État des vérifications : novembre 2026 ; licences des poids de plaques et de la conversion de
 SAM 2.1 revues le 9 décembre 2026. Ce document n'est pas un avis juridique.
 

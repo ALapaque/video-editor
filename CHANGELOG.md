@@ -35,6 +35,17 @@ pour essai depuis la 0.0.5.
   fichier d'origine (position GPS, date de tournage, appareil…). La date de tournage peut être
   gardée sur demande.
 
+### Le téléchargement des modèles fonctionne dans l'application installée
+
+- Sur Mac, l'application installée ne pouvait pas télécharger ses modèles de détection :
+  l'analyse échouait dès le départ avec « pas de connexion à Internet », alors que la connexion
+  marchait. Il lui manquait la liste des autorités qui permettent de vérifier le certificat
+  de sécurité des sites. Flouto se fie maintenant aux autorités reconnues par votre système,
+  comme un navigateur, et emporte en plus sa propre liste.
+- Quand un téléchargement échoue, le message dit la vraie raison : pas de connexion,
+  certificat de sécurité du site refusé (date de l'ordinateur fausse, antivirus ou réseau
+  d'entreprise qui surveille les connexions), disque plein ou dossier interdit.
+
 ### Vidéos de toutes sortes
 
 - Les vidéos de téléphone filmées debout sont redressées : analysées et enregistrées dans le

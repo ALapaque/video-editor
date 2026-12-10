@@ -122,7 +122,7 @@ s'il y retrouve un visage ou une plaque net (`--no-check` pour s'en passer), pui
 compte rendu `<vidéo>_flouto.txt` à côté d'elle (`--no-report` pour s'en passer).
 
 Autres commandes : `flouto models` télécharge d'un coup tous les modèles (utilisation hors
-ligne), `flouto journal` affiche le chemin du journal du moteur et ses dernières lignes,
+ligne ; suivi de noms de modèles, seulement ceux-là), `flouto journal` affiche le chemin du journal du moteur et ses dernières lignes,
 `flouto dataset` exporte des images d'entraînement (plaques) depuis un projet vérifié.
 `uv run flouto --help` et `uv run flouto <commande> --help` donnent toutes les options.
 

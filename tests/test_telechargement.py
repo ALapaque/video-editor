@@ -1,26 +1,43 @@
-"""Téléchargement des modèles : délai d'attente, reprise, message hors ligne, tout d'un coup.
+"""Téléchargement des modèles : délai d'attente, reprise, message hors ligne, tout d'un coup,
+certificat du site, disque plein.
 
 Un petit serveur HTTP local, lancé par le test, sert le fichier ; il sait couper la connexion
-au milieu, ignorer les requêtes `Range`, se figer ou refuser l'adresse.
+au milieu, ignorer les requêtes `Range`, se figer ou refuser l'adresse. Le même serveur en
+HTTPS, avec le certificat d'une autorité de certification jetable fabriquée par le test,
+reproduit un site dont le certificat n'est pas reconnu.
 """
 
+import errno
 import hashlib
 import os
+import shutil
 import socket
+import ssl
+import subprocess
 import sys
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
+import certifi
 import pytest
 
+from conftest import in_ci
 from flouto import cli, models
 
 PAYLOAD = os.urandom(450_000)
 SHA = hashlib.sha256(PAYLOAD).hexdigest()
 
 
+class _Quiet(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        pass  # connexion coupée ou poignée de main refusée par le client : attendu dans ces essais
+
+
 class FileServer:
-    def __init__(self):
+    def __init__(self, tls: tuple[str, str] | None = None):
         self.cuts = 0  # nombre de réponses à couper au milieu
         self.ignore_range = False
         self.hang = False
@@ -67,10 +84,16 @@ class FileServer:
                     return
                 self.wfile.write(body)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _Quiet(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
+        scheme = "http"
+        if tls:  # (certificat, clé) : le serveur parle HTTPS
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*tls)
+            self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+            scheme = "https"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/modele.onnx"
+        self.url = f"{scheme}://127.0.0.1:{self.server.server_address[1]}/modele.onnx"
 
     def close(self):
         self.release.set()
@@ -203,3 +226,304 @@ def test_prepare_offline_use_reports_failures(registry, server, capsys):
     captured = capsys.readouterr()
     assert "Relancez la commande" in captured.out
     assert "impossible de télécharger le modèle essai" in captured.err
+
+
+def test_models_command_can_be_limited_to_some_models(registry, server, capsys):
+    assert models.known() == ["essai", "groupe"]
+    assert cli.main(["models", "groupe"]) == 0
+    out = capsys.readouterr().out
+    assert "À télécharger : 1 modèle(s)" in out and "Ces modèles sont prêts." in out
+    assert [name for name, _ in models.missing()] == ["essai"]  # l'autre n'a pas été demandé
+    assert (models.models_dir() / "groupe" / "a.onnx").read_bytes() == PAYLOAD
+    assert cli.main(["models", "groupe"]) == 0
+    assert "Ces modèles sont déjà sur cet ordinateur." in capsys.readouterr().out
+
+
+def test_models_command_refuses_an_unknown_name(registry, server, capsys):
+    assert cli.main(["models", "essai", "inconnu"]) == 2
+    captured = capsys.readouterr()
+    assert "Modèle inconnu : inconnu. Choix possibles : essai, groupe." in captured.err
+    assert server.ranges == [] and len(models.missing()) == 2  # rien n'a été téléchargé
+
+
+# --- Certificat du site (connexion HTTPS) -------------------------------------------------------
+#
+# Défaut de la 0.0.8 sous macOS : le Python de l'application installée cherchait ses autorités de
+# certification dans un dossier de la machine de fabrication. Chez l'utilisateur, aucun site
+# n'était donc reconnu, et tout téléchargement échouait avec « pas de connexion à Internet ».
+# Ici, une autorité jetable que personne ne connaît joue le même rôle.
+
+_REQUEST = """[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = {name}
+[authority]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+[site]
+basicConstraints = CA:FALSE
+keyUsage = critical,digitalSignature,keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = {names}
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+"""
+
+
+@pytest.fixture(scope="module")
+def authority(tmp_path_factory):
+    """Autorité de certification jetable, certificat d'un site local signé par elle, et
+    certificat valable pour un autre site : {"ca", "site": (certificat, clé), "other": (…)}."""
+    openssl = shutil.which("openssl")
+    if not openssl:
+        if in_ci():
+            pytest.fail("commande openssl introuvable : ces essais ne doivent pas sauter en intégration continue")
+        pytest.skip("commande openssl introuvable")
+    folder = tmp_path_factory.mktemp("certificats")
+
+    def run(*args):
+        done = subprocess.run([openssl, *args], cwd=folder, capture_output=True, text=True, check=False)
+        assert done.returncode == 0, done.stderr
+
+    def request(stem, name, names="IP:127.0.0.1,DNS:localhost"):
+        (folder / f"{stem}.cnf").write_text(_REQUEST.format(name=name, names=names), encoding="utf-8")
+
+    request("autorite", "Flouto, autorite d'essai")
+    run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "3", "-config", "autorite.cnf",
+        "-extensions", "authority", "-keyout", "autorite.key", "-out", "autorite.pem")
+    for stem, names in (("site", "IP:127.0.0.1,DNS:localhost"), ("autre", "DNS:autre.invalid")):
+        request(stem, stem, names)
+        run("req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", f"{stem}.cnf",
+            "-keyout", f"{stem}.key", "-out", f"{stem}.csr")
+        run("x509", "-req", "-sha256", "-days", "3", "-in", f"{stem}.csr", "-CA", "autorite.pem",
+            "-CAkey", "autorite.key", "-CAcreateserial", "-extfile", f"{stem}.cnf", "-extensions", "site",
+            "-out", f"{stem}.pem")
+    return {
+        "ca": str(folder / "autorite.pem"),
+        "site": (str(folder / "site.pem"), str(folder / "site.key")),
+        "other": (str(folder / "autre.pem"), str(folder / "autre.key")),
+    }
+
+
+@pytest.fixture
+def secure(authority):
+    s = FileServer(tls=authority["site"])
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def trusted(authority, monkeypatch):
+    """La liste livrée avec Flouto connaît l'autorité du site d'essai (le système, lui, non)."""
+    monkeypatch.setattr(certifi, "where", lambda: authority["ca"])
+
+
+@pytest.fixture
+def used(monkeypatch):
+    """Compte les listes d'autorités essayées, dans l'ordre."""
+    seen: list[str] = []
+
+    def counting(name, make):
+        def trust():
+            seen.append(name)
+            return make()
+
+        return trust
+
+    monkeypatch.setattr(models, "TRUSTS", {name: counting(name, make) for name, make in models.TRUSTS.items()})
+    return seen
+
+
+@pytest.fixture
+def warnings(monkeypatch):
+    """Ce que le téléchargement note dans le journal de Flouto."""
+    lines: list[str] = []
+    monkeypatch.setattr(models.log, "warning", lambda text, *args, **kwargs: lines.append(text % args))
+    return lines
+
+
+def test_both_lists_check_the_certificate_and_the_site_name():
+    """La vérification n'est jamais coupée, quelle que soit la liste d'autorités."""
+    assert list(models.TRUSTS) == ["system", "bundled"]  # le système d'abord, comme un navigateur
+    for make in models.TRUSTS.values():
+        context = make()
+        assert isinstance(context, ssl.SSLContext)
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname is True
+
+
+def test_bundled_list_is_a_real_list_of_authorities():
+    """La liste de Mozilla (plus de cent autorités) ; qu'elle voyage avec le moteur empaqueté
+    est vérifié dans test_empaquetage.py et par l'essai en ligne du moteur fabriqué."""
+    text = Path(certifi.where()).read_text(encoding="utf-8")
+    assert text.count("-----BEGIN CERTIFICATE-----") > 100
+
+
+def test_python_alone_refuses_the_site(secure):
+    """Le point de départ du défaut : sans liste d'autorités qui connaisse le site, la connexion
+    sécurisée est refusée. C'est ce que faisait l'application installée avec tous les sites."""
+    with pytest.raises(urllib.error.URLError) as error:
+        urllib.request.urlopen(secure.url, timeout=10)
+    assert isinstance(error.value.reason, ssl.SSLCertVerificationError)
+    assert secure.ranges == []  # rien n'a été demandé au site
+
+
+def test_bundled_list_takes_over_when_the_system_refuses(secure, trusted, used, warnings, tmp_path):
+    assert _get(secure, tmp_path).read_bytes() == PAYLOAD
+    assert used == ["system", "bundled"]
+    assert secure.ranges == [None]  # une seule demande est arrivée au site
+    assert len(warnings) == 1 and "« system »" in warnings[0] and "essai" in warnings[0]
+
+
+def test_certificate_refused_by_every_list_says_so_and_is_not_retried(secure, used, warnings, tmp_path):
+    with pytest.raises(models.DownloadError) as error:
+        _get(secure, tmp_path)
+    message = str(error.value)
+    assert "impossible de télécharger le modèle essai" in message
+    assert "certificat refusé" in message and "la date et l'heure" in message
+    assert "pas de connexion" not in message  # la connexion marche : ce n'est pas elle qu'il faut vérifier
+    assert isinstance(error.value.__cause__.reason, ssl.SSLCertVerificationError)
+    assert used == ["system", "bundled"]  # un seul passage, malgré les trois tentatives permises
+    assert len(warnings) == 2
+    assert secure.ranges == [] and not (tmp_path / "modele.onnx.part").exists()
+
+
+def test_certificate_valid_for_another_site_is_refused(authority, trusted, tmp_path):
+    """L'autorité est connue, mais le certificat a été délivré pour un autre nom que le site."""
+    server = FileServer(tls=authority["other"])
+    try:
+        with pytest.raises(models.DownloadError, match="certificat refusé"):
+            _get(server, tmp_path)
+        assert server.ranges == []
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize(("only", "expected"), [("bundled", ["bundled"]), ("SYSTEM ", ["system"]),
+                                                ("autre", ["system", "bundled"])])
+def test_trust_can_be_limited_to_one_list(secure, trusted, used, tmp_path, monkeypatch, only, expected):
+    """`FLOUTO_TRUST` : pour les essais du moteur empaqueté et le dépannage."""
+    monkeypatch.setenv("FLOUTO_TRUST", only)
+    if expected == ["system"]:  # le système ne connaît pas l'autorité d'essai
+        with pytest.raises(models.DownloadError, match="certificat refusé"):
+            _get(secure, tmp_path)
+    else:
+        assert _get(secure, tmp_path).read_bytes() == PAYLOAD
+    assert used == expected
+
+
+def test_unusable_system_list_does_not_block(secure, trusted, warnings, tmp_path, monkeypatch):
+    def broken():
+        raise ImportError("truststore")
+
+    monkeypatch.setattr(models, "TRUSTS", {**models.TRUSTS, "system": broken})
+    assert _get(secure, tmp_path).read_bytes() == PAYLOAD
+    assert len(warnings) == 1 and "« system »" in warnings[0]
+
+
+def test_no_usable_list_is_an_error_not_an_unverified_download(secure, tmp_path, monkeypatch):
+    def broken():
+        raise ImportError("absente")
+
+    monkeypatch.setattr(models, "TRUSTS", {"system": broken, "bundled": broken})
+    with pytest.raises(models.DownloadError, match="certificat refusé"):
+        _get(secure, tmp_path)
+    assert secure.ranges == []
+
+
+def test_network_failure_over_https_stays_a_network_failure(used, tmp_path):
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()  # plus personne n'écoute : comme sans réseau
+    with pytest.raises(models.DownloadError) as error:
+        models._download(f"https://127.0.0.1:{port}/m.onnx", tmp_path / "m.onnx", SHA, "essai", 0.45)
+    assert "pas de connexion à Internet" in str(error.value) and "certificat" not in str(error.value)
+    assert "reprendra là où il s'est arrêté" in str(error.value)
+    assert used == ["system", "bundled"] * models.ATTEMPTS  # une panne de réseau mérite de nouveaux essais
+
+
+def test_silent_site_times_out_without_trying_the_other_list(used, tmp_path, monkeypatch):
+    """Un délai dépassé ne dépend pas de la liste d'autorités : pas de seconde attente pour rien."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)  # la connexion s'établit, puis le site ne dit jamais rien
+    monkeypatch.setattr(models, "TIMEOUT", 0.5)
+    monkeypatch.setattr(models, "ATTEMPTS", 1)
+    try:
+        url = f"https://127.0.0.1:{listener.getsockname()[1]}/m.onnx"
+        with pytest.raises(models.DownloadError, match="la connexion ne répond plus"):
+            models._download(url, tmp_path / "m.onnx", SHA, "essai", 0.45)
+    finally:
+        listener.close()
+    assert used == ["system"]
+
+
+# --- Écriture du modèle sur cet ordinateur ------------------------------------------------------
+
+
+def _failing_writes(monkeypatch, error: OSError, at: str = "write"):
+    """`open` du module : le fichier `.part` échoue à l'ouverture ou à l'écriture."""
+
+    class Failing:
+        def __init__(self, real):
+            self.real = real
+
+        def write(self, data):
+            raise error
+
+        def close(self):
+            self.real.close()
+
+    def fake(path, mode="r", *args, **kwargs):
+        writing = str(path).endswith(".part") and mode != "rb"
+        if writing and at == "open":
+            raise error
+        real = open(path, mode, *args, **kwargs)  # noqa: SIM115 - rendu à l'appelant, qui le ferme
+        return Failing(real) if writing else real
+
+    monkeypatch.setattr(models, "open", fake, raising=False)
+
+
+def test_full_disk_is_said_as_such_and_not_retried(server, tmp_path, monkeypatch):
+    _failing_writes(monkeypatch, OSError(errno.ENOSPC, "No space left on device"))
+    with pytest.raises(models.DownloadError) as error:
+        _get(server, tmp_path)
+    message = str(error.value)
+    assert "impossible d'enregistrer le modèle essai : le disque est plein" in message
+    assert "connexion" not in message
+    assert isinstance(error.value.__cause__, OSError) and error.value.__cause__.errno == errno.ENOSPC
+    assert len(server.ranges) == 1  # recommencer tout de suite n'y changerait rien
+
+
+def test_forbidden_folder_is_said_as_such(server, tmp_path, monkeypatch):
+    _failing_writes(monkeypatch, PermissionError(errno.EACCES, "Permission denied"), at="open")
+    with pytest.raises(models.DownloadError) as error:
+        _get(server, tmp_path)
+    assert f"l'écriture est refusée dans le dossier {tmp_path}" in str(error.value)
+    assert "connexion" not in str(error.value)
+    assert len(server.ranges) == 1
+
+
+def test_models_folder_that_cannot_be_created(server, tmp_path):
+    (tmp_path / "modeles").write_text("un fichier à la place du dossier", encoding="utf-8")
+    with pytest.raises(models.DownloadError) as error:
+        models._download(server.url, tmp_path / "modeles" / "m.onnx", SHA, "essai", 0.45)
+    assert "impossible d'enregistrer le modèle essai dans le dossier" in str(error.value)
+    assert "journal de Flouto" in str(error.value) and "connexion" not in str(error.value)
+    assert server.ranges == []  # rien n'a été demandé au site
+
+
+def test_cancelling_during_a_download_still_cancels(server, tmp_path, monkeypatch):
+    """L'annulation (levée par l'avancement) n'est ni une panne du réseau ni une erreur d'écriture."""
+    from flouto import progress
+
+    def cancel(p):
+        raise progress.Cancelled()
+
+    monkeypatch.setattr(progress, "hook", cancel)
+    with pytest.raises(progress.Cancelled):
+        _get(server, tmp_path)
+    assert len(server.ranges) == 1
