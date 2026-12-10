@@ -285,8 +285,9 @@ guide ne bloque rien : vous pouvez cliquer n'importe quelle étape à tout momen
 **Commencez par un extrait de 30 secondes à 1 minute.** L'analyse ne porte que sur les
 passages gardés : il suffit de ne garder qu'un court passage pour essayer vite.
 
-1. **Ouvrir.** Cliquez « Ouvrir une vidéo ou un projet… » et choisissez la vidéo. Un fichier
-   projet `ma-video.flouto.json` est créé à côté d'elle (voir la partie 7).
+1. **Ouvrir.** Cliquez « Ouvrir… » (en haut, à droite des étapes ; sur une petite fenêtre, l'icône
+   de dossier) et choisissez la vidéo. Un fichier projet `ma-video.flouto.json` est créé à côté
+   d'elle (voir la partie 7).
 2. **Attendre l'aperçu.** Flouto fabrique une copie légère de la vidéo pour une lecture fluide.
    Une fenêtre de progression s'ouvre : pourcentage, vitesse, temps restant. « Réduire » (ou
    Échap) la ferme sans arrêter le traitement ; un clic sur la barre de progression au-dessus de
@@ -502,8 +503,6 @@ Pour ne jamais vérifier les mises à jour, lancez Flouto avec la variable d'env
 
 ## 10. Désinstaller
 
-<!-- À RELIRE : désinstallation non essayée sur une vraie machine ; vérifier le chemin des
-réglages Windows, la case de l'assistant de désinstallation et les dossiers du système. -->
 **Windows.** Paramètres, Applications, Applications installées : Flouto, « Désinstaller ».
 L'assistant de désinstallation peut proposer de supprimer aussi les données de l'application
 (dossier de la fenêtre) : à vérifier sur votre machine.
