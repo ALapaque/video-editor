@@ -1,11 +1,14 @@
 <script setup lang="ts">
 // Liste des raccourcis clavier du mode avancé, ouverte par le bouton « ? » ou la touche ?.
-import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import { useDialog } from "../dialog";
 import Icon from "./Icon.vue";
 
 const emit = defineEmits<{ close: [] }>();
 const box = ref<HTMLDivElement>();
-let opener: Element | null = null;
+// clavier : comportement commun des dialogues (focus placé, Tab qui reste dedans, Échap qui ferme,
+// focus rendu au bouton « ? ») ; la touche ? la ferme aussi
+useDialog(box, { escape: () => emit("close") });
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const ctrl = mac ? "Cmd" : "Ctrl";
 
@@ -54,33 +57,25 @@ const groups: { title: string; keys: { keys: string[]; text: string }[] }[] = [
 ];
 
 function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape" || event.key === "?") {
-    event.preventDefault();
-    event.stopPropagation();
-    emit("close");
-  }
+  if (event.key !== "?") return;
+  event.preventDefault();
+  event.stopPropagation();
+  emit("close");
 }
-onMounted(() => {
-  opener = document.activeElement;
-  window.addEventListener("keydown", onKey, true);
-  void nextTick(() => box.value?.focus());
-});
-onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onKey, true);
-  if (opener instanceof HTMLElement && document.contains(opener)) opener.focus({ preventScroll: true });
-});
+onMounted(() => window.addEventListener("keydown", onKey, true));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey, true));
 </script>
 
 <template>
   <div class="modal" @pointerdown.self="emit('close')">
     <div ref="box" class="dialog shortcuts-dialog" role="dialog" aria-modal="true" aria-labelledby="keys-title" tabindex="-1">
       <div class="sheet-head">
-        <h3 id="keys-title"><Icon name="info" :size="18" />Raccourcis clavier</h3>
+        <h2 id="keys-title"><Icon name="info" :size="18" />Raccourcis clavier</h2>
         <button class="icon-btn bare" aria-label="Fermer la liste des raccourcis" title="Fermer (Échap)" @click="emit('close')"><Icon name="close" /></button>
       </div>
       <div class="keys-grid">
         <section v-for="g in groups" :key="g.title">
-          <h4>{{ g.title }}</h4>
+          <h3>{{ g.title }}</h3>
           <dl>
             <template v-for="k in g.keys" :key="k.text">
               <dt><kbd v-for="key in k.keys" :key="key">{{ key }}</kbd></dt>
@@ -98,10 +93,10 @@ onBeforeUnmount(() => {
 .dialog.shortcuts-dialog { width: min(760px, 94vw); overflow-y: auto; }
 .shortcuts-dialog:focus { outline: none; }
 .keys-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 28px; }
-.keys-grid h4 { margin-bottom: 6px; font-size: 12px; font-weight: 650; color: var(--faint); letter-spacing: .04em; text-transform: uppercase; }
+.keys-grid h3 { margin-bottom: 6px; font-size: .9286rem; font-weight: 650; color: var(--faint); letter-spacing: .04em; text-transform: uppercase; }
 .keys-grid dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; align-items: baseline; }
 .keys-grid dt { display: flex; gap: 4px; white-space: nowrap; }
 .keys-grid dt kbd { margin: 0; opacity: 1; color: var(--text); border-color: var(--line-strong); background: var(--raised); }
-.keys-grid dd { margin: 0; color: var(--dim); font-size: 12.5px; line-height: 1.4; }
+.keys-grid dd { margin: 0; color: var(--dim); font-size: .9643rem; line-height: 1.4; }
 @media (max-width: 720px) { .keys-grid { grid-template-columns: 1fr; } }
 </style>

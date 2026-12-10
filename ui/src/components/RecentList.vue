@@ -54,14 +54,14 @@ defineExpose({ reload });
 
 <style>
 .recents { align-self: stretch; display: flex; flex-direction: column; gap: 8px; margin-top: 14px; text-align: left; }
-.recents h2 { margin: 0; color: var(--dim); font-size: 14px; font-weight: 600; letter-spacing: 0; }
+.recents h2 { margin: 0; color: var(--dim); font-size: 1rem; font-weight: 600; letter-spacing: 0; }
 .recents ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
-.recent { width: 100%; height: 46px; justify-content: flex-start; gap: 11px; padding: 0 12px 0 14px; background: var(--surface); border-radius: var(--r-md); font-size: 15px; font-weight: 500; }
+.recent { width: 100%; height: 46px; justify-content: flex-start; gap: 11px; padding: 0 12px 0 14px; background: var(--surface); border-radius: var(--r-md); font-size: 1.0715rem; font-weight: 500; }
 .recent-name { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-.recent-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--faint); font-size: 13px; font-weight: 400; text-align: left; }
-.recent-when { flex: none; color: var(--dim); font-size: 13px; font-weight: 400; }
+.recent-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--faint); font-size: 1rem; font-weight: 400; text-align: left; }
+.recent-when { flex: none; color: var(--dim); font-size: 1rem; font-weight: 400; }
 .recent .recent-go { color: var(--faint); }
-.recents-more { align-self: flex-start; height: 32px; font-size: 14px; }
+.recents-more { align-self: flex-start; height: 32px; font-size: 1rem; }
 .recents-more .icon { color: var(--dim); }
 @media (max-width: 620px) { .recent-where { display: none; } .recent-name { flex: 1; max-width: none; text-align: left; } }
 </style>

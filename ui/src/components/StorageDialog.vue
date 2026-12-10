@@ -2,8 +2,9 @@
 // « Libérer de la place » : les fichiers d'aperçu que le logiciel a fabriqués, projet par projet,
 // avec leur taille et un bouton pour les supprimer. Composant autonome (aucune dépendance à
 // l'assistant) : il s'ouvre depuis n'importe quel écran, dans les deux modes.
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import type { Storage } from "../api";
+import { useDialog } from "../dialog";
 import { deletePreviews, formatSize, storage } from "../extras";
 import Icon from "./Icon.vue";
 
@@ -52,23 +53,16 @@ function folderOf(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts.length > 1 ? `dans ${parts[parts.length - 2]}` : "";
 }
-function onKey(event: KeyboardEvent): void {
-  if (event.key !== "Escape") return;
-  event.stopPropagation();
-  emit("close");
-}
-onMounted(() => {
-  window.addEventListener("keydown", onKey);
-  box.value?.focus();
-  void load();
-});
-onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+// clavier : comportement commun des dialogues (focus placé, Tab qui reste dedans, Échap qui ferme,
+// focus rendu au bouton « Libérer de la place »)
+useDialog(box, { escape: () => emit("close") });
+onMounted(() => void load());
 </script>
 
 <template>
   <div class="modal" @pointerdown.self="emit('close')">
     <div ref="box" class="dialog storage" role="dialog" aria-modal="true" aria-labelledby="storage-title" tabindex="-1">
-      <h3 id="storage-title"><Icon name="drive" :size="18" />Libérer de la place</h3>
+      <h2 id="storage-title"><Icon name="drive" :size="18" />Libérer de la place</h2>
       <p>Ces fichiers servent seulement à l'aperçu ; ils se refabriquent à la prochaine ouverture du projet. Vos vidéos ne sont jamais touchées.</p>
 
       <div v-if="loading" class="storage-state"><span class="spinner"></span>Calcul de la place occupée…</div>
@@ -111,7 +105,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 </template>
 
 <style>
-.storage { width: min(620px, 92vw); font-size: 14px; }
+.storage { width: min(620px, 92vw); font-size: 1rem; }
 .storage:focus { outline: none; }
 .storage > p { line-height: 1.5; }
 .storage-state { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 96px; padding: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; color: var(--dim); text-align: center; }
@@ -121,15 +115,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 .storage-list li.gone { opacity: .45; }
 .storage-list li > .icon { color: var(--dim); }
 .storage-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; }
-.storage-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 12.5px; }
+.storage-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: .9643rem; }
 .storage-list .tag { flex: none; color: var(--dim); }
 .storage-size { flex: none; color: var(--dim); }
-.storage-list button.small { flex: none; height: 28px; padding: 0 9px; font-size: 13px; }
+.storage-list button.small { flex: none; height: 28px; padding: 0 9px; font-size: 1rem; }
 .storage-freed { display: flex; align-items: center; gap: 8px; color: var(--face) !important; }
 .storage-totals { margin: 0; display: flex; flex-direction: column; gap: 2px; }
 .storage-totals > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 6px 2px; border-top: 1px solid var(--line); }
 .storage-totals dt { color: var(--dim); }
-.storage-totals dt small { display: block; color: var(--faint); font-size: 12px; }
+.storage-totals dt small { display: block; color: var(--faint); font-size: .9286rem; }
 .storage-totals dd { margin: 0; flex: none; color: var(--text); }
 .storage-actions { display: flex; align-items: center; gap: 8px; }
 .storage-actions button { height: 34px; padding: 0 14px; }

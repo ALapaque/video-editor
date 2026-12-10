@@ -98,6 +98,15 @@ pour essai depuis la 0.0.5.
 - Sur Mac, deux vidéos de tailles différentes s'analysent l'une après l'autre avec
   l'accélération ; une accélération qui ne sait pas calculer laisse la main au processeur.
 - L'installeur Windows est en français ; macOS 14 est annoncé comme version minimale.
+- Au clavier seul : dans chaque fenêtre (export, progression, confirmations, aide, sélecteur de
+  fichiers, raccourcis, « Libérer de la place », planche des flous…), le focus se place à
+  l'ouverture, Tab reste dans la fenêtre, Échap la ferme quand c'est sans danger et le focus
+  revient au bouton d'origine ; la page derrière ne réagit plus aux touches. Le sélecteur de
+  fichiers se parcourt aux flèches, et l'image de la vidéo s'atteint par Tab.
+- Petite fenêtre : en mode avancé, l'en-tête se replie sous 1 100 pixels de large et la vidéo
+  garde une taille utile ; les fenêtres trop hautes défilent au lieu de cacher leurs boutons.
+- Textes plus lisibles : les plus petits sont agrandis, et les tailles suivent le réglage de
+  taille du texte du système ; titres et noms des boutons relus pour les lecteurs d'écran.
 
 ### Mises à jour plus sûres
 

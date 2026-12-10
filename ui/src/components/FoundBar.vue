@@ -35,9 +35,9 @@ const more = computed(() => foundNow.value.length - shown.value.length);
 
 <style>
 .found-bar { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px; background: var(--danger-soft); border: 1px solid var(--danger-line); border-radius: 8px; text-align: left; }
-.found-bar p { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.found-bar p { display: flex; align-items: center; gap: 8px; font-size: .9643rem; }
 .found-bar p > .icon { color: var(--danger); }
 .found-bar ul { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; padding: 0; list-style: none; align-items: center; }
-.found-bar small { color: var(--dim); font-size: 12px; line-height: 1.4; }
-.found-bar.simple p { font-size: 13.5px; }
+.found-bar small { color: var(--dim); font-size: .9286rem; line-height: 1.4; }
+.found-bar.simple p { font-size: 1rem; }
 </style>

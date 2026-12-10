@@ -19,10 +19,10 @@ import { confidence, confidenceInfo, setTracksDisabled, thumbUrl } from "../extr
 import { displayName } from "../blurs";
 import { almostItems, annoyingItems, closeSheet, review, sheetItems, type SheetItem } from "../review";
 import { busy, formatTime, notify, player, seekTime, send, state } from "../store";
+import { useDialog } from "../dialog";
 import Icon from "./Icon.vue";
 
 const box = ref<HTMLDivElement>();
-let opener: Element | null = null;
 
 const almost = computed(() => review.sheetMode === "almost");
 /** Interrupteur « Tous les flous » (hors vue « Non floutés »). */
@@ -230,32 +230,23 @@ function close(): void {
   closeSheet();
 }
 
-function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape" && !state.jobOpen) {
-    event.stopPropagation();
-    close();
-  }
-}
+// clavier : comportement commun des dialogues (focus placé, Tab qui reste dans la planche, Échap qui la
+// ferme, focus rendu au bouton d'origine). Une fenêtre de progression ouverte par-dessus reçoit Échap
+// la première (le dialogue du dessus) : pas besoin d'autre condition ici.
+useDialog(box, { escape: close });
 watch(() => review.sheetMode, () => void nextTick(() => box.value?.querySelector(".sheet-grid")?.scrollTo({ top: 0 })));
 onMounted(() => {
-  opener = document.activeElement;
   // les cases de flous qui n'existent plus (retirés ailleurs, nouvelle analyse) sont oubliées
   forget(0);
-  window.addEventListener("keydown", onKey, true);
-  void nextTick(() => box.value?.focus());
 });
-onBeforeUnmount(() => {
-  watcher?.disconnect();
-  window.removeEventListener("keydown", onKey, true);
-  if (opener instanceof HTMLElement && document.contains(opener)) opener.focus({ preventScroll: true });
-});
+onBeforeUnmount(() => watcher?.disconnect());
 </script>
 
 <template>
   <div class="modal" @pointerdown.self="close">
     <div ref="box" class="dialog sheet" :class="{ almost }" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">
       <div class="sheet-head">
-        <h3 id="sheet-title"><Icon :name="almost ? 'eye' : 'grid'" :size="18" />{{ almost ? "Non floutés à regarder" : all || review.sheetFilter ? "Planche des flous" : "Flous gênants" }}</h3>
+        <h2 id="sheet-title"><Icon :name="almost ? 'eye' : 'grid'" :size="18" />{{ almost ? "Non floutés à regarder" : all || review.sheetFilter ? "Planche des flous" : "Flous gênants" }}</h2>
         <span class="joined sheet-modes" role="group" aria-label="Ce que montre la planche">
           <button class="small" :class="{ on: !almost }" :aria-pressed="!almost" @click="setMode('annoying')">Flous<span class="mono kind-count">{{ all ? sheetItems.length : annoyingItems.length }}</span></button>
           <button class="small" :class="{ on: almost }" :aria-pressed="almost" :disabled="!almostItems.length && !almost" @click="setMode('almost')">Non floutés<span class="mono kind-count">{{ almostItems.length }}</span></button>
@@ -306,7 +297,7 @@ onBeforeUnmount(() => {
 .sheet-head { flex-wrap: wrap; row-gap: 8px; }
 .sheet-modes { margin-left: 6px; }
 .sheet-modes button { gap: 5px; }
-.dialog label.sheet-all { flex: none; font-size: 12.5px; color: var(--dim); white-space: nowrap; }
+.dialog label.sheet-all { flex: none; font-size: .9643rem; color: var(--dim); white-space: nowrap; }
 .sheet-offer { background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--text); animation: fade-in var(--m-panel) var(--ease); }
 .sheet-offer > .icon { color: var(--accent); }
 /* objets non floutés : cocher = flouter, donc en vert et sans assombrir la vignette */

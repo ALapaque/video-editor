@@ -227,7 +227,7 @@ onBeforeUnmount(() => {
     <div ref="box" class="dialog batch" :data-view="view" role="dialog" aria-modal="true" aria-labelledby="batch-title" tabindex="-1">
       <!-- La file en cours -->
       <template v-if="view === 'running'">
-        <h3 id="batch-title"><span class="spinner"></span>Analyse de plusieurs vidéos</h3>
+        <h2 id="batch-title"><span class="spinner"></span>Analyse de plusieurs vidéos</h2>
         <p class="batch-item" data-item role="status">{{ batchItemText }}</p>
         <div class="job-big" aria-live="off">
           <span class="job-percent mono">{{ batchPercent }}<small> %</small></span>
@@ -261,7 +261,7 @@ onBeforeUnmount(() => {
 
       <!-- Le résultat : il reste affiché jusqu'à « Nouvelle file » -->
       <template v-else-if="view === 'result' && batch.last">
-        <h3 id="batch-title" :class="allOk ? 'done' : 'partial'"><Icon :name="allOk ? 'check' : 'alert'" :size="18" />{{ resultTitle }}</h3>
+        <h2 id="batch-title" :class="allOk ? 'done' : 'partial'"><Icon :name="allOk ? 'check' : 'alert'" :size="18" />{{ resultTitle }}</h2>
         <p v-if="resultLead" class="batch-lead">{{ resultLead }}</p>
         <div v-if="batch.last.state === 'error'" class="job-result error"><p>{{ batch.last.message }}</p></div>
         <ul v-if="batch.last.results.length || skipped.count" class="batch-list results" aria-label="Résultat de chaque vidéo">
@@ -293,7 +293,7 @@ onBeforeUnmount(() => {
 
       <!-- La liste à préparer -->
       <template v-else>
-        <h3 id="batch-title"><Icon name="layers" :size="18" />Analyser plusieurs vidéos</h3>
+        <h2 id="batch-title"><Icon name="layers" :size="18" />Analyser plusieurs vidéos</h2>
         <p>Le logiciel analyse vos vidéos l'une après l'autre, sans vous. Lancez la file le soir : le matin, il ne reste qu'à les vérifier.</p>
         <ul v-if="batch.paths.length" class="batch-list" aria-label="Vidéos à analyser">
           <li v-for="(path, i) in batch.paths" :key="path">
@@ -350,12 +350,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
-.batch { width: min(620px, 92vw); gap: 13px; font-size: 14px; overflow-y: auto; }
+.batch { width: min(620px, 92vw); gap: 13px; font-size: 1rem; overflow-y: auto; }
 .batch:focus { outline: none; }
 .batch > p { line-height: 1.5; }
-.batch h3.done .icon { color: var(--face); }
-.batch h3 .spinner { margin-right: 1px; }
-.batch-item { margin-top: -4px; color: var(--text) !important; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.batch h2.done .icon { color: var(--face); }
+.batch h2 .spinner { margin-right: 1px; }
+.batch-item { margin-top: -4px; color: var(--text) !important; font-size: 1.1429rem; font-weight: 600; overflow-wrap: anywhere; }
 .batch-phase, .batch-lead { margin-top: -4px; }
 .batch-list { flex: none; margin: 0; padding: 4px; list-style: none; max-height: 34vh; overflow-y: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
 .batch-list li { display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 5px 6px 5px 9px; }
@@ -369,19 +369,19 @@ onBeforeUnmount(() => {
 .batch-rank { flex: none; width: 20px; color: var(--faint); text-align: right; }
 .batch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; }
 .batch-list li.waiting .batch-name, .batch-list li.passed .batch-name { color: var(--dim); font-weight: 400; }
-.batch-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 12.5px; }
-.batch-state { flex: none; margin-left: auto; color: var(--dim); font-size: 12.5px; }
+.batch-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: .9643rem; }
+.batch-state { flex: none; margin-left: auto; color: var(--dim); font-size: .9643rem; }
 .batch-list li.current .batch-state { color: var(--accent-hi); }
 .batch-what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.batch-what small { color: var(--dim); font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.batch-what small { color: var(--dim); font-size: .9643rem; line-height: 1.4; overflow-wrap: anywhere; }
 .batch-list li.failed .batch-what small { color: var(--accent-hi); }
-.batch-list button.small { flex: none; height: 28px; padding: 0 10px; font-size: 13px; }
+.batch-list button.small { flex: none; height: 28px; padding: 0 10px; font-size: 1rem; }
 .batch-list .bare { flex: none; }
 .batch-empty { padding: 18px 12px; background: var(--bg); border: 1px dashed var(--line-strong); border-radius: 8px; text-align: center; }
 .batch-note { color: var(--accent-hi) !important; }
 .batch label.batch-profile { align-items: flex-start; }
 .batch .batch-profile input { margin-top: 2px; }
-.batch-profile small { display: block; margin-top: 2px; color: var(--dim); font-size: 12.5px; line-height: 1.4; }
+.batch-profile small { display: block; margin-top: 2px; color: var(--dim); font-size: .9643rem; line-height: 1.4; }
 .batch-type { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .batch-type-label { color: var(--dim); }
 .batch-type button { height: 32px; padding: 0 12px; }

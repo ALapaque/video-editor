@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // Sélecteur de fichiers servi par le moteur : un navigateur ne donne pas le chemin réel d'un
 // fichier, or le moteur en a besoin pour lire la vidéo sans la copier.
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { call, type Browse } from "../api";
+import { useDialog } from "../dialog";
 import Icon from "./Icon.vue";
 
 // `simple` : présentation du mode simple, vidéos seulement, sans saisie de chemin.
@@ -16,11 +17,13 @@ const error = ref("");
 const typed = ref("");
 const chosen = ref<string[]>([]); // `multiple` : chemins cochés, dans l'ordre des clics
 
-async function go(dir?: string): Promise<void> {
+async function go(dir?: string, focusList = true): Promise<void> {
   try {
     listing.value = await call<Browse>("GET", `/api/browse${dir ? `?dir=${encodeURIComponent(dir)}` : ""}`);
     typed.value = listing.value.dir;
     error.value = "";
+    // au clavier : le focus passe à la première ligne du dossier affiché (flèches, puis Entrée)
+    if (focusList && box.value?.contains(document.activeElement)) void nextTick(() => rows()[0]?.focus({ preventScroll: true }));
   } catch (e) {
     error.value = (e as Error).message;
   }
@@ -61,20 +64,48 @@ function addChosen(): void {
   if (chosen.value.length) emit("pickMany", chosen.value);
 }
 
-function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape") emit("close");
+// --- Clavier : comportement commun des dialogues (Échap ferme sans rien choisir) ; chaque ligne
+// de la liste est un vrai bouton : Tab y entre, les flèches passent d'une ligne à l'autre,
+// Entrée (ou Espace) ouvre le dossier ou choisit la vidéo.
+const box = ref<HTMLDivElement>();
+const list = ref<HTMLUListElement>();
+useDialog(box, { escape: () => emit("close") });
+function rows(): HTMLElement[] {
+  return [...(list.value?.querySelectorAll<HTMLElement>("[data-row]:not(:disabled)") ?? [])];
 }
-onMounted(() => {
-  window.addEventListener("keydown", onKey);
-  void go(props.start);
+function onListKey(event: KeyboardEvent): void {
+  const all = rows();
+  const index = all.indexOf(document.activeElement as HTMLElement);
+  if (index < 0 || !all.length) return;
+  let next = -1;
+  if (event.key === "ArrowDown") next = Math.min(all.length - 1, index + 1);
+  else if (event.key === "ArrowUp") next = Math.max(0, index - 1);
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = all.length - 1;
+  else if (event.key === "PageDown") next = Math.min(all.length - 1, index + 8);
+  else if (event.key === "PageUp") next = Math.max(0, index - 8);
+  else if (event.key === "Backspace" && listing.value?.parent) {
+    event.preventDefault();
+    void go(listing.value.parent);
+    return;
+  } else return;
+  event.preventDefault();
+  all[next].focus();
+  all[next].scrollIntoView({ block: "nearest" });
+}
+onMounted(async () => {
+  await go(props.start, false);
+  // à l'ouverture : la première ligne de la liste, sinon le chemin (mode avancé)
+  void nextTick(() => {
+    if (!box.value?.contains(document.activeElement) || document.activeElement === box.value) rows()[0]?.focus({ preventScroll: true });
+  });
 });
-onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 </script>
 
 <template>
   <div class="modal" @pointerdown.self="emit('close')">
-    <div class="dialog picker" role="dialog" aria-modal="true" aria-labelledby="picker-title">
-      <h3 id="picker-title"><Icon name="folder" :size="18" />{{ title }}</h3>
+    <div ref="box" class="dialog picker" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="picker-title">
+      <h2 id="picker-title"><Icon name="folder" :size="18" />{{ title }}</h2>
       <p v-if="simple && listing" class="picker-where"><span class="dim">Dossier :</span> <span class="mono">{{ listing.dir }}</span></p>
       <form v-else-if="!simple" class="row" @submit.prevent="submitTyped">
         <input v-model="typed" type="text" spellcheck="false" placeholder="Chemin d'un dossier ou d'une vidéo" aria-label="Chemin d'un dossier ou d'une vidéo" />
@@ -90,12 +121,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           <button data-all :aria-pressed="allHere" @click="toggleAll"><Icon name="check" />{{ allHere ? "Tout décocher" : "Tout cocher dans ce dossier" }}</button>
         </template>
       </div>
-      <ul v-if="listing" :key="listing.dir" class="files" :class="{ multiple }">
-        <li v-for="f in listing.folders" :key="'d' + f" class="folder" @click="go(join(f))"><Icon name="folder" /><span class="fname">{{ f }}</span><Icon class="go" name="chevronRight" :size="14" /></li>
+      <ul v-if="listing" ref="list" :key="listing.dir" class="files" :class="{ multiple }" :aria-label="`Contenu du dossier ${listing.dir}`" @keydown="onListKey">
+        <li v-for="f in listing.folders" :key="'d' + f" class="folder has-row">
+          <button type="button" class="file-row" data-row :aria-label="`Dossier ${f}`" @click="go(join(f))"><Icon name="folder" /><span class="fname">{{ f }}</span><Icon class="go" name="chevronRight" :size="14" /></button>
+        </li>
         <template v-if="multiple">
           <li v-for="f in shownFiles" :key="'f' + f.name" class="file pickable" :class="{ on: chosen.includes(join(f.name)) || isTaken(f.name), taken: isTaken(f.name) }">
             <label>
-              <input type="checkbox" :checked="chosen.includes(join(f.name)) || isTaken(f.name)" :disabled="isTaken(f.name)" @change="toggle(f.name)" />
+              <input type="checkbox" data-row :checked="chosen.includes(join(f.name)) || isTaken(f.name)" :disabled="isTaken(f.name)" @change="toggle(f.name)" @keydown.enter.prevent="toggle(f.name)" />
               <Icon name="film" /><span class="fname">{{ f.name }}</span>
               <span v-if="isTaken(f.name)" class="dim">déjà dans la liste</span>
               <span v-else class="dim mono">{{ size(f.size) }}</span>
@@ -103,8 +136,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           </li>
         </template>
         <template v-else>
-          <li v-for="f in shownFiles" :key="'f' + f.name" class="file" :class="{ shown: folder }" @click="!folder && emit('pick', join(f.name))">
-            <Icon name="film" /><span class="fname">{{ f.name }}</span> <span class="dim mono">{{ size(f.size) }}</span>
+          <li v-for="f in shownFiles" :key="'f' + f.name" class="file has-row" :class="{ shown: folder }">
+            <span v-if="folder" class="file-row"><Icon name="film" /><span class="fname">{{ f.name }}</span> <span class="dim mono">{{ size(f.size) }}</span></span>
+            <button v-else type="button" class="file-row" data-row @click="emit('pick', join(f.name))">
+              <Icon name="film" /><span class="fname">{{ f.name }}</span> <span class="dim mono">{{ size(f.size) }}</span>
+            </button>
           </li>
         </template>
         <li v-if="!listing.folders.length && !shownFiles.length" class="dim none">Aucune vidéo ni dossier ici.</li>
@@ -132,6 +168,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 .files li.pickable.taken:hover { background: var(--accent-soft); }
 .files li.pickable.taken .fname { color: var(--dim); }
 .picker .row.end { align-items: center; }
-.picker-count { font-size: 12.5px; }
+.picker-count { font-size: .9643rem; }
 .files li.file.shown { cursor: default; color: var(--dim); }
+/* une ligne = un vrai bouton (clavier : Tab, flèches, Entrée), sur toute la largeur */
+.files li.has-row, .wiz .picker .files li.has-row { padding: 0; }
+.files .folder .file-row > .icon:first-child { color: var(--accent); }
+.wiz .picker .files .file-row { padding: 10px 11px; }
+.files .file-row { flex: 1; min-width: 0; justify-content: flex-start; gap: 9px; height: auto; padding: 7px 9px; background: none; border: 0; border-radius: 5px; font-weight: 400; text-align: left; }
+.files .file-row:focus-visible { outline-offset: -2px; }
+.files li.file.shown .file-row { color: var(--dim); }
 </style>

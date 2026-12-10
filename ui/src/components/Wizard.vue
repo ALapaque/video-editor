@@ -26,6 +26,7 @@ import {
   setMode, start, state, time, trackById,
 } from "../store";
 import { openProject } from "../recovery";
+import { dialogOpen, useDialog } from "../dialog";
 import { clock, dayText, drop, droppedFile, hands, rememberHand, wiz, type Screen } from "../wizard";
 import BatchDialog from "./BatchDialog.vue";
 import FilePicker from "./FilePicker.vue";
@@ -321,6 +322,9 @@ function retryPreview(): void {
 
 // Glisser-déposer : l'application installée donne les chemins des fichiers déposés sur la fenêtre.
 const dropAsk = ref(""); // fichier déposé alors qu'une vidéo est en cours : on demande avant d'ouvrir
+// comportement commun des dialogues ; Échap annule, Entrée ouvre (comme avant, voir onKey)
+const dropBox = ref<HTMLDivElement>();
+useDialog(dropBox, { open: () => !!dropAsk.value, escape: () => (dropAsk.value = ""), initial: "[data-drop-open]" });
 function dropped(paths: string[]): void {
   const file = droppedFile(paths);
   if (!file) return notify("Déposez une vidéo (mp4, mov…) pour l'ouvrir.");
@@ -1412,6 +1416,7 @@ function onKey(event: KeyboardEvent): void {
     else dropAsk.value = "";
     return;
   }
+  if (dialogOpen()) return; // un dialogue est ouvert (détail du récapitulatif, vidéo introuvable…) : le clavier lui appartient
   const target = event.target as HTMLElement;
   const tag = target.tagName;
   const typing = tag === "TEXTAREA" || tag === "SELECT" || (tag === "INPUT" && (target as HTMLInputElement).type === "text");
@@ -1538,7 +1543,7 @@ onBeforeUnmount(() => {
         <svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3.25 2.75 6.5 6 9.75M3 6.5h6.25a3.5 3.5 0 0 1 0 7H7" /></svg>
         <span class="wiz-undo-label">Annuler la dernière action</span>
       </button>
-      <button class="mode-switch" data-help title="Aide : diagnostic, utilisation hors ligne" aria-label="Aide : diagnostic, utilisation hors ligne" @click="helpOpen = true"><Icon name="info" /></button>
+      <button class="mode-switch" data-help title="Aide : diagnostic, utilisation hors ligne, à propos" aria-label="Aide : diagnostic, utilisation hors ligne, à propos" @click="helpOpen = true"><Icon name="info" /></button>
       <button class="mode-switch" title="Tous les outils : timeline, plusieurs vidéos, réglages. Le projet ouvert est conservé." @click="toAdvanced"><Icon name="sliders" />Passer en mode avancé</button>
     </header>
 
@@ -1582,7 +1587,7 @@ onBeforeUnmount(() => {
             <!-- « Posez vos flous » : lecture libre ; pendant le tracé, le curseur ; pendant le réglage, la barre du flou -->
             <div v-if="hstep === 'watch'" class="wiz-controls">
               <button class="wiz-play" data-hand-play @click="toggle"><Icon :name="state.playing ? 'pause' : 'play'" />{{ state.playing ? "Pause" : "Lecture" }}</button>
-              <button class="wiz-rewind" data-rewind title="Revenir 5 secondes en arrière" aria-label="Revenir 5 secondes en arrière" @click="rewind"><Icon name="stepBack" />5 s</button>
+              <button class="wiz-rewind" data-rewind title="Revenir 5 secondes en arrière" aria-label="Revenir 5 s en arrière" @click="rewind"><Icon name="stepBack" />5 s</button>
               <WizTime kind="slider" @seek="seekTime" />
               <span class="wiz-speed" role="group" aria-label="Vitesse de lecture">
                 <span class="dim">Vitesse</span>
@@ -1613,7 +1618,7 @@ onBeforeUnmount(() => {
             <!-- relecture : lecture, retour de 5 s, avancement, vitesse (2× par défaut) -->
             <div class="wiz-controls">
               <button class="wiz-play" @click="toggle"><Icon :name="state.playing ? 'pause' : 'play'" />{{ state.playing ? "Pause" : "Lecture" }}</button>
-              <button class="wiz-rewind" data-rewind title="Revenir 5 secondes en arrière" aria-label="Revenir 5 secondes en arrière" @click="rewind"><Icon name="stepBack" />5 s</button>
+              <button class="wiz-rewind" data-rewind title="Revenir 5 secondes en arrière" aria-label="Revenir 5 s en arrière" @click="rewind"><Icon name="stepBack" />5 s</button>
               <WizTime kind="bar" />
               <span class="wiz-speed" role="group" aria-label="Vitesse de lecture">
                 <span class="dim">Vitesse</span>
@@ -2347,8 +2352,8 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="modal">
       <div v-if="dropAsk" class="modal" @pointerdown.self="dropAsk = ''">
-        <div class="dialog wiz-drop" role="alertdialog" aria-modal="true" aria-labelledby="wiz-drop-title">
-          <h3 id="wiz-drop-title"><Icon name="film" :size="18" />Ouvrir cette vidéo ?</h3>
+        <div ref="dropBox" class="dialog wiz-drop" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="wiz-drop-title">
+          <h2 id="wiz-drop-title"><Icon name="film" :size="18" />Ouvrir cette vidéo ?</h2>
           <p><strong>{{ fileName(dropAsk) }}</strong></p>
           <p>La vidéo en cours est enregistrée telle qu'elle est : vous la retrouverez dans vos vidéos récentes.</p>
           <div class="row end">
@@ -2365,12 +2370,12 @@ onBeforeUnmount(() => {
 /* Ajouts du mode simple : ils vivent avec l'assistant, la feuille commune n'est pas touchée. */
 .wiz-undo { margin-right: 2px; }
 .wiz-undo .icon { color: var(--faint); }
-.wiz-link { align-self: flex-start; height: 32px; margin-top: 6px; padding: 0 9px 0 6px; background: none; border-color: transparent; color: var(--faint); font-size: 14px; font-weight: 500; }
+.wiz-link { align-self: flex-start; height: 32px; margin-top: 6px; padding: 0 9px 0 6px; background: none; border-color: transparent; color: var(--faint); font-size: 1rem; font-weight: 500; }
 .wiz-link .icon { color: var(--faint); }
 @media (hover: hover) { .wiz-link:hover:not(:disabled) { background: none; border-color: transparent; color: var(--text); } }
 
 /* « Je choisis moi-même » : un choix à part, sous les trois cartes */
-.wiz-or { align-self: stretch; display: flex; align-items: center; gap: 12px; margin: -2px 0; color: var(--faint); font-size: 14px; }
+.wiz-or { align-self: stretch; display: flex; align-items: center; gap: 12px; margin: -2px 0; color: var(--faint); font-size: 1rem; }
 .wiz-or::before, .wiz-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .wiz-own { position: relative; align-self: stretch; display: flex; align-items: center; gap: 16px; padding: 14px 56px 14px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); cursor: pointer; transition: background-color var(--m-out) var(--ease), border-color var(--m-out) var(--ease); }
 .wiz-own:hover { border-color: var(--line-strong); background: var(--raised); }
@@ -2382,13 +2387,13 @@ onBeforeUnmount(() => {
 
 /* « Posez vos flous » : la liste discrète des flous posés, le réglage du début et de la fin */
 .wiz-hand-list { align-self: stretch; display: flex; flex-direction: column; gap: 7px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
-.wiz-hand-title { color: var(--dim); font-size: 14px; }
+.wiz-hand-title { color: var(--dim); font-size: 1rem; }
 .wiz-hand-list ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
-.wiz-hand-list li { display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 6px; background: var(--raised); border-radius: var(--r-md); font-size: 14.5px; }
+.wiz-hand-list li { display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 6px; background: var(--raised); border-radius: var(--r-md); font-size: 1.0358rem; }
 .wiz-hand-list .wiz-thumb { flex: none; width: 60px; border-radius: 6px; }
 .wiz-hand-list li strong { display: block; font-weight: 600; }
-.wiz-hand-list li small { display: block; color: var(--dim); font-size: 12.5px; }
-.wiz-hand-list button.small { flex: none; height: 32px; padding: 0 11px; font-size: 13.5px; }
+.wiz-hand-list li small { display: block; color: var(--dim); font-size: .9643rem; }
+.wiz-hand-list button.small { flex: none; height: 32px; padding: 0 11px; font-size: 1rem; }
 .wiz-hand-list button.icon-btn { width: 32px; padding: 0; }
 .wiz-span-window { margin: 0 14px; }
 .wiz-panel .wiz-byhand { align-self: stretch; color: var(--dim); }
@@ -2400,15 +2405,15 @@ onBeforeUnmount(() => {
 
 .wiz-estimate { color: var(--text); }
 .wiz-estimate .icon { color: var(--accent); }
-.wiz-measure { display: flex; align-items: center; gap: 9px; min-height: 22px; color: var(--dim); font-size: 14.5px; opacity: 0; transition: opacity var(--m-in) var(--ease); }
+.wiz-measure { display: flex; align-items: center; gap: 9px; min-height: 22px; color: var(--dim); font-size: 1.0358rem; opacity: 0; transition: opacity var(--m-in) var(--ease); }
 .wiz-measure.shown { opacity: 1; }
-.wiz-notes li { align-items: flex-start; padding: 11px 14px; font-size: 15.5px; line-height: 1.45; }
+.wiz-notes li { align-items: flex-start; padding: 11px 14px; font-size: 1.1072rem; line-height: 1.45; }
 .wiz-notes li > .icon { margin-top: 4px; }
 .wiz-notes li.warn > .icon { color: var(--accent); }
 
 /* planche des flous : toute la largeur, la grille défile, les boutons restent visibles */
 .wiz-panel.sheet { width: min(1120px, 100%); align-self: stretch; margin: 0 auto; max-height: 100%; }
-.wiz-panel.sheet h1 { font-size: 26px; }
+.wiz-panel.sheet h1 { font-size: 1.8572rem; }
 .wiz-panel.sheet .wiz-lead { max-width: none; }
 .wiz-panel.sheet .wiz-actions { margin-top: 0; }
 
@@ -2427,68 +2432,68 @@ onBeforeUnmount(() => {
 .wiz-frames .icon-btn .icon { color: var(--dim); }
 
 /* vérification : la règle du jeu en deux lignes, les liens discrets, le bandeau « Flou retiré » */
-.wiz-rules { align-self: stretch; margin: 2px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; color: var(--dim); font-size: 17px; line-height: 1.45; }
+.wiz-rules { align-self: stretch; margin: 2px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; color: var(--dim); font-size: 1.2143rem; line-height: 1.45; }
 .wiz-rules li { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); }
 .wiz-rules li > .icon { flex: none; margin-top: 4px; color: var(--accent); }
 .wiz-rules strong { color: var(--text); font-weight: 600; }
-.wiz-rules.compact { gap: 6px; font-size: 15px; }
+.wiz-rules.compact { gap: 6px; font-size: 1.0715rem; }
 .wiz-rules.compact li { gap: 10px; padding: 8px 11px; }
 .wiz-rules.compact li > .icon { margin-top: 3px; }
 .wiz-keep-together { white-space: nowrap; }
 .wiz-links { display: flex; flex-wrap: wrap; gap: 2px 18px; margin-top: 2px; }
 .wiz-links .wiz-link { margin-top: 0; }
-.wiz-removed { align-self: stretch; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--r-md); font-size: 15px; animation: rise 200ms var(--ease-enter); }
+.wiz-removed { align-self: stretch; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--r-md); font-size: 1.0715rem; animation: rise 200ms var(--ease-enter); }
 .wiz-removed p { display: flex; align-items: center; gap: 9px; }
 .wiz-removed p > .icon { flex: none; color: var(--face); }
 .wiz-removed p strong { font-weight: 600; }
-.wiz-removed p small { margin-left: 8px; color: var(--dim); font-size: 13.5px; }
-.wiz-removed button.small { height: auto; min-height: 34px; padding: 5px 12px; font-size: 14px; white-space: normal; text-align: left; line-height: 1.3; }
+.wiz-removed p small { margin-left: 8px; color: var(--dim); font-size: 1rem; }
+.wiz-removed button.small { height: auto; min-height: 34px; padding: 5px 12px; font-size: 1rem; white-space: normal; text-align: left; line-height: 1.3; }
 .wiz-removed p button.small { flex: none; }
 .wiz-panel .wiz-hint + .wiz-actions { margin-top: 6px; }
 
 /* enregistrement : format, extrait d'essai, relecture oubliée */
 .wiz-format { align-self: stretch; display: flex; flex-direction: column; gap: 7px; }
-.wiz-format-label { color: var(--dim); font-size: 14px; }
+.wiz-format-label { color: var(--dim); font-size: 1rem; }
 .wiz-format-choices { display: flex; flex-wrap: wrap; gap: 8px; }
-.wiz-format-choices button { height: 40px; padding: 0 14px; border-radius: 10px; font-size: 15px; }
-.wiz-format small { min-height: 20px; font-size: 14px; }
+.wiz-format-choices button { height: 40px; padding: 0 14px; border-radius: 10px; font-size: 1.0715rem; }
+.wiz-format small { min-height: 20px; font-size: 1rem; }
 .wiz-panel .wiz-unwatched { align-self: stretch; align-items: center; color: var(--dim); }
 .wiz-panel .wiz-unwatched .icon { margin-top: 0; color: var(--faint); }
 .wiz-unwatched span { flex: 1; min-width: 0; }
-.wiz-unwatched button.small, .wiz-unchecked button.small { flex: none; height: 32px; padding: 0 12px; font-size: 14px; }
+.wiz-unwatched button.small, .wiz-unchecked button.small { flex: none; height: 32px; padding: 0 12px; font-size: 1rem; }
 .wiz-unchecked p span { flex: 1; min-width: 0; }
 .wiz-unchecked p.wiz-exists-actions { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .wiz-unchecked .mono { overflow-wrap: anywhere; }
-.wiz-extract { align-self: stretch; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 14px; background: rgba(74, 222, 128, .08); border: 1px solid rgba(74, 222, 128, .4); border-radius: var(--r-md); font-size: 15px; }
+.wiz-extract { align-self: stretch; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 14px; background: rgba(74, 222, 128, .08); border: 1px solid rgba(74, 222, 128, .4); border-radius: var(--r-md); font-size: 1.0715rem; }
 .wiz-extract p { display: flex; gap: 9px; }
 .wiz-extract p .icon { margin-top: 4px; color: var(--face); }
-.wiz-extract-path { font-size: 13.5px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
-.wiz-extract button.small { height: 32px; padding: 0 12px; font-size: 14px; }
-.wiz-hint { max-width: 62ch; color: var(--faint); font-size: 14px; }
+.wiz-extract-path { font-size: 1rem; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.wiz-extract button.small { height: 32px; padding: 0 12px; font-size: 1rem; }
+.wiz-hint { max-width: 62ch; color: var(--faint); font-size: 1rem; }
 
 /* accueil : liens discrets sous les vidéos récentes */
 .wiz-more { margin-top: 6px; }
 /* fin : régler d'après les corrections (proposition discrète) */
-.wiz-tune { align-self: stretch; display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--dim); font-size: 14.5px; line-height: 1.45; }
+.wiz-tune { align-self: stretch; display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--dim); font-size: 1.0358rem; line-height: 1.45; }
 .wiz-tune p { flex: 1; min-width: 0; display: flex; gap: 9px; }
 .wiz-tune p .icon { flex: none; margin-top: 3px; color: var(--faint); }
-.wiz-tune button.small { flex: none; height: 34px; padding: 0 13px; font-size: 14px; }
-.wiz-panel .wiz-tuned { margin-top: 10px; color: var(--dim); font-size: 14.5px; }
+.wiz-tune button.small { flex: none; height: 34px; padding: 0 13px; font-size: 1rem; }
+.wiz-panel .wiz-tuned { margin-top: 10px; color: var(--dim); font-size: 1.0358rem; }
 .wiz-panel .wiz-tuned .icon { color: var(--face); }
 
 /* fin : retenir ces réglages */
 .wiz-keep { align-self: stretch; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 14px; padding-top: 18px; border-top: 1px solid var(--line); }
 .wiz-keep button.big { height: auto; min-height: 52px; padding: 8px 20px; white-space: normal; text-align: left; }
-.wiz-keep small { max-width: 62ch; color: var(--dim); font-size: 14px; line-height: 1.45; }
+.wiz-keep small { max-width: 62ch; color: var(--dim); font-size: 1rem; line-height: 1.45; }
 
-.wiz-drop { width: min(460px, 92vw); font-size: 14px; }
+.wiz-drop { width: min(460px, 92vw); font-size: 1rem; }
 .wiz-drop p { overflow-wrap: anywhere; line-height: 1.5; }
 .wiz-drop p strong { color: var(--text); }
 .wiz-drop button { height: 34px; padding: 0 14px; }
 
 @media (max-width: 1280px), (max-height: 800px) {
   .wiz .wiz-main.with-video { padding: 12px 20px 14px; }
-  .wiz-rules.compact { font-size: 14.5px; }
+  .wiz-rules.compact { font-size: 1.0358rem; }
 }
 @media (max-width: 1100px) {
   .wiz-undo-label { display: none; }

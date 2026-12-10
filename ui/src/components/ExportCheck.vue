@@ -49,14 +49,14 @@ const more = computed(() => list.value.length - shown.value.length);
 
 <style>
 .export-check { display: flex; flex-direction: column; gap: 8px; text-align: left; }
-.export-check .check-line { display: flex; gap: 9px; color: var(--dim); font-size: 12.5px; line-height: 1.45; }
+.export-check .check-line { display: flex; gap: 9px; color: var(--dim); font-size: .9643rem; line-height: 1.45; }
 .export-check .check-line .icon { flex: none; margin-top: 2px; color: var(--faint); }
 .export-check .check-line strong { color: var(--text); font-weight: 600; }
 .export-check .check-line.ok .icon { color: var(--face); }
 .export-check .check-alert { display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; background: var(--danger-soft); border: 1px solid var(--danger-line); border-radius: 8px; }
 .export-check .check-title { display: flex; gap: 9px; color: var(--text); line-height: 1.45; }
 .export-check .check-title .icon { flex: none; margin-top: 2px; color: var(--danger); }
-.export-check .check-message, .export-check .check-todo { color: var(--text); font-size: 12.5px; line-height: 1.45; }
+.export-check .check-message, .export-check .check-todo { color: var(--text); font-size: .9643rem; line-height: 1.45; }
 .export-check .check-found { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; align-items: center; }
-.export-check.simple .check-message, .export-check.simple .check-todo, .export-check.simple .check-line { font-size: 13.5px; }
+.export-check.simple .check-message, .export-check.simple .check-todo, .export-check.simple .check-line { font-size: 1rem; }
 </style>

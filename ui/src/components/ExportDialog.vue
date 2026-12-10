@@ -11,7 +11,8 @@ const kept = reactive({
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { useDialog } from "../dialog";
 import type { RenderOptions } from "../api";
 import { exportPresets, manualOnly, render, renderExtract, type OutputExists } from "../extras";
 import { allClear, openSheet, remaining, sweepRedo } from "../review";
@@ -92,17 +93,16 @@ async function tryExtract(): Promise<void> {
   if (!exportRefusal.code) emit("close");
 }
 
-function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape") emit("close");
-}
-onMounted(() => window.addEventListener("keydown", onKey));
-onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+// Clavier : comportement commun des dialogues ; le focus entre sur le dialogue (lu par son titre),
+// Tab parcourt ses champs, Échap le ferme sans rien exporter.
+const box = ref<HTMLDivElement>();
+useDialog(box, { escape: () => emit("close") });
 </script>
 
 <template>
   <div class="modal" @pointerdown.self="emit('close')">
-    <div class="dialog export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-title">
-      <h3 id="export-title"><Icon name="export" :size="18" />Exporter la vidéo</h3>
+    <div ref="box" class="dialog export-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="export-title">
+      <h2 id="export-title"><Icon name="export" :size="18" />Exporter la vidéo</h2>
       <p v-if="p.problem" class="error">{{ p.problem }}</p>
       <div v-if="!allClear" class="unchecked">
         <p><Icon name="alert" /><span><strong>Avant d'exporter, il reste :</strong></span></p>
@@ -177,6 +177,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
 <style>
 /* === nouveau flux : ce qui reste avant d'exporter === */
-.unchecked-list { margin: -3px 0 0; padding: 0 0 0 41px; display: flex; flex-direction: column; gap: 4px; color: var(--dim); font-size: 12.5px; line-height: 1.45; }
+.unchecked-list { margin: -3px 0 0; padding: 0 0 0 41px; display: flex; flex-direction: column; gap: 4px; color: var(--dim); font-size: .9643rem; line-height: 1.45; }
 .unchecked-list strong { color: var(--text); font-weight: 600; }
 </style>

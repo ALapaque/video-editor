@@ -9,11 +9,6 @@ en disant seulement que vous avez un problème de sécurité à signaler, sans l
 recevrez une réponse pour convenir d'un moyen privé de l'expliquer. Indiquez la version de
 Flouto (aide de l'application, « À propos »).
 
-<!-- À RELIRE : le signalement privé des failles de GitHub est désactivé sur ce dépôt (vérifié
-le 9 décembre 2026). Une fois activé (Settings, Code security, Private vulnerability
-reporting), remplacer le paragraphe ci-dessus par : onglet Security du dépôt, « Report a
-vulnerability ». -->
-
 Pour un problème qui n'est pas une faille (un flou manqué, une panne), un ticket ordinaire
 suffit ; joignez-y le diagnostic (aide de l'application, « Copier le diagnostic » : il ne
 contient rien de vos vidéos). Ne joignez jamais une vidéo non floutée à un message public.
