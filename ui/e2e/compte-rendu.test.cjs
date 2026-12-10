@@ -107,3 +107,39 @@ for (const mode of ["simple", "advanced"]) {
     }
   });
 }
+
+// Dans le projet d'essai tel quel, aucun objet vu mais non flouté n'est jugé plausible : la
+// parenthèse « (dont N plausibles) » vaut 0 des deux côtés. Avec un score minimal des visages relevé,
+// des visages sûrs deviennent « vus mais non floutés » et le moteur en juge de plausibles : la
+// parenthèse est alors comparée elle aussi.
+test("L2 (advanced) : mêmes nombres quand des objets vus mais non floutés sont plausibles", { timeout: 120000 }, async () => {
+  const engine = await startEngine();
+  let ui;
+  try {
+    const raised = await engine.api("PUT", "/api/settings", { blur: { face_min_score: 0.9 } });
+    assert.equal(raised.status, 200, JSON.stringify(raised.body));
+    ui = await openUi(engine, { mode: "advanced" });
+    const { page } = ui;
+    await page.locator('[data-entry="sweep"]').waitFor({ timeout: 30000 });
+    await page.locator('nav.steps button[title$=": Export"]').click();
+    await page.getByRole("button", { name: /^Exporter/ }).first().click();
+    await page.locator(".export-dialog").waitFor();
+    await page.getByLabel("J'exporte quand même").check();
+    await page.locator("[data-recap]").waitFor();
+    const shown = await recapNumbers(page);
+    assert.ok(shown.plausible >= 1, `des objets plausibles sont comptés (${JSON.stringify(shown)})`);
+    assert.ok(shown.unblurred >= shown.plausible);
+    await page.locator("[data-export]").click();
+    const job = await until(async () => {
+      const j = (await engine.state()).job;
+      return j?.kind === "render" && j.state !== "running" ? j : null;
+    }, "fin de l'export", 60000);
+    assert.equal(job.state, "done", job.message);
+    const body = fs.readFileSync(job.export.report, "utf8");
+    assert.deepEqual(reportNumbers(body), shown, `compte rendu :\n${body}`);
+    assert.deepEqual(ui.errors, []);
+  } finally {
+    await ui?.close();
+    await engine.stop();
+  }
+});

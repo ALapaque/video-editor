@@ -33,9 +33,11 @@ web ou d'une autre adresse.
 ## Ce qui passe par le réseau
 
 1. **Les modèles de détection**, la première fois que chacun sert, depuis des adresses figées
-   (Hugging Face et GitHub). Leur empreinte est vérifiée avant usage. Liste et adresses :
-   [MODELS.md](MODELS.md). Flouto n'envoie rien à ces serveurs, sinon la demande du fichier
-   (comme tout téléchargement, elle leur fait connaître votre adresse IP).
+   (Hugging Face et GitHub). La connexion est chiffrée et le certificat du site est toujours
+   vérifié : avec les autorités reconnues par votre système, puis, si elles ne suffisent pas,
+   avec la liste livrée dans Flouto. L'empreinte du fichier reçu est vérifiée avant usage.
+   Liste et adresses : [MODELS.md](MODELS.md). Flouto n'envoie rien à ces serveurs, sinon la
+   demande du fichier (comme tout téléchargement, elle leur fait connaître votre adresse IP).
 2. **La question des mises à jour**, au démarrage de l'application de bureau : elle lit le
    fichier `latest.json` de la page des versions sur GitHub. Une mise à jour n'est téléchargée
    qu'avec votre accord et n'est installée que si sa signature est valide. Pour couper cette

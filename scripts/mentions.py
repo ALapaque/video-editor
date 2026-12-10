@@ -54,6 +54,10 @@ PYTHON: dict[str, tuple[str, str, str]] = {
     "typing-extensions": ("PSF-2.0", "https://github.com/python/typing_extensions", "utilisée par ONNX"),
     "sympy": ("BSD-3-Clause", "https://github.com/sympy/sympy", "Windows : utilisée par ONNX Runtime DirectML"),
     "mpmath": ("BSD-3-Clause", "https://github.com/mpmath/mpmath", "Windows : utilisée par SymPy"),
+    "truststore": ("MIT", "https://github.com/sethmlarson/truststore",
+                   "téléchargement des modèles : vérifie le certificat des sites avec les autorités du système"),
+    "certifi": ("MPL-2.0", "https://github.com/certifi/python-certifi",
+                "téléchargement des modèles : liste d'autorités de certification (Mozilla) livrée avec Flouto"),
 }
 
 # Ce qui entre dans l'installeur sans passer par uv.lock.

@@ -21,6 +21,7 @@ leur code source.
 | Bibliothèque | Licence | Rôle | Adresse |
 |---|---|---|---|
 | av | BSD-3-Clause | lecture et écriture des vidéos ; embarque FFmpeg (voir plus bas) | https://github.com/PyAV-Org/PyAV |
+| certifi | MPL-2.0 | téléchargement des modèles : liste d'autorités de certification (Mozilla) livrée avec Flouto | https://github.com/certifi/python-certifi |
 | flatbuffers | Apache-2.0 | utilisée par ONNX Runtime | https://github.com/google/flatbuffers |
 | ml-dtypes | Apache-2.0 | utilisée par ONNX | https://github.com/jax-ml/ml_dtypes |
 | mpmath | BSD-3-Clause | Windows : utilisée par SymPy | https://github.com/mpmath/mpmath |
@@ -32,6 +33,7 @@ leur code source.
 | packaging | Apache-2.0 OR BSD-2-Clause | utilisée par ONNX Runtime | https://github.com/pypa/packaging |
 | protobuf | BSD-3-Clause | lecture des fichiers de modèles | https://github.com/protocolbuffers/protobuf |
 | sympy | BSD-3-Clause | Windows : utilisée par ONNX Runtime DirectML | https://github.com/sympy/sympy |
+| truststore | MIT | téléchargement des modèles : vérifie le certificat des sites avec les autorités du système | https://github.com/sethmlarson/truststore |
 | typing-extensions | PSF-2.0 | utilisée par ONNX | https://github.com/python/typing_extensions |
 | Python 3.12 | PSF-2.0 | l'interpréteur, embarqué par PyInstaller | https://www.python.org |
 | PyInstaller (programme de lancement) | GPL-2.0-or-later avec exception pour le programme de lancement | empaquette le moteur ; l'exception permet de l'utiliser pour tout programme | https://pyinstaller.org |

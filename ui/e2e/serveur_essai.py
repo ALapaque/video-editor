@@ -40,7 +40,10 @@ def fake_check(work: Path) -> None:
       (boîtes de 4 pixels : trop petites pour mesurer leur détail, donc gardées), `check_found` ;
     - `attendre` : chaque image après la première (regardée tout de suite : l'étape `check` et
       son décompte sont alors posés) attend que le fichier `<dossier>/lacher` existe (60 s au plus) :
-      le parcours voit l'écran du contrôle en cours aussi longtemps qu'il le faut.
+      le parcours voit l'écran du contrôle en cours aussi longtemps qu'il le faut ;
+    - `preparer` : le chargement du détecteur attend que le fichier `<dossier>/pret` existe (60 s
+      au plus) : le parcours voit l'écran d'avant la première image (sur une vraie machine, les
+      quelques secondes du chargement du modèle).
     Rien n'est changé quand la variable est absente."""
     mode = os.environ.get("FLOUTO_E2E_CHECK", "")
     if not mode:
@@ -51,17 +54,20 @@ def fake_check(work: Path) -> None:
 
     from flouto import verify
 
-    gate = work / "lacher"
+    def wait(gate: Path) -> None:
+        end = time.monotonic() + 60
+        while not gate.exists() and time.monotonic() < end:
+            time.sleep(0.05)
 
     def detector_for(project, video, device):
+        if "preparer" in mode:
+            wait(work / "pret")
         seen = [0]
 
         def detect(rgb):
             seen[0] += 1
             if "attendre" in mode and seen[0] > 1:
-                end = time.monotonic() + 60
-                while not gate.exists() and time.monotonic() < end:
-                    time.sleep(0.05)
+                wait(work / "lacher")
             if "trouve" in mode:
                 return {"face": np.array([[10, 10, 14, 14, 0.99]], np.float32),
                         "plate": np.array([[30, 10, 34, 14, 0.99]], np.float32)}

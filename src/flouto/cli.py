@@ -369,24 +369,33 @@ def cmd_info(args: argparse.Namespace) -> int:
 
 
 def cmd_models(args: argparse.Namespace) -> int:
-    """Prépare l'utilisation hors ligne : télécharge d'un coup tous les modèles qui manquent."""
-    from .models import download_all, missing, models_dir
+    """Prépare l'utilisation hors ligne : télécharge d'un coup tous les modèles qui manquent,
+    ou seulement ceux dont on donne le nom."""
+    from .models import download_all, known, missing, models_dir
 
-    absent = missing()
+    wanted = list(dict.fromkeys(args.names))
+    unknown = [name for name in wanted if name not in known()]
+    if unknown:
+        print(f"Modèle inconnu : {', '.join(unknown)}. Choix possibles : {', '.join(known())}.", file=sys.stderr)
+        return 2
+    absent = [(name, size) for name, size in missing() if not wanted or name in wanted]
     print(f"Dossier des modèles : {models_dir()}")
     if not absent:
-        print("Tous les modèles sont déjà sur cet ordinateur : Flouto fonctionne sans Internet.")
+        print("Ces modèles sont déjà sur cet ordinateur." if wanted else
+              "Tous les modèles sont déjà sur cet ordinateur : Flouto fonctionne sans Internet.")
         return 0
     total = sum(size for _, size in absent)
     print(f"À télécharger : {len(absent)} modèle(s), environ {total:.0f} Mo.")
-    failed = [error for _, error in download_all() if error]
+    results = download_all(wanted) if wanted else download_all()
+    failed = [error for _, error in results if error]
     for error in failed:
         print(f"Erreur : {error}", file=sys.stderr)
     if failed:
         print(f"{len(failed)} modèle(s) non téléchargé(s). Relancez la commande : "
               "elle reprendra là où elle s'est arrêtée.")
         return 1
-    print("Tous les modèles sont prêts : Flouto fonctionne désormais sans Internet.")
+    print("Ces modèles sont prêts." if wanted else
+          "Tous les modèles sont prêts : Flouto fonctionne désormais sans Internet.")
     return 0
 
 
@@ -536,6 +545,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_info)
 
     p = sub.add_parser("models", help="préparer l'utilisation hors ligne : télécharger d'un coup tous les modèles")
+    p.add_argument("names", nargs="*", metavar="modèle",
+                   help="seulement ces modèles (par défaut : tous ceux qui manquent)")
     p.set_defaults(func=cmd_models)
 
     p = sub.add_parser("journal", help="afficher le chemin du journal du moteur et ses dernières lignes")

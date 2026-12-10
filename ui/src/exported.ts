@@ -4,7 +4,7 @@
 // qu'on puisse y revenir pendant la correction. Tout est reconnu au code, jamais à la phrase.
 import { computed, reactive, watch } from "vue";
 import type { ExportFound, ExportResult } from "./api";
-import { job, project } from "./store";
+import { job, project, segments } from "./store";
 import { clock } from "./wizard";
 
 /** Instants montés au plus dans la liste (le reste : « et N autres »). */
@@ -59,19 +59,30 @@ export function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+/** Montage du projet ouvert, image par image : c'est lui qui place chaque instant de la vidéo exportée. */
+const montage = computed(() => segments.value.map((s) => `${s.clip.id}:${s.inFrame}-${s.outFrame}`).join(" "));
+
 /** Dernier contrôle qui a trouvé quelque chose de net, pour le projet ouvert : la liste reste
- *  sous la main pendant la correction, jusqu'au prochain export complet ou à sa fermeture. */
-export const lastFound = reactive({ path: "", output: "", found: [] as ExportFound[] });
+ *  sous la main pendant la correction, jusqu'au prochain export complet ou à sa fermeture.
+ *  `montage` : le montage qui a donné cette vidéo (ses instants se comptent dans ce montage-là). */
+export const lastFound = reactive({ path: "", output: "", montage: "", found: [] as ExportFound[] });
 
 export function keepExport(result: ExportResult | null | undefined): void {
   const found = result?.check?.code === "check_found" ? result.check.found : [];
-  Object.assign(lastFound, { path: project.value?.path ?? "", output: result?.output ?? "", found: [...found] });
+  Object.assign(lastFound, { path: project.value?.path ?? "", output: result?.output ?? "", montage: montage.value, found: [...found] });
 }
 export function dropFound(): void {
-  Object.assign(lastFound, { path: "", output: "", found: [] });
+  Object.assign(lastFound, { path: "", output: "", montage: "", found: [] });
 }
-/** Instants nets du dernier export du projet ouvert. */
-export const foundNow = computed(() => (lastFound.path && lastFound.path === project.value?.path ? instants(lastFound.found) : []));
+/** Quelque chose est resté net dans le dernier export du projet ouvert. */
+const kept = computed(() => !!lastFound.path && lastFound.path === project.value?.path && lastFound.found.length > 0);
+/** Vrai : le montage a changé depuis cet export (coupe, passage retiré ou déplacé). Ses instants ne
+ *  tombent plus au même endroit de la vidéo : ils ne sont plus proposés (un instant faux ferait
+ *  croire qu'il n'y a rien à voir), on dit à la place d'exporter de nouveau. Le montage remis
+ *  comme il était (annulation), ils reviennent. */
+export const foundMoved = computed(() => kept.value && lastFound.montage !== montage.value);
+/** Instants nets du dernier export du projet ouvert (aucun dès que le montage a changé : `foundMoved`). */
+export const foundNow = computed(() => (kept.value && !foundMoved.value ? instants(lastFound.found) : []));
 
 // Fin d'un export complet (dans les deux modes) : ses instants remplacent ceux d'avant.
 watch(() => job.value?.state, (now, before) => {

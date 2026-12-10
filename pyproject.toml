@@ -16,6 +16,11 @@ dependencies = [
     "onnxruntime-directml==1.24.4; sys_platform == 'win32'",
     # macOS (CoreML inclus) et Linux (CPU).
     "onnxruntime>=1.24; sys_platform != 'win32'",
+    # Téléchargement des modèles : vérification du certificat des sites avec les autorités
+    # reconnues par le système (trousseau de macOS, magasin de Windows), puis avec une liste
+    # livrée dans l'application. Sans elles, l'application installée ne peut rien télécharger.
+    "truststore>=0.10",
+    "certifi>=2025.1.31",
 ]
 
 [project.scripts]
