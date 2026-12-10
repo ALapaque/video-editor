@@ -1,11 +1,14 @@
 <script setup lang="ts">
 // Liste des raccourcis clavier du mode avancé, ouverte par le bouton « ? » ou la touche ?.
-import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import { useDialog } from "../dialog";
 import Icon from "./Icon.vue";
 
 const emit = defineEmits<{ close: [] }>();
 const box = ref<HTMLDivElement>();
-let opener: Element | null = null;
+// clavier : comportement commun des dialogues (focus placé, Tab qui reste dedans, Échap qui ferme,
+// focus rendu au bouton « ? ») ; la touche ? la ferme aussi
+useDialog(box, { escape: () => emit("close") });
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const ctrl = mac ? "Cmd" : "Ctrl";
 
@@ -54,21 +57,13 @@ const groups: { title: string; keys: { keys: string[]; text: string }[] }[] = [
 ];
 
 function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape" || event.key === "?") {
-    event.preventDefault();
-    event.stopPropagation();
-    emit("close");
-  }
+  if (event.key !== "?") return;
+  event.preventDefault();
+  event.stopPropagation();
+  emit("close");
 }
-onMounted(() => {
-  opener = document.activeElement;
-  window.addEventListener("keydown", onKey, true);
-  void nextTick(() => box.value?.focus());
-});
-onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onKey, true);
-  if (opener instanceof HTMLElement && document.contains(opener)) opener.focus({ preventScroll: true });
-});
+onMounted(() => window.addEventListener("keydown", onKey, true));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey, true));
 </script>
 
 <template>

@@ -34,7 +34,9 @@ export function dialogOpen(): boolean {
   return count.value > 0;
 }
 
-const FOCUSABLE = "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex='-1'])";
+// `summary` : en-tête d'un bloc repliable (« Voir le diagnostic », licences), atteignable par Tab comme hors
+// d'un dialogue
+const FOCUSABLE = "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex]:not([tabindex='-1'])";
 
 /** Éléments atteignables par Tab dans le dialogue, dans l'ordre du document (cachés exclus). */
 export function focusables(box: HTMLElement): HTMLElement[] {

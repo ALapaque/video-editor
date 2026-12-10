@@ -19,10 +19,10 @@ import { confidence, confidenceInfo, setTracksDisabled, thumbUrl } from "../extr
 import { displayName } from "../blurs";
 import { almostItems, annoyingItems, closeSheet, review, sheetItems, type SheetItem } from "../review";
 import { busy, formatTime, notify, player, seekTime, send, state } from "../store";
+import { useDialog } from "../dialog";
 import Icon from "./Icon.vue";
 
 const box = ref<HTMLDivElement>();
-let opener: Element | null = null;
 
 const almost = computed(() => review.sheetMode === "almost");
 /** Interrupteur « Tous les flous » (hors vue « Non floutés »). */
@@ -230,25 +230,16 @@ function close(): void {
   closeSheet();
 }
 
-function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape" && !state.jobOpen) {
-    event.stopPropagation();
-    close();
-  }
-}
+// clavier : comportement commun des dialogues (focus placé, Tab qui reste dans la planche, Échap qui la
+// ferme, focus rendu au bouton d'origine). Une fenêtre de progression ouverte par-dessus reçoit Échap
+// la première (le dialogue du dessus) : pas besoin d'autre condition ici.
+useDialog(box, { escape: close });
 watch(() => review.sheetMode, () => void nextTick(() => box.value?.querySelector(".sheet-grid")?.scrollTo({ top: 0 })));
 onMounted(() => {
-  opener = document.activeElement;
   // les cases de flous qui n'existent plus (retirés ailleurs, nouvelle analyse) sont oubliées
   forget(0);
-  window.addEventListener("keydown", onKey, true);
-  void nextTick(() => box.value?.focus());
 });
-onBeforeUnmount(() => {
-  watcher?.disconnect();
-  window.removeEventListener("keydown", onKey, true);
-  if (opener instanceof HTMLElement && document.contains(opener)) opener.focus({ preventScroll: true });
-});
+onBeforeUnmount(() => watcher?.disconnect());
 </script>
 
 <template>

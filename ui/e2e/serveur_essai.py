@@ -18,6 +18,8 @@ Variables d'environnement (absentes : rien ne change) :
 - FLOUTO_E2E_CHECK : résultat choisi du contrôle de la vidéo exportée (voir `fake_check`) ;
 - FLOUTO_E2E_NEAR=person ou vehicle : une personne proche (5 s) ou un véhicule proche (8 s)
   sans flou.
+- FLOUTO_E2E_SANS_PROJET=1 : le projet est fabriqué mais pas ouvert ; l'interface commence sur
+  l'accueil « Quelle vidéo voulez-vous flouter ? ».
 """
 
 from __future__ import annotations
@@ -159,7 +161,8 @@ def main() -> None:
         "dir": str(work), "project": str(project.path), "clip": clip.id, "width": info.width, "height": info.height,
         "group": group, "pair": pair, "weak": weak, "dash": dash, "duration": frames / 30,
     }), flush=True)
-    server.serve(project.path, port=0, open_browser=False)
+    empty = os.environ.get("FLOUTO_E2E_SANS_PROJET") == "1"
+    server.serve(None if empty else project.path, port=0, open_browser=False)
 
 
 if __name__ == "__main__":

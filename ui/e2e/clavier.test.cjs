@@ -218,3 +218,79 @@ test("K2 : « Flouto ne répond plus » : le focus va sur « Réessayer maintena
     await engine.stop();
   }
 });
+
+/** L'élément `locator` a le focus. */
+const hasFocus = (locator) => locator.evaluate((e) => e === document.activeElement);
+
+test("K2 (simple) : aide : Tab atteint « Voir le diagnostic » et les licences, Entrée les déplie", { timeout: 60000 }, () =>
+  session("simple", async ({ page }) => {
+    const opener = page.locator("[data-help]");
+    await opener.waitFor({ timeout: 30000 });
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.locator("[data-help-dialog]");
+    await dialog.waitFor();
+    // les en-têtes repliables (<summary>) restent atteignables par Tab, comme hors d'un dialogue
+    for (const [name, details] of [["Voir le diagnostic", ".help-part details"], ["Licences des logiciels inclus dans Flouto", "[data-about-mentions]"]]) {
+      await tabTo(page, (f) => f.tag === "SUMMARY" && f.text === name, `« ${name} »`, 30);
+      await page.keyboard.press("Enter");
+      await until(() => dialog.locator(details).first().evaluate((d) => d.open), `« ${name} » se déplie`);
+    }
+    await trapped(page, "help-dialog", 12);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.ok(await hasFocus(opener), "le focus revient au bouton d'aide");
+  }));
+
+test("K2 (advanced) : raccourcis : Tab retenu, Échap et ? ferment, le focus revient au bouton « ? »", { timeout: 60000 }, () =>
+  session("advanced", async ({ page }) => {
+    await page.locator('[data-entry="sweep"]').waitFor({ timeout: 30000 });
+    await noDialog(page); // la fenêtre de progression de l'aperçu s'est fermée : la page répond
+    const opener = page.locator(".keys-btn");
+    const dialog = page.locator(".shortcuts-dialog");
+    for (const key of ["Escape", "?"]) {
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      await until(async () => ((await focused(page)).dialog ?? "").includes("shortcuts-dialog"), "le focus est dans la fenêtre des raccourcis");
+      await trapped(page, "shortcuts-dialog", 6);
+      await page.keyboard.press(key);
+      await dialog.waitFor({ state: "detached" });
+      assert.ok(await hasFocus(opener), `${key} : le focus revient au bouton « ? »`);
+    }
+  }));
+
+test("K2 (simple) : « Libérer de la place » : Tab retenu, Échap ferme et rend le focus au bouton", { timeout: 60000 }, () =>
+  session("simple", async ({ page }) => {
+    const opener = page.locator("[data-storage]");
+    await opener.waitFor({ timeout: 30000 });
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.locator(".dialog.storage");
+    await dialog.waitFor();
+    await until(async () => ((await focused(page)).dialog ?? "").includes("storage"), "le focus est dans le dialogue");
+    await trapped(page, "storage", 10);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.ok(await hasFocus(opener), "le focus revient au bouton « Libérer de la place »");
+  }, { env: { FLOUTO_E2E_SANS_PROJET: "1" } }));
+
+test("K2 (advanced) : planche des flous : Tab retenu dans les deux sens, Échap ferme et rend le focus", { timeout: 90000 }, () =>
+  session("advanced", async ({ page }) => {
+    const opener = page.locator('[data-entry="annoying"]');
+    await opener.waitFor({ timeout: 30000 });
+    await noDialog(page); // la fenêtre de progression de l'aperçu s'est fermée : la page répond
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const sheet = page.locator(".dialog.sheet");
+    await sheet.waitFor();
+    await until(async () => ((await focused(page)).dialog ?? "").includes("sheet"), "le focus est dans la planche");
+    // Maj+Tab dès l'ouverture : on reste dans la planche (on ne revient pas à la page derrière)
+    await page.keyboard.press("Shift+Tab");
+    const back = await focused(page);
+    assert.ok((back.dialog ?? "").includes("sheet"), `Maj+Tab à l'ouverture : le focus est sorti de la planche (${JSON.stringify(back)})`);
+    await trapped(page, "sheet", 40);
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    assert.ok(await hasFocus(opener), "le focus revient à « Flous gênants »");
+  }));
