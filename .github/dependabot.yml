@@ -34,6 +34,12 @@ updates:
     groups:
       interface:
         patterns: ["*"]
+    ignore:
+      # TypeScript 7 : vue-tsc (le contrôle des types de l'interface, `npm run build`) ne sait
+      # pas encore s'en servir, la compilation ne démarre même pas. À retirer quand vue-tsc
+      # l'acceptera.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "Dépendances de l'interface"
 
@@ -70,5 +76,13 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    ignore:
+      # tauri-action 1 change ce qu'il publie (adresses dans latest.json, nom des paquets de
+      # mise à jour, notes de la version, option `includeUpdaterJson` renommée). La tâche
+      # « publication » d'installeurs.yml et le flux « Promotion » lisent tout cela : ils sont
+      # à adapter en même temps, et les contrôles d'une demande de fusion ne les exécutent pas.
+      # À faire à part, puis retirer cette exclusion.
+      - dependency-name: "tauri-apps/tauri-action"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "Actions GitHub"

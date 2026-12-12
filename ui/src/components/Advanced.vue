@@ -228,7 +228,6 @@ async function dashChoice(mode: "track" | "fixed" | "cancel"): Promise<void> {
 }
 
 // --- Flou ajouté à la main : il suit ce qui est entouré, ou reste fixe ----------
-const followButton = ref<HTMLButtonElement>();
 /** Suivi lancé depuis le dialogue : clip du flou à sélectionner à la fin, et retour à la boucle de vérification. */
 let followed: { clip: string; guided: boolean } | null = null;
 // les deux questions posées après un tracé : comportement commun des dialogues ; Échap annule le
@@ -620,7 +619,7 @@ onBeforeUnmount(() => {
           <h2 id="blur-title"><Icon name="plus" :size="18" />Ajouter un flou</h2>
           <p>Que faire du rectangle que vous venez de tracer ?</p>
           <div class="choices">
-            <button ref="followButton" class="primary" @click="blurChoice('follow')"><span>Suivre ce que j'ai entouré<small>Le flou suit ce que vous avez entouré, image par image, dans tout ce passage du montage. Il s'arrête seul à un changement de plan. À choisir pour une personne, une plaque, tout ce qui bouge dans l'image.</small></span></button>
+            <button class="primary" @click="blurChoice('follow')"><span>Suivre ce que j'ai entouré<small>Le flou suit ce que vous avez entouré, image par image, dans tout ce passage du montage. Il s'arrête seul à un changement de plan. À choisir pour une personne, une plaque, tout ce qui bouge dans l'image.</small></span></button>
             <button @click="blurChoice('fixed')"><span>Flou fixe<small>{{ state.pendingBlur.guided ? "Le même rectangle, immobile, pendant tout le passage vérifié." : "Le même rectangle, immobile, pendant 2 s. Vous réglerez son début et sa fin dans l'onglet « Flous »." }}</small></span></button>
           </div>
           <div class="row end"><button @click="blurChoice('cancel')">Annuler</button></div>
