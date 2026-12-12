@@ -552,8 +552,15 @@ function draw(): void {
     for (const z of zones) {
       const [x1, y1, x2, y2] = z;
       const cells = look.solid ? 8 : look.cells;
-      const cw = x2 - x1 >= y2 - y1 ? cells : Math.max(1, Math.round((cells * (x2 - x1)) / (y2 - y1)));
-      const ch = x2 - x1 >= y2 - y1 ? Math.max(1, Math.round((cells * (y2 - y1)) / (x2 - x1))) : cells;
+      // mosaïque propre à l'objet (la même d'une image à l'autre, comme à l'enregistrement) ;
+      // sinon d'après les proportions de la zone
+      const grid = look.solid ? undefined : z[11];
+      const cw = grid
+        ? Math.max(1, Math.min(cells, grid[0]))
+        : x2 - x1 >= y2 - y1 ? cells : Math.max(1, Math.round((cells * (x2 - x1)) / (y2 - y1)));
+      const ch = grid
+        ? Math.max(1, Math.min(cells, grid[1]))
+        : x2 - x1 >= y2 - y1 ? Math.max(1, Math.round((cells * (y2 - y1)) / (x2 - x1))) : cells;
       scratch.width = cw;
       scratch.height = ch;
       if (!sc) break;

@@ -267,15 +267,18 @@ Un modèle de plaques entraîné sur vos propres vidéos s'installe dans
    listé parmi les objets non floutés. Enfin, une personne ou un véhicule proche que rien ne
    floute est signalé à la vérification.
 2. **Zones de flou.** Pour chaque piste : la boîte détectée sur l'image, stabilisée, plus une
-   marge ; interpolation (un peu élargie) dans les trous de détection ; prolongation avant et
-   après. Chaque étape n'ajoute que ce dont elle a besoin : le flou serre l'objet. Ces zones
-   sont recalculées à chaque rendu à partir des pistes et des réglages de flou.
+   marge ; interpolation dans les trous de détection, élargie au-delà de la première image
+   manquée ; prolongation avant et après. Chaque étape n'ajoute que ce dont elle a besoin : le
+   flou serre l'objet. Ces zones sont recalculées à chaque rendu à partir des pistes et des
+   réglages de flou.
 3. **Rendu.** Les passages gardés sont décodés dans l'ordre du montage, floutés et encodés une
    seule fois. Le flou remplace la zone par cinq cellules de couleur moyenne au plus,
    ré-agrandies en lissant : l'information d'origine est détruite, pas atténuée. Les visages
    sont floutés en ellipse, les plaques et le compteur en rectangle arrondi ; la forme contient
-   toujours toute la boîte détectée. Les zones sont stabilisées (position moyennée, taille
-   régulière) sans jamais découvrir la détection de l'image. Pour un objet suivi, un contour
+   toujours toute la boîte détectée. Les zones sont stabilisées sans jamais découvrir la
+   détection de l'image : la position est lissée (un petit écart est tenu pour du tremblement,
+   un grand est suivi), la taille est tenue et ne change que par crans, et le motif de la
+   mosaïque reste le même d'une image à l'autre pour un même objet. Pour un objet suivi, un contour
    précis peut être calculé à la demande : le flou épouse alors la silhouette de l'objet. Tout
    ce qui est hors des zones reste identique à la source avant encodage ; le 10 bits et les
    métadonnées de couleur sont conservés. Les métadonnées personnelles (position GPS, date de

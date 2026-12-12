@@ -395,9 +395,13 @@ export interface State {
 }
 
 /** Zone sur une image : x1, y1, x2, y2, forme, rayon, catégorie, piste, score (null si interpolée),
- *  pistes réunies dans la zone, puis — seulement pour la forme "contour" — le contour précis :
- *  liste de points [x, y] en pixels de l'image source, à tracer comme un polygone fermé. */
-export type ZoneTuple = [number, number, number, number, string, number, string, number, number | null, number[]?, number[][]?];
+ *  pistes réunies dans la zone, puis — pour la forme "contour", sinon null — le contour précis :
+ *  liste de points [x, y] en pixels de l'image source, à tracer comme un polygone fermé ; enfin,
+ *  quand l'objet a les siennes, les cellules de mosaïque [en largeur, en hauteur]. */
+export type ZoneTuple = [
+  number, number, number, number, string, number, string, number, number | null,
+  number[]?, (number[][] | null)?, [number, number]?,
+];
 
 /** Détection écartée sur une image : x1, y1, x2, y2 (boîte brute), catégorie, piste, score. */
 export type DroppedTuple = [number, number, number, number, string, number, number | null];

@@ -27,6 +27,22 @@ pour essai depuis la 0.0.5.
 - Vos projets existants prennent ces réglages à l'ouverture, et une vérification courte vous
   est proposée, sans refaire l'analyse. Un réglage que vous aviez changé vous-même est gardé.
 
+### Un flou qui ne sautille plus
+
+- La taille du flou ne change plus à chaque image. Elle suivait la détection, qui bouge de
+  quelques pixels d'une image à l'autre même sur un objet immobile : le flou grossissait et
+  rétrécissait sans arrêt. Elle est maintenant tenue, et ne change que lorsque l'objet grossit
+  ou rétrécit vraiment. Sur les vidéos d'essai, ces va-et-vient sont cinq à dix fois plus rares.
+- Le motif de la mosaïque reste le même d'une image à l'autre pour un même objet. Il basculait
+  d'un coup (deux rangées de carreaux, puis trois, puis deux) dès que les proportions de la
+  zone changeaient d'un rien : jusqu'à une image sur cinq sur une vidéo filmée en roulant.
+- Quand le détecteur manque l'objet le temps d'une image, le flou garde sa taille au lieu de
+  grossir pour cette image. Avec le préréglage rapide, qui n'analyse qu'une image sur deux, il
+  grossissait une image sur deux.
+- Une secousse de la caméra est suivie : le flou reste sur l'objet. La détection de chaque
+  image reste toujours couverte, avec la moitié de la marge au moins.
+- L'aperçu montre le même motif de mosaïque que la vidéo enregistrée.
+
 ### Moins de risques de laisser passer un visage ou une plaque
 
 - Un objet qui traverse l'image très vite, ou que le détecteur perd une fraction de seconde,

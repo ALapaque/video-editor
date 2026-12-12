@@ -179,17 +179,43 @@ def test_margin_and_clamping(video_info):
 
 
 def test_temporal_pad_only_where_the_object_was_not_seen(video_info):
-    """Image avec détection : la boîte telle quelle. Image sans détection (trou comblé) : la zone
-    s'étend vers les images voisines, d'un quart de sa taille au plus de chaque côté."""
-    obs = [(i * F, (100 + 60 * i, 100, 140 + 60 * i, 120), 0.9) for i in (0, 1, 2, 4, 5, 6)]
+    """Image avec détection : la boîte telle quelle. Une seule image manquée : interpolée, rien
+    de plus. Trou de détection plus long : au-delà de la première image manquée, la zone s'étend
+    le long du déplacement, d'un quart de sa taille au plus de chaque côté."""
+    obs = [(i * F, (100 + 60 * i, 100, 140 + 60 * i, 120), 0.9) for i in (0, 1, 2, 4, 5, 6, 10, 11)]
     z = TrackZones(track(obs), settings(temporal_pad_frames=1, smooth=False), video_info)
     assert z.zone(2 * F) == (220, 100, 260, 120)  # détectée : rien de plus
-    assert z.zone(3 * F) == (270, 100, 330, 120)  # interpolée (280 à 320), 10 pixels de chaque côté
-    slow = [(i * F, (100 + 4 * i, 100, 140 + 4 * i, 120), 0.9) for i in (0, 1, 2, 4, 5, 6)]
+    # une image manquée : avant, la réunion avec les deux voisines (270 à 330), soit un flou plus
+    # gros le temps d'une image à chaque détection manquée
+    assert z.zone(3 * F) == (280, 100, 320, 120)
+    assert z.zone(7 * F) == (520, 100, 560, 120)  # première image d'un trou de trois
+    assert z.zone(8 * F) == (570, 100, 630, 120)  # milieu du trou (580 à 620) : 10 pixels de chaque côté
+    slow = [(i * F, (100 + 4 * i, 100, 140 + 4 * i, 120), 0.9) for i in (0, 1, 2, 6, 7, 8)]
     z = TrackZones(track(slow), settings(temporal_pad_frames=1, smooth=False), video_info)
-    assert z.zone(3 * F) == (108, 100, 156, 120)  # objet lent : réunion entière des deux voisines
+    assert z.zone(4 * F) == (112, 100, 160, 120)  # objet lent : le chemin d'une image, 4 pixels
+    z = TrackZones(track(slow), settings(temporal_pad_frames=0, smooth=False), video_info)
+    assert z.zone(4 * F) == (116, 100, 156, 120)  # réglé à zéro : la boîte interpolée telle quelle
     # et le flou déborde d'une image avant la première détection
+    z = TrackZones(track(slow), settings(temporal_pad_frames=1, smooth=False), video_info)
     assert z.zone(-F) == (100, 100, 140, 120) and z.zone(-2 * F) is None
+
+
+def test_frames_the_analysis_skips_are_not_detection_gaps(video_info):
+    """Analyse d'une image sur deux (préréglage rapide) : les images non regardées sont
+    interpolées, sans grossir. Avant, le flou grossissait une image sur deux."""
+    from flouto.postprocess import analysis_step
+
+    a = pj.Track(1, "plate", [[i * F, 100 + 30 * i, 100, 180 + 30 * i, 140, 0.9] for i in range(0, 40, 2)])
+    b = pj.Track(2, "face", [[i * F, 900, 500 + 9 * i, 960, 580 + 9 * i, 0.9] for i in range(0, 40, 2)])
+    assert analysis_step([a, b], video_info) == 2 * F
+    index = ZoneIndex([a, b], pj.BlurSettings(extend_s=0), video_info)
+    for item in index.items:
+        sizes = {(z[2] - z[0], z[3] - z[1]) for z in (item.zone(i * F) for i in range(2, 37))}
+        assert len(sizes) == 1, sizes
+    # une image sur une : l'écart normal est la durée d'une image, même avec des trous
+    c = pj.Track(3, "plate", [[i * F, 10, 10, 50, 30, 0.9] for i in (0, 4, 5, 9)])
+    assert analysis_step([a, c], video_info) == F
+    assert analysis_step([], video_info) == F and analysis_step([pj.Track(4, "face", [[0, 1, 1, 9, 9, 0.9]])], video_info) == F
 
 
 def test_zone_index_finds_all_active_zones(video_info):
