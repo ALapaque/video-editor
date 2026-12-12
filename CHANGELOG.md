@@ -10,6 +10,23 @@ page des versions.
 Pas encore diffusée. Une partie de ces changements se trouve dans les pré-versions publiées
 pour essai depuis la 0.0.5.
 
+### Des flous précis, et moins de flous sans raison
+
+- Le flou serre l'objet de près. Il était agrandi à chaque étape du calcul (stabilisation,
+  marge, prolongation, raccords) et couvrait souvent plusieurs fois l'objet : le flou d'une
+  plaque emportait le phare et la calandre. Sur une vidéo d'essai filmée en roulant, la surface
+  floutée est divisée par cinq. La marge de départ passe de 20 % à 10 %.
+- Un objet qui se déplace vite est flouté là où il est, et non plus sur toute la bande qu'il
+  vient de parcourir.
+- Deux flous voisins ne sont plus réunis en un grand rectangle qui couvrait aussi tout ce qui
+  se trouvait entre eux.
+- Chaque objet à flouter est remontré au détecteur avec ce qui l'entoure, et plus seulement les
+  objets douteux. L'arrière d'une voiture pris pour un visage, un panneau pris pour une plaque
+  ne sont plus floutés ; ils restent dans « Non floutés à regarder », d'où vous pouvez les
+  flouter quand même.
+- Vos projets existants prennent ces réglages à l'ouverture, et une vérification courte vous
+  est proposée, sans refaire l'analyse. Un réglage que vous aviez changé vous-même est gardé.
+
 ### Moins de risques de laisser passer un visage ou une plaque
 
 - Un objet qui traverse l'image très vite, ou que le détecteur perd une fraction de seconde,

@@ -176,7 +176,7 @@ def save_profile(project: pj.Project) -> dict:
             objects.append({"name": name, "mode": "track", "template": file})
     data = {
         "saved_at": int(time.time()), "preset": project.preset, "kinds": list(project.analysis_settings.kinds),
-        "blur": asdict(project.blur_settings), "objects": objects,
+        "blur": asdict(project.blur_settings), "blur_version": pj.BLUR_VERSION, "objects": objects,
     }
     _profile_file().write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     return profile_summary() or {}
@@ -237,7 +237,8 @@ def apply_profile(project: pj.Project, progress: Progress | None = None, report:
 
     apply_preset(project, data.get("preset", "normal"))
     names = {f for f in pj.BlurSettings.__dataclass_fields__}
-    project.blur_settings = pj.BlurSettings(**{k: v for k, v in data.get("blur", {}).items() if k in names})
+    stored = pj.upgrade_blur(data.get("blur", {}), data.get("blur_version", 1))
+    project.blur_settings = pj.BlurSettings(**{k: v for k, v in stored.items() if k in names})
     kinds = [k for k in pj.KINDS if k in data.get("kinds", list(pj.KINDS))]
     if kinds != project.analysis_settings.kinds:
         project.analysis_settings.kinds = kinds

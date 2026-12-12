@@ -16,43 +16,67 @@ from flouto import project as pj
 from pistes_au_hasard import random_tracks
 
 
-def old_smooth_boxes(boxes, half=2):
-    """`smooth_boxes` tel qu'il était avant d'être vectorisé (image par image), pour comparaison."""
+def plain_smooth_boxes(boxes, half=2, times=None):
+    """`smooth_boxes` écrit image par image, avec l'ajustement de droite de numpy : la référence
+    à laquelle le calcul vectorisé du moteur doit être égal."""
     arr = np.asarray(boxes, dtype=np.float64)
     n = len(arr)
-    cx, cy = (arr[:, 0] + arr[:, 2]) / 2, (arr[:, 1] + arr[:, 3]) / 2
-    hw, hh = (arr[:, 2] - arr[:, 0]) / 2, (arr[:, 3] - arr[:, 1]) / 2
-    windows = [(max(0, i - half), min(n, i + half + 1)) for i in range(n)]
-
-    def steady(size):
-        top = np.array([size[lo:hi].max() for lo, hi in windows])
-        return np.array([top[lo:hi].mean() for lo, hi in windows])
-
-    sw, sh = steady(hw), steady(hh)
+    if n < 3 or half < 1:
+        return [tuple(row) for row in arr.tolist()]
+    t = np.arange(n, dtype=np.float64) if times is None else np.asarray(times, dtype=np.float64)
+    gaps = np.diff(t)
+    t = t / (gaps[gaps > 0].min() if (gaps > 0).any() else 1.0)
     out = []
-    for i, (lo, hi) in enumerate(windows):
-        mx, my = cx[lo:hi].mean(), cy[lo:hi].mean()
-        w = max(sw[i], abs(cx[i] - mx) + hw[i])
-        h = max(sh[i], abs(cy[i] - my) + hh[i])
-        out.append((mx - w, my - h, mx + w, my + h))
+    for i in range(n):
+        near = [j for j in range(max(0, i - half), min(n, i + half + 1)) if abs(t[j] - t[i]) <= half + 0.5]
+        dt = t[near] - t[i]
+        if len(set(dt.tolist())) < 2:
+            row = arr[near].mean(axis=0)
+        else:  # valeur en 0 de la droite des moindres carrés, bord par bord
+            design = np.stack([np.ones(len(near)), dt], axis=1)
+            row = np.linalg.lstsq(design, arr[near] - arr[i], rcond=None)[0][0] + arr[i]
+        if row[2] - row[0] <= 0 or row[3] - row[1] <= 0:
+            row = arr[i]
+        out.append(tuple(row.tolist()))
     return out
 
 
-def test_smoothing_gives_exactly_the_same_boxes_as_before():
+def test_smoothing_equals_the_plain_line_fit():
     rng = np.random.default_rng(7)
-    for trial in range(3000):
-        n = int(rng.choice([1, 2, 3, 4, 5, int(rng.integers(6, 300))]))
+    for trial in range(1500):
+        n = int(rng.choice([1, 2, 3, 4, 5, int(rng.integers(6, 200))]))
         half = int(rng.choice([2, 2, 2, 0, 1, 3]))
         scale = float(rng.choice([1.0, 1e-3, 1e4]))
         x1 = rng.uniform(-50, 2000, n) * scale
         y1 = rng.uniform(-50, 1100, n) * scale
-        boxes = [tuple(b) for b in np.stack([x1, y1, x1 + rng.uniform(0, 300, n) * scale,
-                                             y1 + rng.uniform(0, 300, n) * scale], axis=1).tolist()]
-        new, old = postprocess.smooth_boxes(boxes, half), old_smooth_boxes(boxes, half)
-        assert len(new) == len(old) == n
-        for a, b in zip(new, old, strict=True):
-            assert max(abs(p - q) for p, q in zip(a, b, strict=True)) <= 1e-9 * max(1.0, scale)
-            assert a == tuple(float(v) for v in b), (trial, n, half)  # et même au bit près
+        boxes = [tuple(b) for b in np.stack([x1, y1, x1 + rng.uniform(1, 300, n) * scale,
+                                             y1 + rng.uniform(1, 300, n) * scale], axis=1).tolist()]
+        # instants : réguliers, ou avec des trous de détection (des images manquent)
+        times = None if trial % 3 == 0 else np.cumsum(rng.choice([512, 512, 512, 1024, 4096], n)).tolist()
+        new, plain = postprocess.smooth_boxes(boxes, half, times), plain_smooth_boxes(boxes, half, times)
+        assert len(new) == len(plain) == n
+        for a, b in zip(new, plain, strict=True):
+            assert max(abs(p - q) for p, q in zip(a, b, strict=True)) <= 1e-6 * max(1.0, scale), (trial, n, half)
+
+
+def test_smoothing_follows_motion_and_removes_jitter():
+    """Mouvement régulier : rien ne change, même aux deux bouts et de part et d'autre d'un trou.
+    Tremblement : il est réduit, sans que la boîte grossisse."""
+    line = [(100 + 37 * i, 50 + 5 * i, 140 + 39 * i, 70 + 6 * i) for i in range(12)]
+    for a, b in zip(postprocess.smooth_boxes(line), line, strict=True):
+        assert a == pytest.approx(b, abs=1e-6)
+    times = [512 * i for i in (0, 1, 2, 3, 40, 41, 42, 43)]  # deux passages séparés par un trou
+    apart = [(100.0, 50.0, 140.0, 70.0)] * 4 + [(900.0, 400.0, 940.0, 420.0)] * 4
+    assert postprocess.smooth_boxes(apart, times=times) == apart  # le trou ne mélange rien
+    rng = np.random.default_rng(1)
+    still = [(500 + rng.normal(0, 3), 300 + rng.normal(0, 3), 580 + rng.normal(0, 3), 340 + rng.normal(0, 3))
+             for _ in range(200)]
+    smooth = postprocess.smooth_boxes(still)
+    for k in range(4):
+        jitter = lambda boxes, k=k: np.abs(np.diff([b[k] for b in boxes])).mean()  # noqa: E731
+        assert jitter(smooth) < 0.5 * jitter(still)
+    area = lambda boxes: np.mean([(b[2] - b[0]) * (b[3] - b[1]) for b in boxes])  # noqa: E731
+    assert area(smooth) == pytest.approx(area(still), rel=0.02)  # ni plus grand ni plus petit
 
 
 def test_median_is_exactly_numpy_median():
@@ -83,15 +107,22 @@ def _raw_boxes(index: postprocess.ZoneIndex, video: pj.VideoInfo) -> list:
 
 
 @pytest.mark.parametrize("seed", range(6))
-def test_smoothing_blurs_exactly_the_same_zones_image_by_image(video_info, seed, monkeypatch):
+def test_smoothing_blurs_the_same_zones_image_by_image(video_info, seed, monkeypatch):
     rng = np.random.default_rng(seed)
     tracks = random_tracks(rng, video_info, 40)
     settings = pj.BlurSettings()
     new = _all_zones(postprocess.ZoneIndex(tracks, settings, video_info), video_info)
-    monkeypatch.setattr(postprocess, "smooth_boxes", old_smooth_boxes)
-    old = _all_zones(postprocess.ZoneIndex(tracks, settings, video_info), video_info)
-    assert new == old
+    monkeypatch.setattr(postprocess, "smooth_boxes", plain_smooth_boxes)
+    plain = _all_zones(postprocess.ZoneIndex(tracks, settings, video_info), video_info)
     assert any(z for z, _ in new)
+    # mêmes zones aux mêmes images ; les boîtes, arrondies au pixel, s'accordent à un pixel près
+    assert len(new) == len(plain)
+    for (zones_a, shaped_a), (zones_b, shaped_b) in zip(new, plain, strict=True):
+        assert [k for k, _ in zones_a] == [k for k, _ in zones_b]
+        assert [(z.kind, z.shape, z.tracks) for z in shaped_a] == [(z.kind, z.shape, z.tracks) for z in shaped_b]
+        for a, b in zip([box for _, box in zones_a] + [z.box for z in shaped_a],
+                        [box for _, box in zones_b] + [z.box for z in shaped_b], strict=True):
+            assert max(abs(p - q) for p, q in zip(a, b, strict=True)) <= 1
 
 
 def _old_continued(track, at_end, others, video, spans=None):

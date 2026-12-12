@@ -90,7 +90,7 @@ def track(obs) -> pj.Track:
 
 
 def settings(**kw) -> pj.BlurSettings:
-    base = dict(margin=0.0, min_margin_px=0, extend_s=0.0, extend_growth=0.0, temporal_pad_frames=0)
+    base = dict(margin=0.0, min_margin_px=0, extend_s=0.0, extend_growth=0.0, gap_growth=0.0, temporal_pad_frames=0)
     base.update(kw)
     return pj.BlurSettings(**base)
 
@@ -124,13 +124,43 @@ def test_blur_is_extended_before_and_after(video_info):
     assert z.zone(3 * F) is None and z.zone(27 * F) is None
 
 
-def test_extension_covers_object_that_stopped(video_info):
-    """Si l'objet s'arrête au lieu de continuer, la prolongation le couvre quand même."""
-    obs = [(i * F, (500 + 10 * i, 300, 560 + 10 * i, 330), 0.9) for i in range(10)]
+def test_extension_covers_slow_object_that_stopped(video_info):
+    """Objet lent qui s'arrête au lieu de continuer : la prolongation le couvre quand même."""
+    obs = [(i * F, (500 + 4 * i, 300, 560 + 4 * i, 330), 0.9) for i in range(10)]
     z = TrackZones(track(obs), settings(extend_s=0.2), video_info)
     last = obs[-1][1]
-    for i in range(10, 16):
+    for i in range(10, 16):  # 24 pixels de course en 6 images : moins de la moitié de l'objet
         assert covers(z.zone(i * F), last)
+
+
+def test_extension_of_fast_object_follows_it_without_a_band(video_info):
+    """Objet rapide (plaque croisée sur la route) : la prolongation suit sa trajectoire. Elle ne
+    floute plus toute la bande entre sa dernière position et sa position extrapolée."""
+    def true_box(i):
+        return (200 + 50 * i, 300, 240 + 50 * i, 314)  # 40 x 14, plus que sa largeur par image
+
+    obs = [(i * F, true_box(i), 0.9) for i in range(10)]
+    z = TrackZones(track(obs), pj.BlurSettings(), video_info)
+    for i in range(10, 19):  # 0,3 s de prolongation à 30 i/s
+        zone = z.zone(i * F)
+        assert covers(zone, true_box(i)), f"image {i} non couverte"
+        assert zone[2] - zone[0] <= 2.5 * 40, f"image {i} : bande de {zone[2] - zone[0]} pixels"
+    # avant la correction : 40 pixels de plaque, 600 de flou à la dernière image
+    assert z.zone(19 * F) is not None and z.zone(20 * F) is None
+
+
+def test_fast_object_is_blurred_where_it_is_and_not_over_its_neighbours(video_info):
+    """Sur les images où l'objet a été détecté, le flou tient à sa boîte plus la marge : ni le
+    lissage ni les images voisines ne l'étirent le long de son déplacement."""
+    def true_box(i):
+        return (200 + 50 * i, 300, 240 + 50 * i, 314)
+
+    obs = [(i * F, true_box(i), 0.9) for i in range(12)]
+    z = TrackZones(track(obs), pj.BlurSettings(), video_info)
+    for i in range(12):  # y compris aux deux bouts de la piste, où le voisinage est d'un seul côté
+        zone = z.zone(i * F)
+        assert covers(zone, true_box(i))
+        assert zone[2] - zone[0] <= 40 + 2 * 4 + 2 and zone[3] - zone[1] <= 14 + 2 * 3 + 2, (i, zone)
 
 
 def test_single_detection_is_still_blurred_and_extended(video_info):
@@ -148,13 +178,18 @@ def test_margin_and_clamping(video_info):
     assert z.zone(0)[:2] == (0, 0) and z.zone(F)[2:] == (1920, 1080)
 
 
-def test_temporal_pad_covers_neighbouring_frames(video_info):
-    """Objet rapide : la zone couvre aussi sa position à l'image précédente et suivante."""
-    obs = [(i * F, (100 + 60 * i, 100, 140 + 60 * i, 120), 0.9) for i in range(5)]
-    z = TrackZones(track(obs), settings(temporal_pad_frames=1), video_info)
-    assert z.zone(2 * F) == (160, 100, 320, 120)
+def test_temporal_pad_only_where_the_object_was_not_seen(video_info):
+    """Image avec détection : la boîte telle quelle. Image sans détection (trou comblé) : la zone
+    s'étend vers les images voisines, d'un quart de sa taille au plus de chaque côté."""
+    obs = [(i * F, (100 + 60 * i, 100, 140 + 60 * i, 120), 0.9) for i in (0, 1, 2, 4, 5, 6)]
+    z = TrackZones(track(obs), settings(temporal_pad_frames=1, smooth=False), video_info)
+    assert z.zone(2 * F) == (220, 100, 260, 120)  # détectée : rien de plus
+    assert z.zone(3 * F) == (270, 100, 330, 120)  # interpolée (280 à 320), 10 pixels de chaque côté
+    slow = [(i * F, (100 + 4 * i, 100, 140 + 4 * i, 120), 0.9) for i in (0, 1, 2, 4, 5, 6)]
+    z = TrackZones(track(slow), settings(temporal_pad_frames=1, smooth=False), video_info)
+    assert z.zone(3 * F) == (108, 100, 156, 120)  # objet lent : réunion entière des deux voisines
     # et le flou déborde d'une image avant la première détection
-    assert z.zone(-F) is not None and z.zone(-2 * F) is None
+    assert z.zone(-F) == (100, 100, 140, 120) and z.zone(-2 * F) is None
 
 
 def test_zone_index_finds_all_active_zones(video_info):
@@ -273,6 +308,45 @@ def test_merge_detections_never_shrinks_coverage():
     assert merged[1, :4].tolist() == [800, 800, 840, 820]
 
 
+def test_weak_duplicates_no_longer_enlarge_the_box():
+    """Le modèle propose, autour de chaque objet, des dizaines de boîtes à faible score, souvent
+    plus larges. Les réunir à la meilleure grossissait la plaque d'un tiers en moyenne (mesuré) :
+    la boîte gardée est celle de meilleur score, telle que le modèle l'a placée."""
+    boxes = np.array(
+        [
+            [100, 100, 200, 140, 0.9],  # la plaque, bien placée
+            [80, 90, 230, 160, 0.08],  # propositions faibles, plus larges
+            [95, 85, 205, 150, 0.2],
+            [60, 100, 200, 140, 0.44],  # juste sous la moitié du meilleur score
+        ],
+        dtype=np.float32,
+    )
+    assert merge_detections(boxes).tolist() == [[100, 100, 200, 140, pytest.approx(0.9)]]
+    assert merge_detections(boxes, views=np.array([0, 1, 2, 3])).tolist() == [[100, 100, 200, 140, pytest.approx(0.9)]]
+
+
+def test_object_cut_by_a_tile_edge_is_still_covered_whole():
+    """Objet coupé par le bord d'une tuile : la vue coupée a le meilleur score, la vue entière
+    (autre tuile, score voisin) agrandit la boîte gardée. Une boîte de la MÊME vue, non."""
+    cut = [150, 100, 200, 140, 0.9]
+    whole = [100, 100, 200, 140, 0.7]
+    boxes = np.array([cut, whole], dtype=np.float32)
+    assert merge_detections(boxes, views=np.array([0, 1])).tolist() == [[100, 100, 200, 140, pytest.approx(0.9)]]
+    assert merge_detections(boxes, views=np.array([0, 0])).tolist() == [[150, 100, 200, 140, pytest.approx(0.9)]]
+
+
+def test_weak_detection_of_another_size_does_not_prolong_a_track():
+    """Une détection faible ne prolonge une piste que si elle a à peu près sa taille : sinon la
+    boîte de la piste sautait d'un coup à une proposition deux fois plus grande (et le flou avec)."""
+    t = Tracker("plate", conf_new=0.2, max_gap_pts=30 * F)
+    t.update(0, np.array([[100, 100, 160, 130, 0.9]], dtype=np.float32))
+    t.update(F, np.array([[70, 85, 190, 145, 0.1]], dtype=np.float32))  # même endroit, deux fois plus grande
+    (track,) = t.active
+    assert len(track.obs) == 1
+    t.update(2 * F, np.array([[102, 100, 164, 131, 0.1]], dtype=np.float32))  # faible, mais de sa taille
+    assert len(track.obs) == 2 and track.obs[-1][1:5] == pytest.approx([102, 100, 164, 131])
+
+
 # --- Formes du flou et corrections manuelles -------------------------------
 
 
@@ -289,9 +363,10 @@ def test_ellipse_always_contains_the_whole_detected_box(video_info, margin):
     zone = TrackZones(t, s, video_info).shaped(0)
     assert zone.shape == "ellipse"
     for x, y in [(400, 300), (460, 300), (400, 380), (460, 380)]:
-        # même en retirant le bord adouci, les coins de la boîte restent dans l'ellipse
-        cx, cy = (zone.box[0] + zone.box[2]) / 2, (zone.box[1] + zone.box[3]) / 2
-        assert _inside_ellipse(zone, cx + (x - cx) / (1 - 0.12), cy + (y - cy) / (1 - 0.12))
+        assert _inside_ellipse(zone, x, y)  # les quatre coins de la boîte sont dans l'ellipse
+    # ... sans la dépasser de plus qu'il ne faut : racine de 2 fois la boîte, ou la marge demandée
+    grow = max(1.4143, 1 + 2 * margin)
+    assert zone.box[2] - zone.box[0] <= 60 * grow + 2 and zone.box[3] - zone.box[1] <= 80 * grow + 2
 
 
 def test_rounded_corners_never_uncover_the_detected_box(video_info):

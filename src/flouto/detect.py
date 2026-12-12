@@ -124,19 +124,34 @@ def to_frame_coords(boxes: np.ndarray, crop: Crop) -> np.ndarray:
     return out
 
 
-def merge_detections(boxes: np.ndarray, iou_thr: float = 0.5, ios_thr: float = 0.7) -> np.ndarray:
-    """Fusionne les doublons issus de tuiles voisines. Entrée et sortie : (n, 5).
+# Une boîte absorbée n'agrandit la boîte gardée que si son score vaut au moins cette part du sien.
+# Autour d'une vraie détection, le modèle propose des dizaines de boîtes à très faible score, mal
+# placées : les réunir toutes grossissait chaque boîte d'un tiers à la moitié de sa surface.
+MERGE_SCORE_SHARE = 0.5
 
-    Variante de la suppression des non-maxima orientée rappel : quand une boîte
-    est absorbée par une autre de meilleur score, la boîte gardée est agrandie
-    pour couvrir les deux (on ne rétrécit jamais la zone à flouter). Le second
-    critère (intersection rapportée à la plus petite boîte) traite les objets
-    coupés par le bord d'une tuile, vus en entier dans la tuile voisine.
+
+def merge_detections(
+    boxes: np.ndarray, iou_thr: float = 0.5, ios_thr: float = 0.7, views: np.ndarray | None = None
+) -> np.ndarray:
+    """Fusionne les doublons d'un même objet. Entrée et sortie : (n, 5).
+
+    Suppression des non-maxima : de plusieurs boîtes qui se recouvrent, on garde celle de
+    meilleur score, telle que le modèle l'a placée. Le second critère (intersection rapportée à
+    la plus petite boîte) traite les objets coupés par le bord d'une tuile, vus en entier dans
+    la tuile voisine.
+
+    Une seule exception, pour ces objets coupés : si la vue coupée a le meilleur score, la boîte
+    gardée est agrandie pour couvrir aussi la vue entière. Cela ne vaut que pour une boîte
+    absorbée venue d'une autre vue (`views` : numéro de la tuile ou de la passe d'ensemble de
+    chaque boîte ; sans lui, toutes les boîtes sont tenues pour des vues différentes) et dont le
+    score vaut au moins `MERGE_SCORE_SHARE` fois celui de la boîte gardée. Les propositions à
+    faible score du modèle, elles, n'agrandissent plus rien.
     """
     if len(boxes) == 0:
         return boxes.reshape(0, 5)
-    order = np.argsort(-boxes[:, 4])
+    order = np.argsort(-boxes[:, 4], kind="stable")
     boxes = boxes[order].copy()
+    views = None if views is None else np.asarray(views)[order]
     areas = (boxes[:, 2] - boxes[:, 0]).clip(0) * (boxes[:, 3] - boxes[:, 1]).clip(0)
     alive = np.ones(len(boxes), dtype=bool)
     keep = []
@@ -156,11 +171,16 @@ def merge_detections(boxes: np.ndarray, iou_thr: float = 0.5, ios_thr: float = 0
         ios = inter / np.maximum(np.minimum(areas[i], areas[rest]), 1e-6)
         dup = rest[(iou > iou_thr) | (ios > ios_thr)]
         if len(dup):
-            boxes[i, 0] = min(boxes[i, 0], boxes[dup, 0].min())
-            boxes[i, 1] = min(boxes[i, 1], boxes[dup, 1].min())
-            boxes[i, 2] = max(boxes[i, 2], boxes[dup, 2].max())
-            boxes[i, 3] = max(boxes[i, 3], boxes[dup, 3].max())
             alive[dup] = False
+            # La boîte d'origine sert de référence : une boîte agrandie n'en attire pas d'autres.
+            strong = dup[boxes[dup, 4] >= MERGE_SCORE_SHARE * boxes[i, 4]]
+            if views is not None:
+                strong = strong[views[strong] != views[i]]
+            if len(strong):
+                boxes[i, 0] = min(boxes[i, 0], boxes[strong, 0].min())
+                boxes[i, 1] = min(boxes[i, 1], boxes[strong, 1].min())
+                boxes[i, 2] = max(boxes[i, 2], boxes[strong, 2].max())
+                boxes[i, 3] = max(boxes[i, 3], boxes[strong, 3].max())
     return boxes[keep]
 
 
@@ -554,11 +574,13 @@ class Detector:
         outputs = self._infer(blobs, raw, light)
         t2 = time.perf_counter()
         per_crop = [boxes for output in outputs for boxes in self._decode(output)]
-        found = [to_frame_coords(b, c) for b, c in zip(per_crop, crops, strict=False) if len(b)]
+        found = [(to_frame_coords(b, c), i) for i, (b, c) in enumerate(zip(per_crop, crops, strict=False)) if len(b)]
         if not found:
             boxes = np.zeros((0, 5), dtype=np.float32)
         else:
-            boxes = merge_detections(np.concatenate(found))
+            # Numéro de la vue (tuile ou passe d'ensemble) de chaque boîte : voir `merge_detections`.
+            views = np.concatenate([np.full(len(b), i, dtype=np.int32) for b, i in found])
+            boxes = merge_detections(np.concatenate([b for b, _ in found]), views=views)
             h, w = rgb.shape[:2]
             boxes[:, [0, 2]] = boxes[:, [0, 2]].clip(0, w)
             boxes[:, [1, 3]] = boxes[:, [1, 3]].clip(0, h)
