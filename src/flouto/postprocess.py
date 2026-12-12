@@ -9,8 +9,10 @@ floutée à un instant donné est construite ainsi :
 2. Interpolation : entre deux observations, la boîte est interpolée linéairement. Les trous
    de détection sont donc toujours comblés.
 3. Prolongation : avant la première et après la dernière observation, le flou est maintenu
-   pendant `extend_s`. La zone suit la trajectoire de l'objet et grossit avec le temps pour
-   absorber l'incertitude.
+   pendant `extend_s` au plus. La zone suit la trajectoire de l'objet et grossit avec le temps
+   pour absorber l'incertitude ; elle s'arrête dès qu'on ne sait plus où est l'objet
+   (`blind_extension`), et ne s'ajoute pas au couloir qui relie une piste perdue à celle qui
+   la reprend (`ZoneIndex`).
 4. Voisinage temporel : là où l'objet n'a pas été vu (trou, prolongation), union bornée avec
    les zones des images voisines.
 5. Marge : la zone est élargie d'une fraction de sa taille. Sur une image où l'objet a été
@@ -545,12 +547,57 @@ def analysis_step(tracks: list[Track], video: VideoInfo) -> float:
     return frame * min(STEP_MAX_FRAMES, max(1, round(best / frame)))
 
 
+# --- Prolongation à l'aveugle ------------------------------------------------------------------
+#
+# Avant la première détection d'un objet et après la dernière, le flou est prolongé sans rien
+# voir : la zone suit la trajectoire connue. Cela ne protège que si l'on sait où est l'objet, et
+# d'un objet aperçu une ou deux images on ne connaît ni la vitesse ni la durée. Mesuré sur une
+# minute de route (69 objets floutés, le détecteur remontré à chaque image de prolongation avec
+# une vue centrée sur l'endroit attendu) : sur 1 135 flous prolongés, l'objet n'était sous le
+# flou qu'une soixantaine de fois ; ailleurs le flou tombait sur la route, un mur, une autre
+# voiture, et un faux objet vu deux images restait flouté vingt-deux images.
+#
+# Borne : pas plus longtemps que l'objet n'a été vu, plus `EXTEND_SEEN_STEPS` images analysées.
+# Elle retire un cinquième de ces flous et aucun des utiles. Un objet vu plus longtemps que
+# `extend_s` (caméra fixe, plan posé) garde toute sa prolongation. Borner aussi par la distance
+# parcourue en retirait trois utiles : un objet rapide suivi sur dix images a une trajectoire
+# sûre.
+EXTEND_SEEN_STEPS = 2
+
+
+def blind_extension(
+    track: Track, settings: BlurSettings, video: VideoInfo, step: float | None = None
+) -> tuple[float, float]:
+    """Durées, en secondes, pendant lesquelles le flou d'une piste est prolongé à l'aveugle :
+    avant sa première détection, après sa dernière.
+
+    Durée réglée à la main pour cette piste : appliquée telle quelle. Zone tracée à la main :
+    aucune prolongation. Objet désigné puis suivi : le réglage général. Objet détecté : le
+    réglage général, sans dépasser la durée pendant laquelle il a été vu (`EXTEND_SEEN_STEPS`).
+    `step` : écart normal, en PTS, entre deux images analysées (`analysis_step`)."""
+    general = 0.0 if track.source == "manual" else float(settings.extend_s)
+    before = after = general
+    if track.source == "auto" and general > 0 and track.obs:
+        first = min(o[0] for o in track.obs)
+        last = max(o[0] for o in track.obs)
+        grace = EXTEND_SEEN_STEPS * max(float(video.frame_pts), float(step or 0.0))
+        before = after = min(general, (last - first + grace) * float(video.tb))
+    if track.extend_before_s is not None:
+        before = float(track.extend_before_s)
+    if track.extend_after_s is not None:
+        after = float(track.extend_after_s)
+    return before, after
+
+
 class TrackZones:
     """Calcule la zone de flou d'une piste à n'importe quel instant."""
 
-    def __init__(self, track: Track, settings: BlurSettings, video: VideoInfo, step: float | None = None):
+    def __init__(self, track: Track, settings: BlurSettings, video: VideoInfo, step: float | None = None,
+                 joined: tuple[float, float] = (0.0, 0.0)):
         """`step` : écart normal, en PTS, entre deux images analysées (`analysis_step`) ; par
-        défaut la durée d'une image."""
+        défaut la durée d'une image. `joined` : durée, en PTS, du couloir qui relie la piste à
+        celle qui la précède, à celle qui la suit (`bridges` ; 0 : aucun). Le couloir floute déjà
+        le trajet de l'objet : la prolongation à l'aveugle ne s'y ajoute pas (voir `ZoneIndex`)."""
         self.track = track
         if track.source == "manual":
             # Zone tracée à la main : exactement ce qui a été dessiné, sans marge ni prolongation.
@@ -593,10 +640,12 @@ class TrackZones:
         # pixels entiers ne doit rien retirer, la zone est arrondie vers l'extérieur.
         self.strict = min(min(pad) for pad in self.pads) < 2 * ROUNDING
         self.grids = self._grids()
-        before = settings.extend_s if track.extend_before_s is None else track.extend_before_s
-        after = settings.extend_s if track.extend_after_s is None else track.extend_after_s
+        before, after = blind_extension(track, settings, video, self.step)
         self.extend_before = before * self.pts_per_s
         self.extend_after = after * self.pts_per_s
+        # Une durée réglée à la main pour ce flou est appliquée telle quelle, couloir ou non.
+        self.join_before = float(joined[0]) if track.extend_before_s is None else 0.0
+        self.join_after = float(joined[1]) if track.extend_after_s is None else 0.0
         self.pad_pts = settings.temporal_pad_frames * self.frame_pts
         # Les images clés d'une zone tracée à la main sont reliées telles quelles.
         self.gap_growth = 0.0 if track.source == "manual" else settings.gap_growth
@@ -648,17 +697,22 @@ class TrackZones:
     def end(self) -> float:
         return self.pts[-1] + self.extend_after + self.pad_pts
 
+    def _bridged(self, pts: float) -> bool:
+        """`pts` tombe dans un couloir qui relie la piste à une autre : le couloir y floute le
+        trajet de l'objet, la piste n'y ajoute pas sa prolongation à l'aveugle."""
+        return 0 < self.pts[0] - pts < self.join_before or 0 < pts - self.pts[-1] < self.join_after
+
     def raw_box(self, pts: float) -> Box | None:
         """Boîte interpolée ou prolongée à l'instant `pts`, sans marge. None hors piste."""
         first, last = self.pts[0], self.pts[-1]
         if pts < first:
             dt = first - pts
-            if dt > self.extend_before:
+            if dt > self.extend_before or dt < self.join_before:
                 return None
             return self._extended(self.boxes[0], self.v_start, -dt)
         if pts > last:
             dt = pts - last
-            if dt > self.extend_after:
+            if dt > self.extend_after or dt < self.join_after:
                 return None
             return self._extended(self.boxes[-1], self.v_end, dt)
         i = bisect.bisect_right(self.pts, pts) - 1
@@ -702,14 +756,19 @@ class TrackZones:
         Une seule image manquée, ou les images que l'analyse ne regarde pas (une sur deux en
         préréglage rapide), sont simplement interpolées : la réunion avec les zones des images
         voisines y faisait grossir le flou d'un quart le temps d'une image, à chaque fois.
-        Prolongation : la zone du bout suit la trajectoire et grossit."""
+        Prolongation : la zone du bout suit la trajectoire et grossit ; il n'y en a pas dans un
+        couloir qui relie la piste à une autre (`_bridged`)."""
         first, last = self.pts[0], self.pts[-1]
         if pts < first:
             dt = first - pts
-            return None if dt > self.extend_before else self._extended(self.areas[0], self.v_start, -dt)
+            if dt > self.extend_before or dt < self.join_before:
+                return None
+            return self._extended(self.areas[0], self.v_start, -dt)
         if pts > last:
             dt = pts - last
-            return None if dt > self.extend_after else self._extended(self.areas[-1], self.v_end, dt)
+            if dt > self.extend_after or dt < self.join_after:
+                return None
+            return self._extended(self.areas[-1], self.v_end, dt)
         i = bisect.bisect_right(self.pts, pts) - 1
         if i >= len(self.pts) - 1 or self.pts[i] == pts:
             return self.areas[i]
@@ -733,12 +792,15 @@ class TrackZones:
         """Zone de flou (non arrondie, non bornée à l'image) et les deux marges de l'objet.
 
         Une image hors de la piste mais voisine de son bout reprend la zone de ce bout : le flou
-        déborde de `temporal_pad_frames` images."""
+        déborde de `temporal_pad_frames` images. Dans un couloir, seul le bout détecté déborde
+        ainsi, pas la prolongation qui reprend de l'autre côté du couloir."""
         area, at = self._area(pts), pts
         if area is None:
+            bridged = self._bridged(pts)
             for k in range(1, self.settings.temporal_pad_frames + 1):
                 for off in (-k * self.frame_pts, k * self.frame_pts):
-                    area, at = self._area(pts + off), pts + off
+                    at = pts + off
+                    area = None if bridged and not self.pts[0] <= at <= self.pts[-1] else self._area(at)
                     if area is not None:
                         break
                 if area is not None:
@@ -1039,22 +1101,32 @@ class ZoneIndex:
         # Empreintes exactes des pistes, pour l'index suivant : seulement pour un index destiné à
         # être repris (moteur de l'interface), pas pour celui de l'export.
         keep = previous is not None or remember
+        # Couloirs entre une piste perdue et celle qui la reprend (fiche Z2). Dans un couloir, le
+        # flou va de la dernière position de l'une à la première de l'autre : c'est le trajet de
+        # l'objet. Les deux prolongations à l'aveugle (après la première, avant la seconde) s'y
+        # ajoutaient en divergeant, à côté de l'objet : elles n'y sont plus (`TrackZones`). Au-delà
+        # du couloir elles restent : une prolongation plus longue que lui couvre aussi ce que
+        # l'autre piste, si elle n'est pas le même objet, ne couvre pas.
+        pairs = bridges(tracks, settings, video)
+        ways = [corridor(a, b) for a, b in pairs]
+        spans = [float(way.obs[1][0] - way.obs[0][0]) for way in ways]
+        after = {id(a): span for span, (a, _) in zip(spans, pairs, strict=True)}
+        before = {id(b): span for span, (_, b) in zip(spans, pairs, strict=True)}
         self.items = []
         for t in tracks:
             if not is_blurred(t, settings):
                 continue
+            joined = (before.get(id(t), 0.0), after.get(id(t), 0.0))
             if not keep:  # index fait pour servir une fois (export, réglage automatique)
-                self.items.append(TrackZones(t, settings, video, step))
+                self.items.append(TrackZones(t, settings, video, step, joined))
                 continue
-            key = _zones_key(t)
+            key = (_zones_key(t), joined)
             entry = known.get(id(t))
             if entry is None or entry[0] is not t or entry[1] != key:
-                entry = (t, key, TrackZones(t, settings, video, step))
+                entry = (t, key, TrackZones(t, settings, video, step, joined))
             self.known[id(t)] = entry
             self.items.append(entry[2])
-        # Couloirs entre une piste perdue et celle qui la reprend (fiche Z2).
-        for a, b in bridges(tracks, settings, video):
-            way = corridor(a, b)
+        for way in ways:
             if not keep:
                 self.items.append(TrackZones(way, settings, video, step))
                 continue

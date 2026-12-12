@@ -319,7 +319,8 @@ def test_incremental_indexes_equal_indexes_rebuilt_from_scratch(tmp_path, seed):
         corridors += len(postprocess.bridges(tracks, engine.project.blur_settings, clip.video))
         # résumés des pistes de l'état : ceux d'un calcul complet
         docs = engine.state()["project"]["tracks"][clip.id]
-        assert docs == [engine._track_json(t, clip) for t in tracks], done
+        step = postprocess.analysis_step(tracks, clip.video)
+        assert docs == [engine._track_json(t, clip, step) for t in tracks], done
     assert corridors > 0  # des pistes reliées par un couloir étaient bien en jeu
     assert {"retirer", "annuler", "réglage"} <= {d.split(" (")[0] for d in done}
 
@@ -336,7 +337,7 @@ def test_one_correction_recomputes_only_the_changed_track(tmp_path, monkeypatch)
         real_init(self, track, *args, **kwargs)
 
     monkeypatch.setattr(postprocess.TrackZones, "__init__", counting_init)
-    monkeypatch.setattr(engine, "_track_json", lambda t, c: summaries.append(t.id) or real_json(t, c))
+    monkeypatch.setattr(engine, "_track_json", lambda t, *rest: summaries.append(t.id) or real_json(t, *rest))
     target = next(t for t in engine.project.analysis[clip.id].tracks
                   if t.source == "auto" and postprocess.is_blurred(t, engine.project.blur_settings))
     size = engine.begin("flou retiré")

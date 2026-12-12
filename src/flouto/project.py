@@ -144,7 +144,8 @@ class BlurSettings:
     # Marge ajoutée autour de chaque boîte, en fraction de sa taille, de chaque côté.
     margin: float = 0.10
     min_margin_px: int = 3
-    # Prolongation du flou avant l'apparition et après la disparition (secondes).
+    # Prolongation du flou avant l'apparition et après la disparition (secondes), au plus : un
+    # objet détecté n'est pas prolongé plus longtemps qu'il n'a été vu (`blind_extension`).
     extend_s: float = 0.30
     # Pendant la prolongation, la zone grossit de ce facteur par seconde (incertitude).
     extend_growth: float = 1.0

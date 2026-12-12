@@ -60,7 +60,9 @@ from .history import History, snapshot
 from .models import DownloadError, available
 from .postprocess import (
     ZoneIndex,
+    analysis_step,
     below_min_score,
+    blind_extension,
     footprint,
     in_ignore_zone,
     is_blurred,
@@ -1166,7 +1168,8 @@ class Engine:
     def _track_docs(self, project: pj.Project, clip: pj.Clip, tracks: list[pj.Track]) -> list[dict]:
         """Résumés des pistes d'un clip pour l'état, chacun recalculé seulement si sa piste (voir
         `track_signature`), les réglages de flou ou la vidéo ont changé depuis le dernier état."""
-        context = (astuple(project.blur_settings), astuple(clip.video))
+        step = analysis_step(tracks, clip.video)  # écart entre deux images analysées
+        context = (astuple(project.blur_settings), astuple(clip.video), step)
         cached = self._docs.get(clip.id)
         if cached is None or cached[2] is not project or cached[0] != context:
             cached = (context, {}, project)
@@ -1177,22 +1180,26 @@ class Engine:
             sig = track_signature(t)
             entry = known.get(id(t))
             if entry is None or entry[0] is not t or entry[1] != sig:
-                entry = (t, sig, self._track_json(t, clip))
+                entry = (t, sig, self._track_json(t, clip, step))
             fresh[id(t)] = entry
             out.append(entry[2])
         self._docs[clip.id] = (context, fresh, project)
         return out
 
-    def _track_json(self, t: pj.Track, clip: pj.Clip) -> dict:
+    def _track_json(self, t: pj.Track, clip: pj.Clip, step: float | None = None) -> dict:
         v = clip.video
         scores = sorted(o[5] for o in t.obs)
         area, seconds = footprint(t, v)  # la boîte médiane n'est calculée qu'une fois
+        # Prolongation réellement appliquée : celle réglée à la main, sinon le réglage général
+        # borné par la durée où l'objet a été vu (`blind_extension`).
+        before, after = blind_extension(t, self.require().blur_settings, v, step)
         doc = {
             "id": t.id, "kind": t.kind, "name": t.name, "source": t.source, "disabled": t.disabled,
             "forced": t.forced, "below_min_score": below_min_score(t, self.require().blur_settings),
             "best_score": round(max(o[5] for o in t.obs), 2),
             "start": pts_to_sec(int(t.obs[0][0]), v), "end": pts_to_sec(int(t.obs[-1][0]), v),
             "extend_before_s": t.extend_before_s, "extend_after_s": t.extend_after_s,
+            "blur_before_s": round(before, 3), "blur_after_s": round(after, 3),
             "score": round(scores[len(scores) // 2], 2), "count": len(t.obs),
             # Place à l'écran (% de l'image) et gêne si le flou est inutile (taille × durée) :
             # même calcul que `postprocess.nuisance`.

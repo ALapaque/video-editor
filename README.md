@@ -268,8 +268,8 @@ Un modèle de plaques entraîné sur vos propres vidéos s'installe dans
    floute est signalé à la vérification.
 2. **Zones de flou.** Pour chaque piste : la boîte détectée sur l'image, stabilisée, plus une
    marge ; interpolation dans les trous de détection, élargie au-delà de la première image
-   manquée ; prolongation avant et après. Chaque étape n'ajoute que ce dont elle a besoin : le
-   flou serre l'objet. Ces zones sont recalculées à chaque rendu à partir des pistes et des
+   manquée ; prolongation avant et après, jamais plus longue que le temps pendant lequel
+   l'objet a été vu. Chaque étape n'ajoute que ce dont elle a besoin : le flou serre l'objet. Ces zones sont recalculées à chaque rendu à partir des pistes et des
    réglages de flou.
 3. **Rendu.** Les passages gardés sont décodés dans l'ordre du montage, floutés et encodés une
    seule fois. Le flou remplace la zone par cinq cellules de couleur moyenne au plus,

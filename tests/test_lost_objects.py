@@ -104,8 +104,9 @@ def test_alerts_are_risk_passages_and_do_not_change_the_other_passages():
     assert all(r["tracks"] == [2] and r["reasons_by_track"] == {"2": r["reasons"]} for r in risky)
 
 
-def test_bridge_corridor_only_adds_blur(monkeypatch):
-    """Le couloir ne retire rien : chaque zone d'avant est encore couverte, et le trou l'est."""
+def test_bridge_corridor_covers_the_gap_and_removes_nothing_outside(monkeypatch):
+    """Dans le trou, le couloir couvre l'objet tout du long, et remplace les deux prolongations à
+    l'aveugle ; hors du trou il ne retire rien : chaque zone d'avant est encore couverte."""
     from flouto import postprocess
 
     s, v = pj.BlurSettings(), _video()
@@ -117,9 +118,10 @@ def test_bridge_corridor_only_adds_blur(monkeypatch):
     for i in range(40, 85):
         w = (i - 39) / (85 - 39)
         between = tuple(p + (q - p) * w for p, q in zip(start, end, strict=True))  # l'objet, entre les deux
-        # près des deux bouts, le couloir fusionne avec la prolongation d'une des deux pistes et en prend
-        # le numéro : seule la piste d'ailleurs est exclue
+        # à l'image voisine de chaque bout, le couloir fusionne avec le flou de la piste, qui déborde
+        # d'une image, et en prend le numéro : seule la piste d'ailleurs est exclue
         zones = [z for z in index.shaped(i * F) if z.track_id != 3]
+        assert len(zones) == 1, i  # un seul flou pour l'objet, pas trois
         assert any(z.box[0] <= between[0] and z.box[1] <= between[1] and z.box[2] >= between[2]
                    and z.box[3] >= between[3] for z in zones), i
         # le couloir suit l'objet : il ne floute plus tout le rectangle qui englobe les deux bouts
@@ -129,7 +131,7 @@ def test_bridge_corridor_only_adds_blur(monkeypatch):
     monkeypatch.setattr(postprocess, "bridges", lambda *args: [])
     plain = ZoneIndex([a, b, far], s, v)  # sans couloir
     assert len(plain.items) == 3
-    for i in range(0, 160):
+    for i in (*range(0, 40), *range(85, 160)):  # hors du trou
         for z in plain.shaped(i * F):
             assert any(y.box[0] <= z.box[0] and y.box[1] <= z.box[1] and y.box[2] >= z.box[2] and y.box[3] >= z.box[3]
                        for y in index.shaped(i * F)), i

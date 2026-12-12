@@ -164,9 +164,12 @@ def test_fast_object_is_blurred_where_it_is_and_not_over_its_neighbours(video_in
 
 
 def test_single_detection_is_still_blurred_and_extended(video_info):
+    """Un objet vu une seule image est flouté, et son flou prolongé de deux images de chaque
+    côté : pas des 0,2 s du réglage, dont on ne sait pas s'il y était (voir test_prolongation)."""
     z = TrackZones(track([(10 * F, (100, 100, 140, 120), 0.3)]), settings(extend_s=0.2), video_info)
-    for i in range(4, 17):
+    for i in range(8, 13):
         assert covers(z.zone(i * F), (100, 100, 140, 120))
+    assert z.zone(7 * F) is None and z.zone(13 * F) is None
 
 
 def test_margin_and_clamping(video_info):

@@ -24,6 +24,21 @@ pour essai depuis la 0.0.5.
   objets douteux. L'arrière d'une voiture pris pour un visage, un panneau pris pour une plaque
   ne sont plus floutés ; ils restent dans « Non floutés à regarder », d'où vous pouvez les
   flouter quand même.
+- Un objet aperçu un instant n'est plus flouté longtemps avant et après. Le flou était
+  prolongé de 0,3 seconde de chaque côté sans rien voir : pour un objet vu une seule image,
+  cela faisait une vingtaine d'images de flou posé sur la route, un mur ou une autre voiture,
+  là où l'objet n'était pas. Le flou ne se prolonge plus au-delà du temps pendant lequel l'objet
+  a été vu (plus deux images). Sur une vidéo d'essai filmée en roulant, un cinquième de ces
+  flous prolongés disparaît, et aucun de ceux qui couvraient réellement l'objet. Un objet vu
+  plus longtemps garde sa prolongation, et les boutons « Avant » et « Après » d'un flou
+  restent à votre main.
+- Un objet perdu puis retrouvé un peu plus loin n'est plus flouté trois fois. Le trajet entre
+  les deux endroits était déjà flouté ; s'y ajoutaient deux flous prolongés sans rien voir, un
+  de chaque côté, qui partaient chacun dans sa direction. Sur ce trajet il n'en reste qu'un.
+  Avec le changement précédent, sur la même vidéo d'essai, près de quatre flous prolongés sur
+  dix disparaissent. Là où le détecteur, en y regardant de plus près, retrouve l'objet, il
+  reste couvert ; une seule image y perd un peu : une plaque lointaine couverte à 87 % au lieu
+  de 100 %.
 - Vos projets existants prennent ces réglages à l'ouverture, et une vérification courte vous
   est proposée, sans refaire l'analyse. Un réglage que vous aviez changé vous-même est gardé.
 
