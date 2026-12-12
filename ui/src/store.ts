@@ -696,8 +696,8 @@ export const tracksNow = computed<Track[]>(() => {
   const t = state.frame / s.fps;
   const general = Number(project.value.settings.blur.extend_s ?? 0.3);
   return (project.value.tracks[s.clip.id] ?? []).filter((tr) => {
-    const before = tr.source === "manual" ? 0 : (tr.extend_before_s ?? general);
-    const after = tr.source === "manual" ? 0 : (tr.extend_after_s ?? general);
+    const before = tr.source === "manual" ? 0 : (tr.blur_before_s ?? tr.extend_before_s ?? general);
+    const after = tr.source === "manual" ? 0 : (tr.blur_after_s ?? tr.extend_after_s ?? general);
     return t >= tr.start - before - 0.05 && t <= tr.end + after + 0.05;
   });
 });

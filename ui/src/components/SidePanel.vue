@@ -157,9 +157,15 @@ watch(tab, () => {
 });
 onBeforeUnmount(() => (state.focus = null));
 
+/** Prolongation appliquée à ce flou d'un côté : réglée à la main, sinon celle que le moteur
+ *  retient (le réglage général, sans dépasser la durée où l'objet a été vu). */
+function extension(tr: Track, side: "extend_before_s" | "extend_after_s"): number {
+  const applied = side === "extend_before_s" ? tr.blur_before_s : tr.blur_after_s;
+  return tr[side] ?? applied ?? Number(project.value?.settings.blur.extend_s ?? 0.3);
+}
 async function extend(tr: Track, side: "extend_before_s" | "extend_after_s", delta: number): Promise<void> {
-  const general = Number(project.value?.settings.blur.extend_s ?? 0.3);
-  const value = Math.max(0, Math.round(((tr[side] ?? general) + delta) * 100) / 100);
+  // On part de la prolongation réellement appliquée (celle qui est affichée).
+  const value = Math.max(0, Math.round((extension(tr, side) + delta) * 100) / 100);
   await patchTrack(current.value!.clip.id, tr.id, { [side]: value });
 }
 /** « Début = cette image » / « Fin = cette image » d'un flou posé à la main. Un flou fixe se
@@ -186,7 +192,9 @@ function redraw(tr: Track): void {
   state.tool = "redraw";
 }
 function seconds(x: number): string {
-  return `${x.toFixed(1).replace(".", ",")} s`;
+  // Deux décimales sous le dixième : la prolongation d'un objet aperçu un instant est très courte.
+  const digits = x > 0 && x < 0.095 ? 2 : 1;
+  return `${x.toFixed(digits).replace(".", ",")} s`;
 }
 const mutesList = computed(() => (project.value?.mutes ?? []).map((m, index) => ({ ...m, index, name: clipById(m.clip)?.name ?? m.clip })));
 
@@ -488,12 +496,12 @@ async function confirmProfile(): Promise<void> {
                 </template>
                 <div class="stepper" title="Le flou commence un peu avant que l'objet soit vu"><span class="stepper-label">Avant</span>
                   <button :disabled="busy" aria-label="Commencer le flou plus tard" @click.stop="extend(tr, 'extend_before_s', -0.5)">−</button>
-                  <span class="mono">{{ seconds(tr.extend_before_s ?? Number(blur.extend_s)) }}</span>
+                  <span class="mono">{{ seconds(extension(tr, 'extend_before_s')) }}</span>
                   <button :disabled="busy" aria-label="Commencer le flou plus tôt" @click.stop="extend(tr, 'extend_before_s', 0.5)">+</button>
                 </div>
                 <div class="stepper" title="Le flou reste un peu après que l'objet a disparu"><span class="stepper-label">Après</span>
                   <button :disabled="busy" aria-label="Finir le flou plus tôt" @click.stop="extend(tr, 'extend_after_s', -0.5)">−</button>
-                  <span class="mono">{{ seconds(tr.extend_after_s ?? Number(blur.extend_s)) }}</span>
+                  <span class="mono">{{ seconds(extension(tr, 'extend_after_s')) }}</span>
                   <button :disabled="busy" aria-label="Finir le flou plus tard" @click.stop="extend(tr, 'extend_after_s', 0.5)">+</button>
                 </div>
                 <button v-if="!tr.disabled" class="danger" :disabled="busy" title="Faux flou : ne pas flouter ceci" @click.stop="patchTrack(current!.clip.id, tr.id, { disabled: true })">Ne pas flouter</button>
@@ -581,7 +589,7 @@ async function confirmProfile(): Promise<void> {
         <div class="slider-row">
           <label for="blur-extend">Garder le flou avant et après <span class="mono value">{{ seconds(extendS) }}</span></label>
           <input id="blur-extend" v-model.number="extendS" type="range" min="0" :max="Math.max(2, extendS)" step="0.1" :aria-valuetext="seconds(extendS)" @change="saveBlur" />
-          <small class="dim">Le flou apparaît un peu avant que l'objet soit vu et reste un peu après.</small>
+          <small class="dim">Le flou apparaît un peu avant que l'objet soit vu et reste un peu après, jamais plus longtemps que l'objet n'a été vu.</small>
         </div>
         <label>Stabiliser les flous <input v-model="blur.smooth" type="checkbox" aria-describedby="smooth-help" @change="saveBlur" /></label>
         <p id="smooth-help" class="help">Le flou ne tremble plus et ne change plus de taille à chaque image.</p>

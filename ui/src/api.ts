@@ -64,8 +64,13 @@ export interface Track {
   best_score: number;
   start: number;
   end: number;
+  /** Prolongation réglée à la main pour ce flou (secondes), ou null : automatique. */
   extend_before_s: number | null;
   extend_after_s: number | null;
+  /** Prolongation réellement appliquée : celle réglée à la main, sinon le réglage général,
+   *  sans dépasser la durée pendant laquelle l'objet a été vu. */
+  blur_before_s?: number;
+  blur_after_s?: number;
   /** Morceau d'objet suivi que le logiciel a « retrouvé » tout seul après une coupure ou une
    *  perte : une supposition, qui se retire d'un clic comme un flou automatique. */
   reacquired?: boolean;
