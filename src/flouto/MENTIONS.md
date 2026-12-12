@@ -103,12 +103,12 @@ L'application de bureau est faite avec Tauri. Bibliothèques principales :
 | serde_json | MIT OR Apache-2.0 | lecture des réponses du moteur | https://github.com/serde-rs/json |
 
 <!-- debut-resume-rust -->
-Au total, 314 bibliothèques Rust sont compilées pour Windows ou pour macOS (outils de compilation compris). Leurs licences :
+Au total, 316 bibliothèques Rust sont compilées pour Windows ou pour macOS (outils de compilation compris). Leurs licences :
 
-- Apache-2.0 OR MIT : 187
-- MIT : 61
+- Apache-2.0 OR MIT : 189
+- MIT : 60
 - Unicode-3.0 : 18
-- Apache-2.0 OR MIT OR Zlib : 13
+- Apache-2.0 OR MIT OR Zlib : 14
 - MIT OR Unlicense : 10
 - MPL-2.0 : 5
 - BSD-3-Clause : 3

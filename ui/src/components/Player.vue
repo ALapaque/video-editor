@@ -30,7 +30,6 @@ const props = defineProps<{ simple?: boolean }>();
 const video = ref<HTMLVideoElement>();
 const canvas = ref<HTMLCanvasElement>();
 const stage = ref<HTMLDivElement>();
-const frameEl = ref<HTMLDivElement>();
 // Qualité de l'image (commune aux deux modes, mémorisée) : rapide, nette, ou image exacte à l'arrêt.
 const exact = computed<"" | "blur" | "source">(() => (playback.quality === "blur" || playback.quality === "source" ? playback.quality : ""));
 const exactLoading = ref(false);
@@ -1196,7 +1195,7 @@ defineExpose({ toggle, step, pause, snap, resetZoom });
   <div class="player">
     <div ref="stage" class="stage" :class="{ drawing: state.tool !== 'none', picking: review.sub === 'extra', zoomed }">
       <template v-if="clip">
-        <div ref="frameEl" class="frame" :style="fit ?? { aspectRatio: `${clip.width} / ${clip.height}` }" @wheel="onWheel">
+        <div class="frame" :style="fit ?? { aspectRatio: `${clip.width} / ${clip.height}` }" @wheel="onWheel">
           <div class="view" :style="viewStyle">
             <video ref="video" playsinline preload="auto" @seeked="draw" @loadeddata="sync" @ended="onEnded"></video>
             <img v-if="exactUrl && !state.playing" class="exact" :src="exactUrl" alt="" @load="exactLoading = false" />
