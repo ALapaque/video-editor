@@ -1,17 +1,23 @@
 """Des pistes aux zones de flou, et repérage des passages douteux.
 
-C'est ici que se joue le « zéro fuite ». À partir des observations brutes
-d'une piste, la zone floutée à un instant donné est construite ainsi :
+Deux exigences à tenir ensemble : aucune image d'un objet détecté ne reste nette, et le flou
+couvre l'objet, pas ce qui l'entoure. À partir des observations brutes d'une piste, la zone
+floutée à un instant donné est construite ainsi :
 
-1. Interpolation : entre deux observations, la boîte est interpolée
-   linéairement. Les trous de détection sont donc toujours comblés.
-2. Prolongation : avant la première et après la dernière observation, le flou
-   est maintenu pendant `extend_s`. La zone couvre à la fois la dernière
-   position connue et la position extrapolée par le mouvement, et grossit avec
-   le temps pour absorber l'incertitude.
-3. Voisinage temporel : union avec les zones des images voisines, pour couvrir
-   les vibrations et les déplacements rapides entre deux images.
-4. Marge : la zone est élargie d'une fraction de sa taille.
+1. Stabilisation : la suite des boîtes détectées est lissée (droite ajustée sur les images
+   voisines). Le lissage suit le mouvement et ne grossit rien.
+2. Interpolation : entre deux observations, la boîte est interpolée linéairement. Les trous
+   de détection sont donc toujours comblés.
+3. Prolongation : avant la première et après la dernière observation, le flou est maintenu
+   pendant `extend_s`. La zone suit la trajectoire de l'objet et grossit avec le temps pour
+   absorber l'incertitude.
+4. Voisinage temporel : là où l'objet n'a pas été vu (trou, prolongation), union bornée avec
+   les zones des images voisines.
+5. Marge : la zone est élargie d'une fraction de sa taille. Sur une image où l'objet a été
+   détecté, elle contient en plus toujours la boîte détectée elle-même.
+
+Chaque étape n'ajoute que ce dont elle a besoin : des marges « par prudence » empilées à
+chaque étape donnaient des flous de plusieurs fois la taille de l'objet.
 
 Tout est exprimé en PTS source : rien ne dépend du montage.
 """
@@ -42,6 +48,12 @@ def _scale(box: Box, factor: float) -> Box:
     return (cx - hw, cy - hh, cx + hw, cy + hh)
 
 
+def _grown(box: Box, share: float) -> Box:
+    """Boîte élargie de `share` fois sa largeur à gauche et à droite, sa hauteur en haut et en bas."""
+    w, h = (box[2] - box[0]) * share, (box[3] - box[1]) * share
+    return (box[0] - w, box[1] - h, box[2] + w, box[3] + h)
+
+
 def _shift(box: Box, dx: float, dy: float) -> Box:
     return (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
 
@@ -70,15 +82,16 @@ def below_min_score(track: Track, settings: BlurSettings) -> bool:
     """Vrai si une piste détectée n'est pas assez sûre pour être floutée.
 
     Elle doit atteindre le score minimal de sa catégorie sur au moins `min_hits` images, ou
-    une fois avec un score très net ; et, si elle est douteuse, avoir été retrouvée par la
-    contre-vérification (voir `confirm.py`). Les fausses détections, qui clignotent sur une ou deux
-    images, sont ainsi écartées sans toucher aux vrais objets, vus sur la durée.
+    une fois avec un score très net ; et avoir été retrouvée par la contre-vérification, qui la
+    remontre au détecteur avec ce qui l'entoure (voir `confirm.py`). Les fausses détections qui
+    clignotent sur une ou deux images, et celles qu'un regard d'ensemble dément (arrière de
+    voiture, panneau), sont ainsi écartées sans toucher aux vrais objets.
     """
     if track.source != "auto" or track.forced or not track.obs:
         return False
     if settings.confirm and track.confirm is not None:
         if track.confirm < settings.confirm_min:
-            return True  # objet douteux que le détecteur n'a pas retrouvé en le revoyant de plus près
+            return True  # objet que le détecteur n'a pas retrouvé en le revoyant avec ce qui l'entoure
         if (track.context is not None and track.context < settings.context_min
                 and track.confirm < settings.confirm_strong):
             return True  # ni personne ni véhicule autour, et pas nettement retrouvé en gros plan
@@ -156,6 +169,23 @@ def _overlap(a: Zone, b: Zone) -> float:
     return w * h / min(area(a), area(b))
 
 
+# Deux zones ne sont réunies en un rectangle englobant que s'il ajoute peu de flou : au plus cette
+# part de la surface de la plus petite. Sinon elles restent deux flous qui se chevauchent : réunir
+# une petite zone qui dépasse d'une grande floutait toute une bande le long de la grande, et de
+# proche en proche plusieurs objets voisins finissaient en un seul grand rectangle.
+MERGE_WASTE = 0.25
+
+
+def _wasted(a: Zone, b: Zone) -> float:
+    """Surface que le rectangle englobant de deux zones ajouterait à leurs deux boîtes, rapportée
+    à la plus petite."""
+    area = lambda box: max(0, box[2] - box[0]) * max(0, box[3] - box[1])  # noqa: E731
+    hull = (min(a.box[0], b.box[0]), min(a.box[1], b.box[1]), max(a.box[2], b.box[2]), max(a.box[3], b.box[3]))
+    inter = (max(a.box[0], b.box[0]), max(a.box[1], b.box[1]), min(a.box[2], b.box[2]), min(a.box[3], b.box[3]))
+    covered = area(a.box) + area(b.box) - area(inter)
+    return (area(hull) - covered) / max(1, min(area(a.box), area(b.box)))
+
+
 def _corner(zone: Zone) -> float:
     """Plus grand rayon de coin qu'une zone englobante peut prendre sans découvrir celle-ci."""
     if zone.shape == "ellipse":
@@ -208,7 +238,7 @@ def _merge_group(zones: list[Zone], min_overlap: float) -> list[Zone]:
                     out[i] = replace(a, kind=lead.kind, track_id=lead.track_id, tracks=a.tracks + b.tracks)
                 elif _covers(b, a):
                     out[i] = replace(b, kind=lead.kind, track_id=lead.track_id, tracks=b.tracks + a.tracks)
-                elif _overlap(a, b) >= min_overlap:
+                elif _overlap(a, b) >= min_overlap and _wasted(a, b) <= MERGE_WASTE:
                     box = (
                         min(a.box[0], b.box[0]), min(a.box[1], b.box[1]),
                         max(a.box[2], b.box[2]), max(a.box[3], b.box[3]),
@@ -233,8 +263,9 @@ def merge_zones(zones: list[Zone], min_overlap: float = 0.5) -> list[Zone]:
 
     - Une zone entièrement couverte par une autre disparaît : elle n'ajoutait rien.
     - Deux zones qui se recouvrent largement sont remplacées par un seul rectangle arrondi
-      englobant les deux (donc un peu plus grand que leur réunion).
-    Les zones qui se touchent à peine restent séparées.
+      englobant les deux, quand il n'est qu'un peu plus grand que leur réunion (`MERGE_WASTE`).
+    Les zones qui se touchent à peine, ou dont la réunion flouterait bien plus qu'elles, restent
+    séparées.
     """
     if len(zones) < 2:
         return [replace(z, tracks=z.tracks or (z.track_id,)) for z in zones]
@@ -258,47 +289,70 @@ def merge_zones(zones: list[Zone], min_overlap: float = 0.5) -> list[Zone]:
 OUTLINE_REACH_S = 0.6
 
 
-def smooth_boxes(boxes: list[Box], half: int = 2) -> list[Box]:
-    """Stabilise une suite de boîtes sans jamais en découvrir une.
+def smooth_boxes(boxes: list[Box], half: int = 2, times: list[float] | None = None) -> list[Box]:
+    """Stabilise une suite de boîtes : chaque bord est remplacé par la valeur, à cet instant,
+    de la droite ajustée sur les images voisines (moindres carrés).
 
-    Le centre est moyenné sur les images voisines (les vibrations se compensent) ; la taille
-    prend le maximum du voisinage (elle ne « respire » plus), agrandie si nécessaire pour que
-    la boîte lissée contienne toujours la boîte d'origine de la même image.
+    Une droite, et non une moyenne : la moyenne retarde sur un objet qui se déplace (elle
+    obligeait à élargir la boîte de tout son déplacement, plusieurs fois la taille d'une plaque
+    croisée sur la route), la droite le suit et ne retire que le tremblement. Rien n'est grossi :
+    la boîte lissée est la meilleure estimation de l'objet, la marge vient ensuite (`TrackZones`).
+
+    `times` : instant de chaque boîte (PTS croissants). Seules comptent les `half` boîtes
+    d'avant et d'après qui en sont proches dans le temps (au plus `half` + 0,5 fois le plus petit
+    écart entre deux boîtes) : de part et d'autre d'un trou de détection, on ne lisse pas
+    ensemble deux positions sans rapport. Sans `times`, les boîtes sont tenues pour régulières.
     """
     n = len(boxes)
     if n == 0:
         return []
     arr = np.asarray(boxes, dtype=np.float64)
-    cx, cy = (arr[:, 0] + arr[:, 2]) / 2, (arr[:, 1] + arr[:, 3]) / 2
-    hw, hh = (arr[:, 2] - arr[:, 0]) / 2, (arr[:, 3] - arr[:, 1]) / 2
-    # Voisinage de l'image i : images max(0, i - half) à min(n, i + half + 1) exclue, calculé
-    # d'un coup pour toutes les images (décalages de la suite entière) au lieu d'une image à la
-    # fois. Les résultats sont exactement ceux du calcul image par image : même maximum, et même
-    # moyenne (somme dans le même ordre, de gauche à droite, divisée par le même nombre).
-    idx = np.arange(n)
-    count = np.minimum(n, idx + half + 1) - np.maximum(0, idx - half)
+    if n < 3 or half < 1:
+        return [tuple(row) for row in arr.tolist()]
+    t = np.arange(n, dtype=np.float64) if times is None else np.asarray(times, dtype=np.float64)
+    gaps = np.diff(t)
+    step = float(gaps[gaps > 0].min()) if (gaps > 0).any() else 1.0
+    t = t / step  # en nombre d'images analysées : sommes bien conditionnées
+    reach = half + 0.5
+    count = np.zeros(n)
+    s1, s2 = np.zeros(n), np.zeros(n)
+    sx, sxt = np.zeros((n, 4)), np.zeros((n, 4))
+    for k in range(-half, half + 1):
+        lo, hi = max(0, -k), min(n, n - k)  # images i telles que i + k existe
+        if hi <= lo:
+            continue
+        dt = t[lo + k:hi + k] - t[lo:hi]
+        ok = np.abs(dt) <= reach
+        dt = np.where(ok, dt, 0.0)
+        # Écart à la boîte de l'image elle-même : mêmes résultats, sans perte de précision
+        # quand les coordonnées sont grandes devant le tremblement.
+        dx = np.where(ok[:, None], arr[lo + k:hi + k] - arr[lo:hi], 0.0)
+        count[lo:hi] += ok
+        s1[lo:hi] += dt
+        s2[lo:hi] += dt * dt
+        sx[lo:hi] += dx
+        sxt[lo:hi] += dx * dt[:, None]
+    den = count * s2 - s1 * s1
+    fit = den > 1e-9
+    safe = np.where(fit, den, 1.0)
+    # Ordonnée à l'origine de la droite (valeur à l'instant de l'image) ; une seule boîte dans
+    # le voisinage, ou toutes au même instant : la moyenne (donc la boîte elle-même).
+    offset = np.where(fit[:, None], (sx * s2[:, None] - sxt * s1[:, None]) / safe[:, None], sx / count[:, None])
+    out = arr + offset
+    # Garde-fou : une droite ajustée sur des boîtes très agitées ne doit pas retourner la boîte.
+    bad = (out[:, 2] - out[:, 0] <= 0) | (out[:, 3] - out[:, 1] <= 0)
+    out[bad] = arr[bad]
+    return [tuple(row) for row in out.tolist()]
 
-    def shifted(values: np.ndarray, fill: float) -> list[np.ndarray]:
-        padded = np.full(n + 2 * half, fill, dtype=np.float64)
-        padded[half:half + n] = values
-        return [padded[k:k + n] for k in range(2 * half + 1)]
 
-    def window_max(values: np.ndarray) -> np.ndarray:
-        return np.max(shifted(values, -np.inf), axis=0)
-
-    def window_mean(values: np.ndarray) -> np.ndarray:
-        total = np.zeros(n, dtype=np.float64)
-        for part in shifted(values, 0.0):  # hors de la suite : on ajoute zéro, sans effet
-            total = total + part
-        return total / count
-
-    # Plus grande taille du voisinage, puis moyenne de ces maximums : la taille varie en douceur,
-    # et reste au moins égale à celle de l'image (chaque maximum la contient).
-    sw, sh = window_mean(window_max(hw)), window_mean(window_max(hh))
-    mx, my = window_mean(cx), window_mean(cy)
-    w = np.maximum(sw, np.abs(cx - mx) + hw)
-    h = np.maximum(sh, np.abs(cy - my) + hh)
-    return list(zip((mx - w).tolist(), (my - h).tolist(), (mx + w).tolist(), (my + h).tolist(), strict=True))
+# Ellipse qui passe par les quatre coins d'un rectangle : axes de racine de 2 fois ses côtés.
+ELLIPSE_FACTOR = 1.4143
+# Prolongation : la zone traîne derrière la position extrapolée d'au plus cette part de la taille
+# de l'objet (voir `TrackZones._extended`).
+EXTEND_TRAIL = 0.5
+# Image sans détection : la réunion avec les zones des images voisines n'étend pas la zone de plus
+# de cette part de sa taille, de chaque côté (voir `TrackZones._padded`).
+PAD_SHARE = 0.25
 
 
 class TrackZones:
@@ -328,7 +382,7 @@ class TrackZones:
         ) if track.outline else []
         self.outline_pts = [k[0] for k in self.outline]
         if settings.smooth and track.source != "manual" and len(obs) >= 3:
-            self.boxes = smooth_boxes(self.boxes)
+            self.boxes = smooth_boxes(self.boxes, times=self.pts)
         self.frame_pts = float(video.frame_pts)
         self.pts_per_s = float(1 / video.tb)
         before = settings.extend_s if track.extend_before_s is None else track.extend_before_s
@@ -336,6 +390,8 @@ class TrackZones:
         self.extend_before = before * self.pts_per_s
         self.extend_after = after * self.pts_per_s
         self.pad_pts = settings.temporal_pad_frames * self.frame_pts
+        # Les images clés d'une zone tracée à la main sont reliées telles quelles.
+        self.gap_growth = 0.0 if track.source == "manual" else settings.gap_growth
         self.v_start = self._velocity(0, min(len(obs) - 1, 4))
         self.v_end = self._velocity(max(0, len(obs) - 5), len(obs) - 1)
 
@@ -378,30 +434,68 @@ class TrackZones:
         t0, t1 = self.pts[i], self.pts[i + 1]
         w = (pts - t0) / (t1 - t0)
         a, b = self.boxes[i], self.boxes[i + 1]
-        return tuple(a[k] + (b[k] - a[k]) * w for k in range(4))  # type: ignore[return-value]
+        box = tuple(a[k] + (b[k] - a[k]) * w for k in range(4))
+        if self.gap_growth:
+            # Trou de détection : plus l'objet a été vu il y a longtemps (et sera revu tard),
+            # moins sa position interpolée est sûre.
+            box = _scale(box, 1 + self.gap_growth * min(pts - t0, t1 - pts) / self.pts_per_s)  # type: ignore[arg-type]
+        return box  # type: ignore[return-value]
 
     def _extended(self, box: Box, velocity: tuple[float, float], dt: float) -> Box:
-        """Prolongation : union de la position figée et de la position extrapolée, grossie."""
-        moved = _shift(box, velocity[0] * dt, velocity[1] * dt)
+        """Prolongation : la zone suit la trajectoire de l'objet (position extrapolée par sa
+        vitesse) et grossit avec le temps.
+
+        Elle traîne derrière elle d'au plus `EXTEND_TRAIL` fois la taille de l'objet : un objet
+        lent, dont on ne sait pas s'il s'est arrêté, reste couvert là où il était ; un objet
+        rapide (voiture croisée) ne laisse plus derrière lui une bande floue de plusieurs fois
+        sa longueur."""
+        dx, dy = velocity[0] * dt, velocity[1] * dt
+        moved = _shift(box, dx, dy)
+        tx = EXTEND_TRAIL * (box[2] - box[0])
+        ty = EXTEND_TRAIL * (box[3] - box[1])
+        trail = _shift(moved, -min(max(dx, -tx), tx), -min(max(dy, -ty), ty))
         growth = 1 + self.settings.extend_growth * abs(dt) / self.pts_per_s
-        return _scale(_union(box, moved), growth)
+        return _scale(_union(moved, trail), growth)
+
+    def _seen(self, pts: float) -> int | None:
+        """Rang de l'observation faite exactement à l'instant `pts`, sinon None."""
+        i = bisect.bisect_left(self.pts, pts)
+        return i if i < len(self.pts) and self.pts[i] == pts else None
 
     def _padded(self, pts: float) -> tuple[Box, float, float] | None:
-        """Boîte avec voisinage temporel et marge (non bornée à l'image), et les deux marges."""
-        box: Box | None = None
-        offsets = [0.0]
-        for k in range(1, self.settings.temporal_pad_frames + 1):
-            offsets += [-k * self.frame_pts, k * self.frame_pts]
-        for off in offsets:
-            b = self.raw_box(pts + off)
-            if b is not None:
-                box = b if box is None else _union(box, b)
+        """Boîte avec voisinage temporel et marge (non bornée à l'image), et les deux marges.
+
+        Image où l'objet a été détecté : sa boîte (stabilisée) plus la marge, et rien d'autre ;
+        la boîte détectée elle-même reste toujours couverte, avec la moitié de la marge.
+        Image d'un trou de détection : l'objet y est moins bien situé, la zone est réunie à celles
+        des images voisines, sans s'étendre de plus de `PAD_SHARE` fois sa taille de chaque côté.
+        Prolongation : la zone, qui suit la trajectoire et grossit déjà, est prise telle quelle.
+        Une image hors de la piste mais voisine de son bout reprend la zone de ce bout : le flou
+        déborde de `temporal_pad_frames` images."""
+        box = self.raw_box(pts)
+        seen = self._seen(pts) if box is not None else None
+        if box is None or (seen is None and self.pts[0] < pts < self.pts[-1]):
+            limit = None if box is None else _grown(box, PAD_SHARE)
+            for k in range(1, self.settings.temporal_pad_frames + 1):
+                for off in (-k * self.frame_pts, k * self.frame_pts):
+                    b = self.raw_box(pts + off)
+                    if b is None:
+                        continue
+                    if box is None or limit is None:
+                        box, limit = b, _grown(b, PAD_SHARE)
+                        continue
+                    u = _union(box, b)
+                    box = (max(u[0], limit[0]), max(u[1], limit[1]), min(u[2], limit[2]), min(u[3], limit[3]))
         if box is None:
             return None
         s = self.settings
         mx = max((box[2] - box[0]) * s.margin, s.min_margin_px)
         my = max((box[3] - box[1]) * s.margin, s.min_margin_px)
-        return (box[0] - mx, box[1] - my, box[2] + mx, box[3] + my), mx, my
+        out = (box[0] - mx, box[1] - my, box[2] + mx, box[3] + my)
+        if seen is not None and self.boxes is not self.raw:
+            own = self.raw[seen]
+            out = _union(out, (own[0] - mx / 2, own[1] - my / 2, own[2] + mx / 2, own[3] + my / 2))
+        return out, mx, my
 
     def zone(self, pts: float) -> tuple[int, int, int, int] | None:
         """Rectangle englobant de la zone de flou (entiers, borné à l'image) à l'instant `pts`."""
@@ -420,7 +514,9 @@ class TrackZones:
 
         - Ellipse : une ellipse inscrite dans un rectangle n'en couvre pas les coins. Pour
           qu'elle contienne toute la boîte détectée, ses axes valent au moins racine de 2 fois
-          ceux de la boîte (plus la largeur du bord adouci).
+          ceux de la boîte : elle passe alors par ses quatre coins, où le bord adouci commence.
+          Les coins de la boîte d'un visage n'en font pas partie (cheveux, cou, fond) ; aller
+          au-delà grossissait le flou d'un tiers pour ne rien cacher de plus.
         - Rectangle arrondi : le rayon des coins est limité par la marge, de sorte que les coins
           de la boîte détectée restent couverts.
         """
@@ -434,9 +530,8 @@ class TrackZones:
         shape = "rect" if self.track.source == "manual" else self.settings.shape_for(self.track.kind)
         radius = 0
         if shape == "ellipse":
-            factor = 1.4143 / (1 - min(max(self.settings.feather, 0.0), 0.5))
-            hw = max((x2 - x1) / 2, ((x2 - x1) / 2 - mx) * factor)
-            hh = max((y2 - y1) / 2, ((y2 - y1) / 2 - my) * factor)
+            hw = max((x2 - x1) / 2, ((x2 - x1) / 2 - mx) * ELLIPSE_FACTOR)
+            hh = max((y2 - y1) / 2, ((y2 - y1) / 2 - my) * ELLIPSE_FACTOR)
             cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
             x1, y1, x2, y2 = cx - hw, cy - hh, cx + hw, cy + hh
         elif shape == "rounded":
@@ -625,13 +720,17 @@ def bridges(tracks: list[Track], settings: BlurSettings | None, video: VideoInfo
 def corridor(a: Track, b: Track) -> Track:
     """Piste fictive qui floute le couloir entre la fin de `a` et le début de `b`.
 
+    La zone va de la dernière position de `a` à la première de `b`, comme dans un trou de
+    détection ordinaire : interpolée, et grossie vers le milieu du trou (`gap_growth`). Elle ne
+    couvre plus, pendant tout le trou, le rectangle qui englobe les deux positions : entre deux
+    positions éloignées, c'était une bande floue de plusieurs fois la taille de l'objet.
+
     Elle porte le numéro de `a` : retirer ce flou à la vérification retire aussi le couloir."""
     at, abox, _ = _tip(a, at_end=True)
     bt, bbox, _ = _tip(b, at_end=False)
-    hull = _union(abox, bbox)
     score = min(max(o[5] for o in a.obs), max(o[5] for o in b.obs))
     return Track(
-        a.id, a.kind, [[at, *hull, score], [bt, *hull, score]],
+        a.id, a.kind, [[at, *abox, score], [bt, *bbox, score]],
         extend_before_s=0.0, extend_after_s=0.0,
     )
 

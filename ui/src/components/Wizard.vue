@@ -644,7 +644,7 @@ const estimateText = computed(() => {
 const measuringText = computed(() => (job.value?.stage === "download" ? "Téléchargement des modèles… (une seule fois)" : "Mesure de la durée sur quelques images de votre vidéo…"));
 const measureFailed = ref(false);
 /** La mesure n'a de sens que s'il reste des visages ou des plaques à chercher, et tant qu'elle n'est pas faite. */
-/** Rien à analyser : seulement des flous douteux à revoir de plus près (projet d'avant). */
+/** Rien à analyser : seulement des flous à revoir avec ce qui les entoure (projet d'avant). */
 const recheckOnly = computed(() => !!p.value?.recheck_only);
 const canMeasure = computed(() => kinds.value.length > 0 && needsAnalysis.value && !estimateText.value);
 /** « Combien de temps ça va prendre ? » : mesure sur quelques images. Rien n'en dépend : si elle
@@ -1918,7 +1918,7 @@ onBeforeUnmount(() => {
           <template v-else>
             <span class="wiz-icon"><Icon name="scan" :size="34" /></span>
             <h1>{{ analyseView === "stopped" ? "L'analyse a été arrêtée" : recheckOnly ? "Une vérification rapide" : "Lançons l'analyse" }}</h1>
-            <p v-if="analyseView !== 'stopped' && recheckOnly" class="wiz-lead" data-recheck>Le logiciel va revoir de plus près les flous dont il doute, pour retirer ceux qui n'ont pas lieu d'être (un arbre, un reflet…). C'est court : votre vidéo n'est pas analysée à nouveau.</p>
+            <p v-if="analyseView !== 'stopped' && recheckOnly" class="wiz-lead" data-recheck>Le logiciel va revoir chacun de ses flous avec ce qui l'entoure, pour retirer ceux qui n'ont pas lieu d'être (un arrière de voiture, un panneau, un reflet…). C'est court : votre vidéo n'est pas analysée à nouveau.</p>
             <p v-else-if="analyseView === 'stopped'" class="wiz-lead">Ce qui est déjà fait est conservé : l'analyse reprendra là où elle s'est arrêtée.</p>
             <p v-else class="wiz-lead">Le logiciel va regarder votre vidéo ({{ human(duration) }}) image par image pour y trouver {{ looksFor || "vos objets" }}.</p>
             <p v-if="recheckOnly" hidden></p>

@@ -85,6 +85,12 @@ class LiveTrack:
         self.obs.append([int(pts), *[float(x) for x in det[:4]], float(det[4])])
 
 
+# Une détection faible ne prolonge une piste que si sa taille (racine de la surface) est dans ce
+# rapport avec celle de la piste ; le rapport toléré grandit avec le temps écoulé depuis la
+# dernière détection, comme la zone de recherche.
+LOW_SIZE_RATIO = 1.6
+
+
 class Tracker:
     """Suit les objets d'une seule catégorie (visages ou plaques) dans un passage."""
 
@@ -112,14 +118,28 @@ class Tracker:
         self.step = 0.0
         self._last_update: int | None = None
 
-    def _match(self, tracks: list[LiveTrack], dets: np.ndarray, pts: int) -> list[tuple[int, int]]:
-        """Associe pistes et détections par recouvrement décroissant."""
+    def _match(
+        self, tracks: list[LiveTrack], dets: np.ndarray, pts: int, same_size: bool = False
+    ) -> list[tuple[int, int]]:
+        """Associe pistes et détections par recouvrement décroissant.
+
+        `same_size` (détections faibles) : la détection doit avoir à peu près la taille de la
+        piste. Une boîte à faible score bien plus grande ou plus petite que l'objet suivi (le
+        pare-chocs entier pris pour la plaque, un reflet dans le visage) n'est pas cet objet :
+        l'accepter grossissait le flou sur plusieurs images."""
         pairs = []
         for ti, track in enumerate(tracks):
             # Plus la piste est perdue depuis longtemps, plus on cherche large.
             lost = (pts - track.last_pts) / max(self.max_gap_pts, 1)
-            predicted = expand(track.predict(pts), self.match_expand * (1 + lost))
+            box = track.predict(pts)
+            predicted = expand(box, self.match_expand * (1 + lost))
+            size = float(max(box[2] - box[0], 0.0) * max(box[3] - box[1], 0.0)) ** 0.5
+            limit = LOW_SIZE_RATIO * (1 + lost)
             for di in range(len(dets)):
+                if same_size and size > 0:
+                    other = float(max(dets[di, 2] - dets[di, 0], 0.0) * max(dets[di, 3] - dets[di, 1], 0.0)) ** 0.5
+                    if other <= 0 or max(size, other) / min(size, other) > limit:
+                        continue
                 score = iou(predicted, expand(dets[di, :4], self.match_expand))
                 if score >= self.match_iou:
                     pairs.append((score, ti, di))
@@ -162,7 +182,7 @@ class Tracker:
         remaining = [i for i in range(len(self.active)) if i not in matched_tracks]
         if remaining and len(low):
             subset = [self.active[i] for i in remaining]
-            for ti, di in self._match(subset, low, pts):
+            for ti, di in self._match(subset, low, pts, same_size=True):
                 subset[ti].add(pts, low[di])
 
         # 3) détections sûres sans piste : nouvelles pistes

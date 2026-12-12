@@ -388,10 +388,10 @@ Onglet « Réglages ». La partie « Flou » s'applique sans rien réanalyser. L
 
 | Réglage | Au départ | Effet |
 |---|---|---|
-| Marge autour des flous | 20 % | le flou dépasse de l'objet de chaque côté. Augmentez si un bord de plaque dépasse |
+| Marge autour des flous | 10 % | le flou dépasse de l'objet de chaque côté. Augmentez si un bord de plaque dépasse |
 | Garder le flou avant et après | 0,3 s | durée de flou ajoutée avant l'apparition et après la disparition d'un objet |
 | Type de flou | mosaïque | mosaïque lissée, ou aplat de couleur (le plus sûr) |
-| Contre-vérifier les flous douteux | coché | un objet douteux est remontré au détecteur en plus grand ; s'il n'est pas retrouvé, il n'est pas flouté et reste dans « Non floutés à regarder ». Décochez si un vrai visage manque |
+| Contre-vérifier les flous | coché | chaque objet à flouter est remontré au détecteur avec ce qui l'entoure ; s'il n'est pas retrouvé (arrière de voiture pris pour un visage, panneau pris pour une plaque), il n'est pas flouté et reste dans « Non floutés à regarder ». Décochez si un vrai visage manque |
 | Rechercher l'objet tout seul après une coupure | décoché | coché, Flouto cherche seul un objet suivi après un changement de plan, au risque de se tromper d'objet |
 | Score minimal des visages, des plaques | 0,40 et 0,25 | plus haut : moins de faux flous, mais un vrai visage peu net peut être manqué. S'applique tout de suite |
 | Images sûres exigées | 3 | une détection doit atteindre le score minimal sur ce nombre d'images (ou une seule fois avec un score très net) |

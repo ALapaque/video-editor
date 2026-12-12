@@ -788,7 +788,7 @@ class _Seam:
 
 
 def _confirm_clip(project: pj.Project, clip: pj.Clip, device: str, detect: DetectFn | None = None) -> bool:
-    """Contre-vérifie les objets douteux du clip (voir `confirm.py`). False si interrompu."""
+    """Contre-vérifie les objets à flouter du clip (voir `confirm.py`). False si interrompu."""
     if not confirm.pending(project, clip):
         if clip.id in project.analysis:
             project.analysis[clip.id].confirmed = confirm.VERSION
@@ -813,7 +813,7 @@ def _confirm_clip(project: pj.Project, clip: pj.Clip, device: str, detect: Detec
     pj.save(project)
     notes = []
     if result["examined"]:
-        notes.append(f"{result['examined']} objets douteux revus de plus près, "
+        notes.append(f"{result['examined']} objets revus avec ce qui les entoure, "
                      f"{result['unconfirmed']} écartés et donc non floutés")
     if result.get("unreviewed"):
         # Tout échec d'une étape de vérification laisse le flou en place : on le dit.
@@ -953,9 +953,15 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             later_notes.append(NEAR_MISSING_NOTE)  # filet Z5 pas lancé (modèle resté introuvable) : on le dit
         if not complete:
             break
-        if detect_fn is None and not _confirm_clip(project, clip, device, detect):
-            complete = False
-            break
+        if detect_fn is None:
+            if not _confirm_clip(project, clip, device, detect):
+                complete = False
+                break
+        elif clip.id in project.analysis:
+            # Détecteur fourni de l'extérieur (essais) : il ne sait pas revoir un objet. La
+            # contre-vérification n'a pas lieu, les objets gardent leur flou, et elle n'est pas
+            # redemandée pour cette analyse.
+            project.analysis[clip.id].confirmed = confirm.VERSION
     if later_notes:
         project.notes = [*getattr(project, "notes", []), *later_notes]
     refresh_review(project)

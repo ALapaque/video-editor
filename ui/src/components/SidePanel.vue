@@ -231,7 +231,7 @@ const marginPct = computed({
   get: () => Math.round(Number(blur.margin ?? 0) * 100),
   set: (value: number) => (blur.margin = Math.round(value) / 100),
 });
-/** Contre-vérification des objets douteux : activée tant que le moteur ne dit pas le contraire. */
+/** Contre-vérification des objets à flouter : activée tant que le moteur ne dit pas le contraire. */
 const confirmDoubt = computed({
   get: () => blur.confirm !== false,
   set: (value: boolean) => (blur.confirm = value),
@@ -586,8 +586,8 @@ async function confirmProfile(): Promise<void> {
         <label>Stabiliser les flous <input v-model="blur.smooth" type="checkbox" aria-describedby="smooth-help" @change="saveBlur" /></label>
         <p id="smooth-help" class="help">Le flou ne tremble plus et ne change plus de taille à chaque image.</p>
         <template v-if="project?.settings.blur.confirm !== undefined">
-          <label>Contre-vérifier les flous douteux <input v-model="confirmDoubt" type="checkbox" aria-describedby="confirm-help" @change="saveBlur" /></label>
-          <p id="confirm-help" class="help">Un objet douteux que le logiciel ne retrouve pas en le revoyant de plus près n'est pas flouté (arbre, reflet…). Il reste dans la liste des non floutés.</p>
+          <label>Contre-vérifier les flous <input v-model="confirmDoubt" type="checkbox" aria-describedby="confirm-help" @change="saveBlur" /></label>
+          <p id="confirm-help" class="help">Chaque objet à flouter est remontré au logiciel avec ce qui l'entoure. S'il ne le retrouve pas, il ne le floute pas (arrière de voiture, panneau, reflet…). L'objet reste dans la liste des non floutés.</p>
         </template>
 
         <h2>Ce qui est flouté</h2>

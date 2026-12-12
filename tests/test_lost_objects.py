@@ -113,10 +113,18 @@ def test_bridge_corridor_only_adds_blur(monkeypatch):
     b = _track(2, range(85, 160), (570, 410, 630, 470), dx=2.0)  # 1,5 s plus tard, plus loin
     far = _track(3, range(100, 160), (1500, 100, 1560, 160))  # ailleurs : pas un pont
     index = ZoneIndex([a, b, far], s, v)
+    start, end = (478, 400, 538, 460), (570, 410, 630, 470)  # fin de la première, début de la seconde
     for i in range(40, 85):
-        zones = index.shaped(i * F)
-        hull = (478, 400, 630, 470)
-        assert any(z.box[0] <= hull[0] and z.box[1] <= hull[1] and z.box[2] >= hull[2] and z.box[3] >= hull[3] for z in zones), i
+        w = (i - 39) / (85 - 39)
+        between = tuple(p + (q - p) * w for p, q in zip(start, end, strict=True))  # l'objet, entre les deux
+        # près des deux bouts, le couloir fusionne avec la prolongation d'une des deux pistes et en prend
+        # le numéro : seule la piste d'ailleurs est exclue
+        zones = [z for z in index.shaped(i * F) if z.track_id != 3]
+        assert any(z.box[0] <= between[0] and z.box[1] <= between[1] and z.box[2] >= between[2]
+                   and z.box[3] >= between[3] for z in zones), i
+        # le couloir suit l'objet : il ne floute plus tout le rectangle qui englobe les deux bouts
+        # (152 pixels de large avant marge), même réuni à la prolongation de la première piste
+        assert all(z.box[2] - z.box[0] < 152 and z.box[3] - z.box[1] < 152 for z in zones), i
     assert not any(z.track_id == 3 for z in index.shaped(70 * F))
     monkeypatch.setattr(postprocess, "bridges", lambda *args: [])
     plain = ZoneIndex([a, b, far], s, v)  # sans couloir

@@ -30,6 +30,9 @@ from pathlib import Path
 from . import intervals
 
 PROJECT_VERSION = 1
+# Génération des réglages de flou par défaut. 2 : flous resserrés sur l'objet (marge de 10 % au
+# lieu de 20, prolongation qui grossit moins, contre-vérification plus exigeante).
+BLUR_VERSION = 2
 KINDS = ("face", "plate")  # catégories détectées automatiquement
 DEFAULT_OBJECT = "compteur"  # nom d'un objet suivi quand aucun n'est donné
 KIND_LABELS = {"face": "visage", "plate": "plaque", "dash": "compteur", "manual": "flou ajouté",
@@ -139,13 +142,17 @@ class AnalysisSettings:
 @dataclass
 class BlurSettings:
     # Marge ajoutée autour de chaque boîte, en fraction de sa taille, de chaque côté.
-    margin: float = 0.20
-    min_margin_px: int = 6
+    margin: float = 0.10
+    min_margin_px: int = 3
     # Prolongation du flou avant l'apparition et après la disparition (secondes).
     extend_s: float = 0.30
     # Pendant la prolongation, la zone grossit de ce facteur par seconde (incertitude).
-    extend_growth: float = 1.5
-    # Union avec les zones des N images voisines (absorbe vibrations et mouvements rapides).
+    extend_growth: float = 1.0
+    # Dans un trou de détection, la zone interpolée grossit de ce facteur par seconde écoulée
+    # depuis la détection la plus proche (incertitude) : + 25 % au milieu d'un trou d'une seconde.
+    gap_growth: float = 0.5
+    # Dans un trou de détection : union, bornée, avec les zones des N images voisines ; et le
+    # flou déborde de N images aux deux bouts de la piste.
     temporal_pad_frames: int = 1
     # "pixelate" (mosaïque très grossière lissée) ou "solid" (aplat de couleur moyenne).
     style: str = "pixelate"
@@ -172,11 +179,11 @@ class BlurSettings:
     # Stabiliser les flous : position lissée et taille maintenue sur quelques images, pour
     # qu'une zone ne tremble pas. La zone lissée contient toujours la détection de l'image.
     smooth: bool = True
-    # Contre-vérification : un objet douteux, que le détecteur ne retrouve pas quand on le lui
-    # remontre en plus grand, n'est pas flouté (arbre, reflet, sac pris pour un visage…). Il
+    # Contre-vérification : un objet que le détecteur ne retrouve pas quand on le lui remontre
+    # avec ce qui l'entoure n'est pas flouté (arrière de voiture, panneau, main, reflet…). Il
     # reste listé parmi les objets non floutés, d'où il peut être flouté quand même.
     confirm: bool = True
-    confirm_min: float = 0.10
+    confirm_min: float = 0.20
     # Vérification par le contexte : un visage douteux sans personne dessous, une plaque douteuse
     # hors de tout véhicule, n'est pas flouté, sauf si le gros plan l'a nettement retrouvé.
     context_min: float = 0.20
@@ -226,11 +233,11 @@ class Track:
     # les points étant exprimés par rapport à la boîte observée à cet instant (0 = bord gauche ou
     # haut, 1 = bord droit ou bas ; un point peut en sortir un peu). None = forme habituelle.
     outline: list[list[float]] | None = None
-    # Contre-vérification d'un objet douteux : meilleur score obtenu quand le détecteur le revoit
-    # en plus grand. None = pas examiné (objet sûr, ou vérification pas encore faite).
+    # Contre-vérification de l'objet : meilleur score obtenu quand le détecteur le revoit avec
+    # ce qui l'entoure. None = pas examiné (vérification pas encore faite, ou impossible).
     confirm: float | None = None
-    # Vérification par le contexte d'un objet douteux : assurance qu'un visage est sur une
-    # personne, une plaque sur un véhicule. None = pas examiné.
+    # Vérification par le contexte (tout visage, plaque douteuse) : assurance qu'un visage est
+    # sur une personne, une plaque sur un véhicule. None = pas examiné.
     context: float | None = None
 
     @property
@@ -246,8 +253,8 @@ class ClipAnalysis:
     signature: str = ""
     analyzed: list[list[int]] = field(default_factory=list)  # intervalles de PTS
     tracks: list[Track] = field(default_factory=list)
-    # Version de la contre-vérification des objets douteux déjà faite pour ce clip (0 : jamais ;
-    # 1 : gros plan seul ; 2 : gros plan et contexte).
+    # Version de la contre-vérification déjà faite pour ce clip (0 : jamais ; 1 : gros plan des
+    # objets douteux ; 2 : et leur contexte ; 3 : tous les objets floutés, revus en petit).
     confirmed: int = 0
     # Version de la lecture des images avec laquelle l'analyse a été faite. 0 : avant le saut
     # exact dans le fichier (projet ancien, champ absent), inexact sur certains conteneurs ;
@@ -569,6 +576,7 @@ def dumps(project: Project) -> str:
         "settings": {
             "analysis": asdict(project.analysis_settings),
             "blur": asdict(project.blur_settings),
+            "blur_version": BLUR_VERSION,
         },
         "conform": project.conform,
         "preset": project.preset,
@@ -766,6 +774,28 @@ def glob_escape(name: str) -> str:
     return "".join(f"[{c}]" if c in "*?[" else c for c in name)
 
 
+# Réglages par défaut de la génération 1, remplacés depuis : ils donnaient des flous deux à cinq
+# fois plus grands que l'objet.
+_BLUR_DEFAULTS_V1 = {"margin": 0.20, "min_margin_px": 6, "extend_growth": 1.5, "confirm_min": 0.10}
+
+
+def upgrade_blur(values: dict, version: object) -> dict:
+    """Réglages de flou d'un fichier (projet, profil), mis à la génération actuelle.
+
+    Un fichier écrit avant la génération 2 garde en clair les anciens réglages par défaut : ceux
+    qui valent encore exactement l'ancien défaut prennent le nouveau. Un réglage que la personne
+    avait changé est gardé tel quel."""
+    if isinstance(version, int) and not isinstance(version, bool) and version >= BLUR_VERSION:
+        return values
+    current = BlurSettings()
+    out = dict(values)
+    for name, old in _BLUR_DEFAULTS_V1.items():
+        value = out.get(name)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value - old) < 1e-9:
+            out[name] = getattr(current, name)
+    return out
+
+
 def _known(cls, values: dict):
     """Construit un bloc de réglages en ignorant les clés inconnues (fichier plus récent)."""
     names = {f.name for f in fields(cls)}
@@ -894,6 +924,7 @@ BLUR_BOUNDS: dict[str, tuple[float, float]] = {
     "min_margin_px": (0, 500),
     "extend_s": (0.0, 60.0),
     "extend_growth": (0.0, 10.0),
+    "gap_growth": (0.0, 10.0),
     "temporal_pad_frames": (0, 60),
     "cells": (1, 5),  # au-delà de 5 cases, le flou laisserait deviner un visage
     "dash_margin": (0.0, 5.0),
@@ -991,7 +1022,7 @@ def _build(doc: dict, path: Path) -> Project:
             redo=a.get("redo") is True,
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
-    blur_settings = _known(BlurSettings, settings.get("blur", {}))
+    blur_settings = _known(BlurSettings, upgrade_blur(settings.get("blur", {}), settings.get("blur_version", 1)))
     bounded(analysis_settings)
     bounded(blur_settings)
     return Project(

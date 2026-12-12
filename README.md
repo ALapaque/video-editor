@@ -207,7 +207,7 @@ rester égale aux valeurs du code.
 | `--conf-keep` | `0.05` | Score minimal pour continuer à suivre un objet déjà vu. |
 | `--tile-size` | `0` | Côté des tuiles d'analyse, en pixels source. `0` = automatique (un tiers du grand côté de l'image), `-1` = pas de tuiles. Plus petit : meilleures chances sur les objets lointains, plus lent. |
 | `--detect-every` | `1` | Détecter une image sur N et interpoler entre les deux. Plus rapide ; plus risqué pour les objets qui n'apparaissent que brièvement. |
-| `--margin` | `0.20` | Marge autour de chaque zone, en fraction de sa taille, de chaque côté. |
+| `--margin` | `0.10` | Marge autour de chaque zone, en fraction de sa taille, de chaque côté. |
 | `--extend-s` | `0.30` | Durée de flou ajoutée avant l'apparition et après la disparition, en secondes. |
 | `--min-hits` | `3` | Nombre d'images où une détection doit atteindre le score minimal pour être floutée. |
 | `--face-min-score` | `0.40` | Score minimal qu'un visage doit atteindre pour être flouté. |
@@ -260,14 +260,16 @@ Un modèle de plaques entraîné sur vos propres vidéos s'installe dans
    en « pistes ». Le résultat est écrit dans le fichier projet, indexé sur le temps du fichier
    source : modifier le montage n'invalide jamais l'analyse. Les vidéos de téléphone filmées
    debout sont redressées dès la lecture.
-   Les objets douteux qui seraient floutés sont ensuite remontrés au même détecteur, en plus
-   grand (contre-vérification), puis replacés dans leur contexte (un visage est sur une
-   personne, une plaque sur un véhicule) : celui qui n'est confirmé par aucun des deux n'est
-   pas flouté, mais reste listé parmi les objets non floutés. Enfin, une personne ou un véhicule
-   proche que rien ne floute est signalé à la vérification.
-2. **Zones de flou.** Pour chaque piste : interpolation dans les trous de détection,
-   prolongation avant et après, union avec les images voisines, marge. Ces zones sont
-   recalculées à chaque rendu à partir des pistes et des réglages de flou.
+   Les objets qui seraient floutés sont ensuite remontrés au même détecteur, en petit et donc
+   avec ce qui les entoure (contre-vérification) : celui qui n'y est pas retrouvé n'est pas
+   flouté. Un visage, ou une plaque douteuse, retrouvé faiblement doit en plus être dans son
+   contexte (un visage est sur une personne, une plaque sur un véhicule). Un objet écarté reste
+   listé parmi les objets non floutés. Enfin, une personne ou un véhicule proche que rien ne
+   floute est signalé à la vérification.
+2. **Zones de flou.** Pour chaque piste : la boîte détectée sur l'image, stabilisée, plus une
+   marge ; interpolation (un peu élargie) dans les trous de détection ; prolongation avant et
+   après. Chaque étape n'ajoute que ce dont elle a besoin : le flou serre l'objet. Ces zones
+   sont recalculées à chaque rendu à partir des pistes et des réglages de flou.
 3. **Rendu.** Les passages gardés sont décodés dans l'ordre du montage, floutés et encodés une
    seule fois. Le flou remplace la zone par cinq cellules de couleur moyenne au plus,
    ré-agrandies en lissant : l'information d'origine est détruite, pas atténuée. Les visages
@@ -307,11 +309,12 @@ dernière version relue sans erreur.
   il protège moins qu'un rectangle large (un contour serré laisse voir ce qui dépasse), revient
   de lui-même à la forme habituelle quand il n'est pas fiable, et doit être vérifié sur la vidéo.
   Sa vitesse sur Mac et sur Radeon n'a pas été mesurée.
-- La contre-vérification a été réglée sur une scène de rue d'essai, hors du dépôt (elle y
-  écarte quelques fausses détections, pare-brise, vitres, sacs, sans perdre de vrai visage).
-  Elle n'a pas été mesurée sur de vraies vidéos de moto : on ne sait pas encore si elle écarte
-  les arbres pris pour des visages, ni si elle perd de vrais visages lointains ou en partie
-  cachés. Elle se coupe dans les réglages de flou.
+- La contre-vérification a été réglée sur trois vidéos d'essai, hors du dépôt : une caméra
+  embarquée en ville (12 fausses détections écartées sur 81 objets : arrières de voiture, sac à
+  dos, panneau, feux ; aucun vrai visage ni vraie plaque perdu), une scène de piétons (6 visages,
+  tous gardés) et des gros plans d'une voiture (16 fausses détections écartées sur 17). Elle
+  n'a pas été mesurée sur de vraies vidéos de moto : on ne sait pas encore si elle perd de vrais
+  visages lointains, casqués ou en partie cachés. Elle se coupe dans les réglages de flou.
 - Vitesse, mesurée sur la même scène de rue (foule de petits visages, processeur seul), par
   rapport au réglage normal : le préréglage « Rapide » va 4 fois plus vite et perd environ 5
   petits visages sur 120 ; des tuiles fines une image sur deux (`--tile-every 2`) vont 2 fois

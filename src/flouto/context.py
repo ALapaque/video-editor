@@ -1,7 +1,8 @@
 """Vérification par le contexte : un visage est sur une personne, une plaque sur un véhicule.
 
 Un détecteur d'objets courants (YOLOX-S, licence Apache-2.0, entraîné sur COCO) regarde
-autour de chaque objet DOUTEUX. Un « visage » sans personne dessous (arbre, mur, reflet, sac),
+autour de chaque visage et de chaque plaque DOUTEUSE que la contre-vérification n'a pas nettement
+retrouvés. Un « visage » sans personne dessous (arrière de voiture, arbre, mur, reflet, sac),
 une « plaque » hors de tout véhicule : ce sont très probablement de fausses détections.
 
 Ce n'est qu'un indice, jamais une preuve : une personne en partie cachée peut ne pas être vue.

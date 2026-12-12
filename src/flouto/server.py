@@ -1099,7 +1099,7 @@ class Engine:
                     "history": self.history.labels(),
                     "estimate": self._current_estimate(),
                     "mismatch": formats_differ(used_clips(project, resolve_segments(project))),
-                    # Rien à analyser, seulement des flous douteux à revoir de plus près : court.
+                    # Rien à analyser, seulement des flous à revoir avec ce qui les entoure : court.
                     "recheck_only": frames_to_analyze(project) == 0 and any(due.values()),
                     "tracks": tracks,
                     "problem": problem,

@@ -121,7 +121,7 @@ export interface Project {
     position: number; done: boolean; seen?: Record<string, [number, number][]>; run?: string; left?: number;
     old?: boolean; redo?: number; applied?: number;
   };
-  /** « Analyser » ne fera que revoir de plus près les flous douteux (court) : rien n'est à analyser. */
+  /** « Analyser » ne fera que revoir les flous avec ce qui les entoure (court) : rien n'est à analyser. */
   recheck_only: boolean;
   /** Zones à ne jamais flouter, par clip : rectangles [x1, y1, x2, y2] en pixels de l'image source. */
   ignore: Record<string, number[][]>;

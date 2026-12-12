@@ -92,8 +92,8 @@ def main() -> None:
     sys.path.insert(0, str(ROOT / "src"))
 
     from conftest import make_project, make_video
+    from flouto import confirm, server
     from flouto import project as pj
-    from flouto import server
     from flouto.analyze import refresh_review
 
     if args.ui:
@@ -141,7 +141,7 @@ def main() -> None:
         signature=project.analysis_settings.signature(),
         analyzed=[[info.start_pts, info.end_pts]],
         tracks=tracks,
-        confirmed=2,
+        confirmed=confirm.VERSION,  # contre-vérification à jour : rien n'est redemandé
     )
     near = os.environ.get("FLOUTO_E2E_NEAR", "")
     if near:

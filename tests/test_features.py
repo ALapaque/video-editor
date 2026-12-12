@@ -23,7 +23,7 @@ from flouto import dash, library, media
 from flouto import project as pj
 from flouto.analyze import analyze_project, apply_preset, frames_to_analyze
 from flouto.history import History
-from flouto.postprocess import TrackZones, build_review, smooth_boxes
+from flouto.postprocess import TrackZones, build_review
 from flouto.render import clip_to_window, render_project
 from flouto.server import Engine, make_server
 from flouto.timeline import resolve_segments
@@ -38,22 +38,28 @@ def none():
 # --- Flous stabilisés -----------------------------------------------------------
 
 
-def test_smoothed_boxes_always_contain_the_detection_and_jitter_less():
+def test_stabilised_blur_always_contains_the_detection_and_jitters_less(video_info):
+    """La zone floutée contient toujours la boîte détectée de l'image, tremble moins qu'elle, et
+    ne grossit pas pour autant (c'est la marge qui absorbe le tremblement, pas un supplément)."""
     rng = np.random.default_rng(0)
     raw = []
     for i in range(60):
-        cx, cy = 500 + 4 * i + rng.normal(0, 4), 300 + rng.normal(0, 4)
-        w, h = 80 + rng.normal(0, 6), 40 + rng.normal(0, 4)
+        cx, cy = 500 + 4 * i + rng.normal(0, 2), 300 + rng.normal(0, 2)
+        w, h = 80 + rng.normal(0, 3), 40 + rng.normal(0, 2)
         raw.append((cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2))
-    smooth = smooth_boxes(raw)
+    track = pj.Track(1, "plate", [[i * F, *box, 0.9] for i, box in enumerate(raw)])
+    settings = pj.BlurSettings(extend_s=0)
+    smooth = [TrackZones(track, settings, video_info).zone(i * F) for i in range(60)]
+    plain = [TrackZones(track, pj.BlurSettings(extend_s=0, smooth=False), video_info).zone(i * F) for i in range(60)]
     for a, b in zip(raw, smooth, strict=True):
-        assert b[0] <= a[0] + 1e-6 and b[1] <= a[1] + 1e-6 and b[2] >= a[2] - 1e-6 and b[3] >= a[3] - 1e-6
-    # les bords haut et bas (l'objet ne bouge pas verticalement) tremblent deux fois moins
+        assert b[0] <= a[0] and b[1] <= a[1] and b[2] >= a[2] and b[3] >= a[3]
+    # les bords haut et bas (l'objet ne bouge pas verticalement) tremblent nettement moins
     for edge in (1, 3):
         jitter = lambda boxes, k=edge: np.abs(np.diff([b[k] for b in boxes])).mean()  # noqa: E731
-        assert jitter(smooth) < 0.5 * jitter(raw)
+        assert jitter(smooth) < 0.7 * jitter(plain)
     area = lambda boxes: np.mean([(b[2] - b[0]) * (b[3] - b[1]) for b in boxes])  # noqa: E731
-    assert area(smooth) < 1.5 * area(raw)  # sans grossir démesurément
+    assert area(smooth) < 1.1 * area(plain)  # sans grossir
+    assert area(smooth) < 1.6 * area(raw)  # marge comprise : loin des 3 à 5 fois d'avant
 
 
 def test_smoothing_can_be_turned_off_and_never_touches_manual_zones(video_info):
@@ -257,6 +263,24 @@ def test_profile_finds_the_object_in_a_new_video(tmp_path, tracker_available):
     # appliquer deux fois ne duplique rien
     library.apply_profile(second)
     assert len(dash.dash_tracks(second, clip2, "manual", "GPS")) == 1
+
+
+def test_profile_from_before_tight_blurs_takes_the_new_defaults(tmp_path):
+    """Un profil enregistré avant les flous resserrés garde les anciens réglages par défaut : ils
+    passent aux nouveaux quand il est appliqué ; ce qui avait été choisi à la main est gardé."""
+    project = make_project(tmp_path, make_video(tmp_path / "v.mp4", frames=10))
+    analyze_project(project, detect_fn=none())
+    library.save_profile(project)
+    file = library._profile_file()
+    data = json.loads(file.read_text(encoding="utf-8"))
+    assert data["blur_version"] == pj.BLUR_VERSION
+    del data["blur_version"]
+    data["blur"].update(margin=0.20, min_margin_px=6, extend_growth=1.5, confirm_min=0.10, cells=3)
+    file.write_text(json.dumps(data), encoding="utf-8")
+    library.apply_profile(project)
+    b, new = project.blur_settings, pj.BlurSettings()
+    assert (b.margin, b.min_margin_px, b.extend_growth, b.confirm_min, b.cells) == (
+        new.margin, new.min_margin_px, new.extend_growth, new.confirm_min, 3)
 
 
 # --- Serveur --------------------------------------------------------------------
@@ -688,16 +712,19 @@ def test_ignore_zone_similar_and_risk_over_the_api(api):
     api("PUT", "/api/settings", {"blur": {"plate_min_score": 0.1}})
     review = api("GET", "/api/state")["project"]["review"]
     assert review and all(r["risk"] is False for r in review)
-    # un objet douteux pas encore revu de plus près : une analyse (rapide) est proposée
-    assert api("GET", "/api/state")["project"]["clips"][0]["needs_analysis"] is True
-    assert api("GET", "/api/state")["project"]["recheck_only"] is True  # rien à analyser : une vérification courte
-    api.project.analysis["c1"].confirmed = 1  # gros plan déjà fait par une version d'avant : le contexte reste à faire
-    assert api("GET", "/api/state")["project"]["clips"][0]["needs_analysis"] is True
-    api.project.analysis["c1"].confirmed = 2
+    from flouto import confirm
+
+    # projet analysé avant la contre-vérification, ou contre-vérifié par une version d'avant :
+    # une vérification (rapide) est proposée, sans rien analyser à nouveau
+    for done in (0, confirm.VERSION - 1):
+        api.project.analysis["c1"].confirmed = done
+        assert api("GET", "/api/state")["project"]["clips"][0]["needs_analysis"] is True
+        assert api("GET", "/api/state")["project"]["recheck_only"] is True
+    api.project.analysis["c1"].confirmed = confirm.VERSION
     assert api("GET", "/api/state")["project"]["clips"][0]["needs_analysis"] is False
 
 
-# --- Contre-vérification des objets douteux ---------------------------------------------------
+# --- Contre-vérification des objets à flouter ---------------------------------------------------
 
 
 class FakeExaminer:
@@ -729,22 +756,29 @@ def test_doubtful_object_not_found_again_is_not_blurred(tmp_path):
     analyze_project(project, detect_fn=FakeDetector(score=0.32))  # le carré blanc, vu sans assurance
     clip = project.clips[0]
     state = project.analysis["c1"]
+    state.confirmed = 0  # pas encore contre-vérifié (le faux détecteur de l'essai ne sait pas le faire)
     (real,) = state.tracks
     f = clip.video.frame_pts
-    # une fausse détection douteuse sur le fond texturé (un « arbre »), et un objet sûr au même endroit
+    # deux fausses détections au même endroit du fond texturé : l'une douteuse (un « arbre »),
+    # l'autre au score élevé (l'arrière d'une voiture pris pour un visage) ; aucune n'est épargnée
     tree = pj.Track(50, "plate", [[round(k * f), 200, 120, 240, 150, 0.30] for k in range(20)])
     sure = pj.Track(51, "plate", [[round(k * f), 200, 120, 240, 150, 0.85] for k in range(20)])
     dropped = pj.Track(52, "plate", [[round(k * f), 100, 20, 130, 40, 0.10] for k in range(20)])
     state.tracks += [tree, sure, dropped]
-    assert {t.id for t in confirm.pending(project, clip)} == {real.id, 50}  # ni l'objet sûr, ni l'écarté
+    assert {t.id for t in confirm.pending(project, clip)} == {real.id, 50, 51}  # tous, sauf l'écarté
     assert confirm.due(project, clip)
     examiner = FakeExaminer()
     result = confirm.confirm_tracks(project, clip, {"plate": examiner})
-    assert result == {"examined": 2, "unconfirmed": 1} and examiner.views == 2 * 3 * 2
-    assert real.confirm >= 0.5 and tree.confirm == 0.0 and sure.confirm is None and dropped.confirm is None
+    state.confirmed = confirm.VERSION  # ce que fait l'analyse une fois la contre-vérification passée
+    # le vrai objet est nettement retrouvé dès le premier instant ; les deux autres sont cherchés
+    # aux trois instants, à chaque taille
+    views = len(confirm.ZOOMS["plate"])
+    assert result == {"examined": 3, "unconfirmed": 2} and examiner.views == views * (1 + 3 + 3)
+    assert real.confirm >= 0.5 and tree.confirm == 0.0 and sure.confirm == 0.0 and dropped.confirm is None
     blur = project.blur_settings
-    assert is_blurred(real, blur) and is_blurred(sure, blur)
+    assert is_blurred(real, blur)
     assert below_min_score(tree, blur) and not is_blurred(tree, blur)
+    assert below_min_score(sure, blur) and not is_blurred(sure, blur)
     assert confirm.pending(project, clip) == []
     # il reste rattrapable : « flouter quand même », ou réglage coupé
     tree.forced = True
@@ -754,7 +788,7 @@ def test_doubtful_object_not_found_again_is_not_blurred(tmp_path):
     # le résultat est gardé dans le projet
     pj.save(project)
     again = {t.id: t.confirm for t in pj.load(project.path).analysis["c1"].tracks}
-    assert again[50] == 0.0 and again[51] is None and again[real.id] == real.confirm
+    assert again[50] == 0.0 and again[51] == 0.0 and again[real.id] == real.confirm
     # une catégorie qu'on n'analyse plus n'est pas revue ; réglage coupé : rien à faire
     fresh = pj.Track(60, "plate", [[round(k * f), 10, 10, 50, 40, 0.30] for k in range(20)])
     state.tracks.append(fresh)

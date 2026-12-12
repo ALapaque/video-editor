@@ -174,6 +174,30 @@ def test_old_motoblur_project_still_loads(tmp_path):
     assert len(old.analysis["c1"].tracks) == 2 and old.marks == []
 
 
+def test_project_from_before_tight_blurs_takes_the_new_defaults(tmp_path):
+    """Un projet écrit avant les flous resserrés garde en clair les anciens réglages par défaut
+    (marge de 20 %…) : ils passent aux nouveaux à l'ouverture. Un réglage changé à la main est
+    gardé, et un projet d'aujourd'hui n'est pas touché."""
+    project = _project(tmp_path, 1)
+    pj.save(project)
+    doc = json.loads(project.path.read_text(encoding="utf-8"))
+    assert doc["settings"]["blur_version"] == pj.BLUR_VERSION
+    del doc["settings"]["blur_version"], doc["settings"]["blur"]["gap_growth"]  # inconnus à l'époque
+    doc["settings"]["blur"].update(margin=0.20, min_margin_px=6, extend_growth=1.5, confirm_min=0.10)
+    project.path.write_text(json.dumps(doc), encoding="utf-8")
+    b, new = pj.load(project.path).blur_settings, pj.BlurSettings()
+    assert (b.margin, b.min_margin_px, b.extend_growth, b.confirm_min, b.gap_growth) == (
+        new.margin, new.min_margin_px, new.extend_growth, new.confirm_min, new.gap_growth)
+    assert (new.margin, new.min_margin_px, new.extend_growth, new.confirm_min) == (0.10, 3, 1.0, 0.20)
+    doc["settings"]["blur"].update(margin=0.35, extend_growth=2.0, confirm_min=0.05)  # choisis à la main
+    project.path.write_text(json.dumps(doc), encoding="utf-8")
+    b = pj.load(project.path).blur_settings
+    assert (b.margin, b.min_margin_px, b.extend_growth, b.confirm_min) == (0.35, new.min_margin_px, 2.0, 0.05)
+    project.blur_settings.margin = 0.20  # choisi aujourd'hui, dans un projet d'aujourd'hui : gardé
+    pj.save(project)
+    assert pj.load(project.path).blur_settings.margin == 0.20
+
+
 def test_settings_from_a_hand_edited_file_are_bounded(tmp_path):
     """Un projet modifié à la main ne peut pas rendre le flou transparent (fiche Z8)."""
     project = _project(tmp_path, 1)
