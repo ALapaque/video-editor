@@ -60,7 +60,7 @@ RUN_GAP_S = 2.0  # au-delà, on saute dans la vidéo au lieu de décoder tout l'
 def is_doubtful(track: pj.Track) -> bool:
     if track.source != "auto" or not track.obs:
         return False
-    return float(np.median([o[5] for o in track.obs])) < DOUBT_SCORE
+    return float(np.median([o[5] for o in pj.core_obs(track)])) < DOUBT_SCORE
 
 
 # 1 : gros plan des objets douteux ; 2 : et leur contexte (personne, véhicule) ;
@@ -112,12 +112,18 @@ def due(project: pj.Project, clip: pj.Clip) -> bool:
     return bool(state) and state.confirmed < VERSION and bool(pending(project, clip))
 
 
+def zoom_window(box, size: int, target: int) -> tuple[float, float, float]:
+    """Carré de l'image montré dans la vue d'un objet : son coin (ax, ay) et l'agrandissement k.
+    Un point (x, y) de l'image est en ((x - ax) * k, (y - ay) * k) dans la vue."""
+    x1, y1, x2, y2 = (float(v) for v in box)
+    side = max(size / target * max(x2 - x1, y2 - y1), 64.0)
+    return (x1 + x2) / 2 - side / 2, (y1 + y2) / 2 - side / 2, size / side
+
+
 def zoom_view(rgb: np.ndarray, box, size: int, target: int) -> tuple[np.ndarray, tuple[float, ...]]:
     """Vue carrée centrée sur l'objet, où il mesure `target` pixels, et sa boîte dans cette vue."""
     x1, y1, x2, y2 = (float(v) for v in box)
-    side = max(size / target * max(x2 - x1, y2 - y1), 64.0)
-    ax, ay = (x1 + x2) / 2 - side / 2, (y1 + y2) / 2 - side / 2
-    k = size / side
+    ax, ay, k = zoom_window(box, size, target)
     view = cv2.warpAffine(
         rgb, np.float32([[k, 0, -ax * k], [0, k, -ay * k]]), (size, size),
         flags=cv2.INTER_CUBIC if k > 1 else cv2.INTER_AREA,
@@ -163,9 +169,11 @@ def confirm_tracks(
     wanted: dict[int, list[tuple[pj.Track, list[float]]]] = {}
     planned: dict[int, int] = {}  # nombre d'instants à revoir pour chaque objet
     for t in tracks:
-        for o in sorted(t.obs, key=lambda o: -o[5])[:SAMPLES]:
+        # Meilleures images de l'analyse elle-même (pas celles de la recherche en bout de flou).
+        samples = sorted(pj.core_obs(t), key=lambda o: -o[5])[:SAMPLES]
+        for o in samples:
             wanted.setdefault(int(o[0]), []).append((t, o))
-        planned[t.id] = len({int(o[0]) for o in sorted(t.obs, key=lambda o: -o[5])[:SAMPLES]})
+        planned[t.id] = len({int(o[0]) for o in samples})
     moments = sorted(wanted)
     progress = progress or Progress(f"Contre-vérification {clip.id}", len(moments), 0, unit="images",
                                    stage="recheck", clip=clip.id)

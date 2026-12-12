@@ -730,6 +730,15 @@ def test_ignore_zone_similar_and_risk_over_the_api(api):
         assert api("GET", "/api/state")["project"]["recheck_only"] is True
     api.project.analysis["c1"].confirmed = confirm.VERSION
     assert api("GET", "/api/state")["project"]["clips"][0]["needs_analysis"] is False
+    # de même pour un projet analysé avant la recherche de l'objet au début et à la fin des flous
+    from flouto import ends
+
+    api.project.analysis["c1"].sought = 0
+    state = api("GET", "/api/state")["project"]
+    assert state["clips"][0]["needs_analysis"] is True and state["recheck_only"] is True
+    api.project.analysis["c1"].sought = ends.VERSION
+    state = api("GET", "/api/state")["project"]
+    assert state["clips"][0]["needs_analysis"] is False and state["recheck_only"] is False
 
 
 # --- Contre-vérification des objets à flouter ---------------------------------------------------

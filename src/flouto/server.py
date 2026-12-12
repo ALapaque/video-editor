@@ -35,6 +35,7 @@ from . import (
     confirm,
     contour,
     dash,
+    ends,
     eveil,
     library,
     media,
@@ -678,10 +679,11 @@ class Job:
 
 
 # Étapes d'un traitement (`Job.stage`) : chargement des modèles, téléchargement d'un modèle,
-# analyse d'un clip, contre-vérification des flous douteux, aperçu (rapide ou net), recherche puis
-# suivi d'un objet du profil, suivi d'un objet désigné, suivi d'un flou ajouté, contrôle de la
-# vidéo exportée (la vidéo est alors déjà écrite : voir `Job.export`).
-STAGES = ("models", "download", "analyze", "recheck", "proxy", "proxy_fine", "profile_search",
+# analyse d'un clip, contre-vérification des flous douteux, recherche de l'objet au début et à la
+# fin de chaque flou, aperçu (rapide ou net), recherche puis suivi d'un objet du profil, suivi
+# d'un objet désigné, suivi d'un flou ajouté, contrôle de la vidéo exportée (la vidéo est alors
+# déjà écrite : voir `Job.export`).
+STAGES = ("models", "download", "analyze", "recheck", "ends", "proxy", "proxy_fine", "profile_search",
           "follow_object", "follow", "check")
 # Issue d'un traitement terminé (`Job.result`) : analyse complète ou interrompue, vidéo entière ou
 # extrait écrit, objet suivi en entier ou perdu en route (un passage où il n'est pas flouté).
@@ -710,7 +712,7 @@ class Engine:
         # (piste, empreinte, résumé)}, projet). Voir `_track_docs`.
         self._docs: dict[str, tuple] = {}
         # Dossier d'export et avis d'emplacement (`_placement`), contre-vérification à faire par
-        # clip (`_confirm_due`) : (projet, clé, …, valeur).
+        # clip (`_recheck_due`) : (projet, clé, …, valeur).
         self._place: tuple | None = None
         self._due: dict[str, tuple] = {}
         self.last_output: Path | None = None  # dernière vidéo écrite par un export de cette session
@@ -1020,7 +1022,7 @@ class Engine:
             sweep_watch(self, project)  # relecture à refaire si des flous ont été retirés après elle
             clips = []
             tracks = {}
-            due = {clip.id: self._confirm_due(project, clip) for clip in project.clips}
+            due = {clip.id: self._recheck_due(project, clip) for clip in project.clips}
             folder, place = self._placement(project)
             for clip in project.clips:
                 v = clip.video
@@ -1101,7 +1103,8 @@ class Engine:
                     "history": self.history.labels(),
                     "estimate": self._current_estimate(),
                     "mismatch": formats_differ(used_clips(project, resolve_segments(project))),
-                    # Rien à analyser, seulement des flous à revoir avec ce qui les entoure : court.
+                    # Rien à analyser, seulement des flous à revoir de près (avec ce qui les
+                    # entoure, ou à leur début et à leur fin) : bien plus court qu'une analyse.
                     "recheck_only": frames_to_analyze(project) == 0 and any(due.values()),
                     "tracks": tracks,
                     "problem": problem,
@@ -1150,19 +1153,21 @@ class Engine:
             cached = self._place = (project, key, folder, place_notices(project, folder))
         return cached[2], cached[3]
 
-    def _confirm_due(self, project: pj.Project, clip: pj.Clip) -> bool:
-        """`confirm.due` (contre-vérification à faire), qui relit les scores de toutes les pistes :
-        gardé tant que les pistes du clip (voir `postprocess.track_signature`), les réglages et
-        l'avancement de la contre-vérification n'ont pas changé."""
+    def _recheck_due(self, project: pj.Project, clip: pj.Clip) -> bool:
+        """`confirm.due` ou `ends.due` (contre-vérification, ou recherche en bout de flou, à
+        faire), qui relisent les scores de toutes les pistes : gardé tant que les pistes du clip
+        (voir `postprocess.track_signature`), les réglages et l'avancement de ces deux revues
+        n'ont pas changé."""
         state = project.analysis.get(clip.id)
         key = (
-            None if state is None else state.confirmed,
+            None if state is None else (state.confirmed, state.sought),
             astuple(project.analysis_settings), astuple(project.blur_settings),
             None if state is None else [track_signature(t) for t in state.tracks],
         )
         cached = self._due.get(clip.id)
         if cached is None or cached[0] is not project or cached[1] is not state or cached[2] != key:
-            cached = self._due[clip.id] = (project, state, key, confirm.due(project, clip))
+            cached = self._due[clip.id] = (project, state, key,
+                                           confirm.due(project, clip) or ends.due(project, clip))
         return cached[3]
 
     def _track_docs(self, project: pj.Project, clip: pj.Clip, tracks: list[pj.Track]) -> list[dict]:
@@ -1188,7 +1193,7 @@ class Engine:
 
     def _track_json(self, t: pj.Track, clip: pj.Clip, step: float | None = None) -> dict:
         v = clip.video
-        scores = sorted(o[5] for o in t.obs)
+        scores = sorted(o[5] for o in pj.core_obs(t))  # scores de l'analyse elle-même
         area, seconds = footprint(t, v)  # la boîte médiane n'est calculée qu'une fois
         # Prolongation réellement appliquée : celle réglée à la main, sinon le réglage général
         # borné par la durée où l'objet a été vu (`blind_extension`).
@@ -1196,7 +1201,7 @@ class Engine:
         doc = {
             "id": t.id, "kind": t.kind, "name": t.name, "source": t.source, "disabled": t.disabled,
             "forced": t.forced, "below_min_score": below_min_score(t, self.require().blur_settings),
-            "best_score": round(max(o[5] for o in t.obs), 2),
+            "best_score": round(scores[-1], 2),
             "start": pts_to_sec(int(t.obs[0][0]), v), "end": pts_to_sec(int(t.obs[-1][0]), v),
             "extend_before_s": t.extend_before_s, "extend_after_s": t.extend_after_s,
             "blur_before_s": round(before, 3), "blur_after_s": round(after, 3),

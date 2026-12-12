@@ -282,7 +282,7 @@ export interface Job {
   /** Code stable d'un échec (`disk_full`, `video_unreadable`…), sinon "". */
   code?: string;
   /** Étape en cours, en code (`server.STAGES`) : `models`, `download`, `analyze`, `recheck`,
-   *  `proxy`, `proxy_fine`, `profile_search`, `follow_object`, `follow` ; "" sinon. */
+   *  `ends`, `proxy`, `proxy_fine`, `profile_search`, `follow_object`, `follow` ; "" sinon. */
   stage?: string;
   /** Clip concerné par l'étape en cours (identifiant), sinon "". */
   clip?: string;

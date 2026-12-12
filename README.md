@@ -264,12 +264,15 @@ Un modèle de plaques entraîné sur vos propres vidéos s'installe dans
    avec ce qui les entoure (contre-vérification) : celui qui n'y est pas retrouvé n'est pas
    flouté. Un visage, ou une plaque douteuse, retrouvé faiblement doit en plus être dans son
    contexte (un visage est sur une personne, une plaque sur un véhicule). Un objet écarté reste
-   listé parmi les objets non floutés. Enfin, une personne ou un véhicule proche que rien ne
-   floute est signalé à la vérification.
+   listé parmi les objets non floutés. Chaque objet flouté est ensuite cherché de près, image
+   par image, avant sa première détection et après sa dernière : retrouvé, la détection
+   rejoint sa piste ; plus retrouvé, le flou s'arrête là. Enfin, une personne ou un véhicule
+   proche que rien ne floute est signalé à la vérification.
 2. **Zones de flou.** Pour chaque piste : la boîte détectée sur l'image, stabilisée, plus une
    marge ; interpolation dans les trous de détection, élargie au-delà de la première image
    manquée ; prolongation avant et après, jamais plus longue que le temps pendant lequel
-   l'objet a été vu. Chaque étape n'ajoute que ce dont elle a besoin : le flou serre l'objet. Ces zones sont recalculées à chaque rendu à partir des pistes et des
+   l'objet a été vu, et de deux images seulement du côté où il a été cherché de près sans être
+   retrouvé. Chaque étape n'ajoute que ce dont elle a besoin : le flou serre l'objet. Ces zones sont recalculées à chaque rendu à partir des pistes et des
    réglages de flou.
 3. **Rendu.** Les passages gardés sont décodés dans l'ordre du montage, floutés et encodés une
    seule fois. Le flou remplace la zone par cinq cellules de couleur moyenne au plus,

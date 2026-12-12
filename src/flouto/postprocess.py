@@ -35,7 +35,7 @@ from fractions import Fraction
 import cv2
 import numpy as np
 
-from .project import BlurSettings, Track, VideoInfo
+from .project import BlurSettings, Track, VideoInfo, core_obs
 
 Box = tuple[float, float, float, float]
 
@@ -69,6 +69,7 @@ def track_signature(track: Track) -> tuple:
     return (
         track.id, track.kind, track.source, track.label, track.disabled, track.forced,
         track.extend_before_s, track.extend_after_s, track.reacquired_at, track.confirm, track.context,
+        tuple(track.sought) if track.sought else None,
         obs, len(obs), tuple(obs[0]) if obs else None, tuple(obs[-1]) if obs else None,
         track.outline, len(track.outline or ()),
     )
@@ -92,7 +93,7 @@ def below_min_score(track: Track, settings: BlurSettings) -> bool:
                 and track.confirm < settings.confirm_strong):
             return True  # ni personne ni véhicule autour, et pas nettement retrouvé en gros plan
     minimum = settings.min_score_for(track.kind)
-    scores = [o[5] for o in track.obs]
+    scores = [o[5] for o in core_obs(track)]  # la recherche en bout de flou ne juge pas l'objet
     if max(scores) >= minimum + STRONG_MARGIN:
         return False
     hits = sum(1 for x in scores if x >= minimum)
@@ -573,8 +574,10 @@ def blind_extension(
 
     Durée réglée à la main pour cette piste : appliquée telle quelle. Zone tracée à la main :
     aucune prolongation. Objet désigné puis suivi : le réglage général. Objet détecté : le
-    réglage général, sans dépasser la durée pendant laquelle il a été vu (`EXTEND_SEEN_STEPS`).
-    `step` : écart normal, en PTS, entre deux images analysées (`analysis_step`)."""
+    réglage général, sans dépasser la durée pendant laquelle il a été vu (`EXTEND_SEEN_STEPS`) ;
+    et du côté où l'objet a été cherché de près jusqu'à ne plus être retrouvé (`Track.sought`,
+    voir `ends.py`), `EXTEND_SEEN_STEPS` images analysées seulement : on a regardé, il n'y est
+    plus. `step` : écart normal, en PTS, entre deux images analysées (`analysis_step`)."""
     general = 0.0 if track.source == "manual" else float(settings.extend_s)
     before = after = general
     if track.source == "auto" and general > 0 and track.obs:
@@ -582,6 +585,10 @@ def blind_extension(
         last = max(o[0] for o in track.obs)
         grace = EXTEND_SEEN_STEPS * max(float(video.frame_pts), float(step or 0.0))
         before = after = min(general, (last - first + grace) * float(video.tb))
+        if track.sought:
+            hold = grace * float(video.tb)
+            before = min(before, hold) if track.sought[2] else before
+            after = min(after, hold) if track.sought[3] else after
     if track.extend_before_s is not None:
         before = float(track.extend_before_s)
     if track.extend_after_s is not None:
@@ -1064,6 +1071,7 @@ def _content(values) -> bytes:
 def _zones_key(track: Track) -> tuple:
     """Tout ce dont dépendent les zones d'une piste (`TrackZones`), réglages et vidéo mis à part."""
     return (track.id, track.kind, track.source, track.extend_before_s, track.extend_after_s,
+            tuple(track.sought) if track.sought else None,
             _content(track.obs), _content(track.outline))
 
 
@@ -1303,7 +1311,9 @@ def track_reasons(
     réellement présentes entre deux observations, pas en durée divisée par la cadence nominale.
     """
     thr = thr or ReviewThresholds()
-    obs = sorted(track.obs, key=lambda o: o[0])
+    # Détections de l'analyse : celles de la recherche en bout de flou (objet plus petit, vu de
+    # près) ne disent rien de la confiance qu'on peut accorder à la piste.
+    obs = sorted(core_obs(track), key=lambda o: o[0])
     reasons = []
     scores = [o[5] for o in obs]
     median_score = _median(scores)
@@ -1729,12 +1739,13 @@ def plausibility(track: Track, settings: BlurSettings) -> float:
         return 0.0
     minimum = settings.min_score_for(track.kind)
     need = max(1, settings.min_hits)
-    scores = [o[5] for o in track.obs]
+    seen = core_obs(track)
+    scores = [o[5] for o in seen]
     clamp = lambda x: min(1.0, max(0.0, x))  # noqa: E731
     best = clamp(max(scores) / max(minimum + STRONG_MARGIN, 1e-6))
     hits = clamp(sum(1 for x in scores if x >= minimum) / need)
     length = clamp(len(scores) / (2 * need))
-    side = _median([min(o[3] - o[1], o[4] - o[2]) for o in track.obs])
+    side = _median([min(o[3] - o[1], o[4] - o[2]) for o in seen])
     size = clamp(side / (2 * ReviewThresholds().small_px))
     p = 0.4 * best + 0.2 * hits + 0.2 * length + 0.2 * size
     if settings.confirm and track.confirm is not None:

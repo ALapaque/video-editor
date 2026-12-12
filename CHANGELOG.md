@@ -39,8 +39,19 @@ pour essai depuis la 0.0.5.
   dix disparaissent. Là où le détecteur, en y regardant de plus près, retrouve l'objet, il
   reste couvert ; une seule image y perd un peu : une plaque lointaine couverte à 87 % au lieu
   de 100 %.
-- Vos projets existants prennent ces réglages à l'ouverture, et une vérification courte vous
-  est proposée, sans refaire l'analyse. Un réglage que vous aviez changé vous-même est gardé.
+- Au début et à la fin de chaque flou, l'objet est cherché de près au lieu d'être deviné.
+  Après la dernière image où il a été vu, et avant la première, le logiciel le remontre au
+  détecteur en gros plan, image par image. Tant qu'il le retrouve, le flou est posé là où
+  l'objet est ; quand il ne le retrouve plus, le flou s'arrête deux images plus loin, au lieu
+  de continuer sur le décor. Sur la vidéo d'essai filmée en roulant, les flous posés sans rien
+  voir sont presque divisés par deux, et des plaques lointaines sont floutées jusqu'à deux
+  secondes plus tôt qu'avant. Là où le détecteur, en y regardant de plus près, retrouve
+  l'objet, il reste couvert, à une image près (une plaque couverte à 83 % au lieu de 100 %).
+  L'analyse y dure environ un dixième de plus. Quand la recherche ne peut pas conclure (objet
+  au bord de l'image, passage illisible), le flou garde sa prolongation d'avant.
+- Vos projets existants prennent ces réglages à l'ouverture, et une vérification vous est
+  proposée, bien plus courte qu'une analyse et sans la refaire. Un réglage que vous aviez
+  changé vous-même est gardé.
 
 ### Un flou qui ne sautille plus
 
