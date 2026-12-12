@@ -26,15 +26,20 @@ SUPPORTED_FORMATS = {
 }
 
 
-def obscure_region(region: np.ndarray, cells: int, style: str) -> None:
-    """Remplace en place le contenu d'une zone d'un plan (2D) par une version illisible."""
+def obscure_region(region: np.ndarray, cells: int, style: str, grid: tuple[int, int] | None = None) -> None:
+    """Remplace en place le contenu d'une zone d'un plan (2D) par une version illisible.
+
+    `grid` : nombre de cellules de mosaïque en largeur et en hauteur (jamais plus de `cells`).
+    Sans lui, `cells` sur le grand côté, et sur le petit ce que donnent les proportions."""
     h, w = region.shape[:2]
     if h == 0 or w == 0:
         return
     if style == "solid":
         region[...] = region.mean(axis=(0, 1)).astype(region.dtype)
         return
-    if w >= h:
+    if grid is not None:
+        cw, ch = max(1, min(cells, grid[0])), max(1, min(cells, grid[1]))
+    elif w >= h:
         cw, ch = cells, max(1, round(cells * h / w))
     else:
         cw, ch = max(1, round(cells * w / h)), cells
@@ -158,6 +163,12 @@ def blur_frame(
                 continue
             region = data[py1:py2, px1:px2]
             local = (x1 / sx - px1, y1 / sy - py1, x2 / sx - px1, y2 / sy - py1)
+            # Mosaïque propre à l'objet (tenue d'une image à l'autre) ; pour une zone coupée par
+            # le bord de l'image, la part de ses cellules qui reste visible.
+            grid = getattr(zone, "grid", None)
+            if grid is not None:
+                grid = (max(1, round(grid[0] * (px2 - px1) * sx / max(1, x2 - x1))),
+                        max(1, round(grid[1] * (py2 - py1) * sy / max(1, y2 - y1))))
             if shape == "contour":
                 polygons = [
                     [(qx / sx - px1, qy / sy - py1) for qx, qy in poly] for poly in zone.polygons
@@ -166,9 +177,9 @@ def blur_frame(
             else:
                 mask = shape_mask(py2 - py1, px2 - px1, shape, local, radius / sx, feather)
             if mask is None:
-                obscure_region(region, cells, style)
+                obscure_region(region, cells, style, grid)
                 continue
             hidden = region.copy()
-            obscure_region(hidden, cells, style)
+            obscure_region(hidden, cells, style, grid)
             mixed = hidden.astype(np.float32) * mask + region.astype(np.float32) * (1 - mask)
             region[...] = np.rint(mixed).astype(region.dtype)

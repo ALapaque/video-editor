@@ -40,7 +40,8 @@ def none():
 
 def test_stabilised_blur_always_contains_the_detection_and_jitters_less(video_info):
     """La zone floutée contient toujours la boîte détectée de l'image, tremble moins qu'elle, et
-    ne grossit pas pour autant (c'est la marge qui absorbe le tremblement, pas un supplément)."""
+    ne grossit guère pour autant : la marge absorbe le tremblement, et la zone ne s'élargit, d'une
+    demi-marge au plus, que là où la détection en sort (ici un tremblement fort : 5 % de la hauteur)."""
     rng = np.random.default_rng(0)
     raw = []
     for i in range(60):
@@ -58,8 +59,15 @@ def test_stabilised_blur_always_contains_the_detection_and_jitters_less(video_in
         jitter = lambda boxes, k=edge: np.abs(np.diff([b[k] for b in boxes])).mean()  # noqa: E731
         assert jitter(smooth) < 0.7 * jitter(plain)
     area = lambda boxes: np.mean([(b[2] - b[0]) * (b[3] - b[1]) for b in boxes])  # noqa: E731
-    assert area(smooth) < 1.1 * area(plain)  # sans grossir
-    assert area(smooth) < 1.6 * area(raw)  # marge comprise : loin des 3 à 5 fois d'avant
+    assert area(smooth) < 1.15 * area(plain)  # sans grossir de plus d'une demi-marge
+    assert area(smooth) < 1.7 * area(raw)  # marge comprise : loin des 3 à 5 fois d'avant
+    # la taille de la zone ne fait plus de va-et-vient d'une image à l'autre
+    for k in (0, 1):
+        steps = [d for d in np.diff([b[k + 2] - b[k] for b in smooth]) if d]
+        flips = sum(1 for a, b in zip(steps, steps[1:], strict=False) if (a > 0) != (b > 0))
+        plain_steps = [d for d in np.diff([b[k + 2] - b[k] for b in plain]) if d]
+        plain_flips = sum(1 for a, b in zip(plain_steps, plain_steps[1:], strict=False) if (a > 0) != (b > 0))
+        assert flips <= 6 and flips < plain_flips / 4, (k, flips, plain_flips)
 
 
 def test_smoothing_can_be_turned_off_and_never_touches_manual_zones(video_info):

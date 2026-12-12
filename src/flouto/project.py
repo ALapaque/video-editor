@@ -151,8 +151,9 @@ class BlurSettings:
     # Dans un trou de détection, la zone interpolée grossit de ce facteur par seconde écoulée
     # depuis la détection la plus proche (incertitude) : + 25 % au milieu d'un trou d'une seconde.
     gap_growth: float = 0.5
-    # Dans un trou de détection : union, bornée, avec les zones des N images voisines ; et le
-    # flou déborde de N images aux deux bouts de la piste.
+    # Dans un trou de détection, au-delà de la première image manquée : la zone s'étend, le long
+    # du déplacement, du chemin que l'objet parcourt en N images au plus ; et le flou déborde de
+    # N images aux deux bouts de la piste.
     temporal_pad_frames: int = 1
     # "pixelate" (mosaïque très grossière lissée) ou "solid" (aplat de couleur moyenne).
     style: str = "pixelate"
@@ -176,8 +177,8 @@ class BlurSettings:
     # Fusionner les flous qui se recouvrent (un même objet pris pour un visage ET une plaque,
     # ou une détection à l'intérieur d'un objet suivi) : un seul flou au lieu de deux ou trois.
     merge_overlaps: bool = True
-    # Stabiliser les flous : position lissée et taille maintenue sur quelques images, pour
-    # qu'une zone ne tremble pas. La zone lissée contient toujours la détection de l'image.
+    # Stabiliser les flous : position lissée et taille tenue, pour qu'une zone ne sautille pas
+    # (voir `postprocess.steady_zones`). La zone contient toujours la détection de l'image.
     smooth: bool = True
     # Contre-vérification : un objet que le détecteur ne retrouve pas quand on le lui remontre
     # avec ce qui l'entoure n'est pas flouté (arrière de voiture, panneau, main, reflet…). Il

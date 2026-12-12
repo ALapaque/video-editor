@@ -1542,8 +1542,14 @@ class Engine:
                     score = None if obs is None else round(obs[4], 2)
                     # 10e valeur : toutes les pistes réunies dans cette zone.
                     entry = [*z.box, z.shape, z.radius, z.kind, z.track_id, score, list(z.tracks or (z.track_id,))]
+                    # 11e valeur : tracé de ce qui est flouté (forme "contour") ; 12e : cellules de
+                    # mosaïque en largeur et en hauteur, quand l'objet a les siennes.
                     if z.shape == "contour":
-                        entry.append(zone_outline(z))  # 11e valeur : tracé de ce qui est flouté
+                        entry.append(zone_outline(z))
+                    elif z.grid is not None:
+                        entry.append(None)
+                    if z.grid is not None:
+                        entry.append(list(z.grid))
                     items.append(entry)
                 if items:
                     frames[k] = items
