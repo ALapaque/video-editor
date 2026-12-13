@@ -1918,7 +1918,7 @@ onBeforeUnmount(() => {
           <template v-else>
             <span class="wiz-icon"><Icon name="scan" :size="34" /></span>
             <h1>{{ analyseView === "stopped" ? "L'analyse a été arrêtée" : recheckOnly ? "Une vérification rapide" : "Lançons l'analyse" }}</h1>
-            <p v-if="analyseView !== 'stopped' && recheckOnly" class="wiz-lead" data-recheck>Le logiciel va revoir chacun de ses flous avec ce qui l'entoure, pour retirer ceux qui n'ont pas lieu d'être (un arrière de voiture, un panneau, un reflet…). C'est court : votre vidéo n'est pas analysée à nouveau.</p>
+            <p v-if="analyseView !== 'stopped' && recheckOnly" class="wiz-lead" data-recheck>Le logiciel va revoir chacun de ses flous de près : retirer ceux qui n'ont pas lieu d'être (un arrière de voiture, un panneau, un reflet…), et chercher l'objet au début et à la fin de chaque flou pour le poser là où il est. C'est bien plus court qu'une analyse : votre vidéo n'est pas analysée à nouveau.</p>
             <p v-else-if="analyseView === 'stopped'" class="wiz-lead">Ce qui est déjà fait est conservé : l'analyse reprendra là où elle s'est arrêtée.</p>
             <p v-else class="wiz-lead">Le logiciel va regarder votre vidéo ({{ human(duration) }}) image par image pour y trouver {{ looksFor || "vos objets" }}.</p>
             <p v-if="recheckOnly" hidden></p>

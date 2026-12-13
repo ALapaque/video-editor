@@ -19,7 +19,7 @@ from pathlib import Path
 import av
 import numpy as np
 
-from . import confirm, context, dash, intervals
+from . import confirm, context, dash, ends, intervals
 from . import project as pj
 from .detect import Detector, gpu_has_worked
 from .models import batchable, ensure_model, get_spec, model_version
@@ -774,8 +774,11 @@ class _Seam:
                         self.alias[id(other)] = target
                 target.obs.sort(key=lambda o: o[0])
                 if owners:
-                    # La piste a changé : sa contre-vérification éventuelle est à refaire.
+                    # La piste a changé : sa contre-vérification éventuelle est à refaire, et ses
+                    # bouts sont à chercher de nouveau (ce que la recherche y avait retrouvé reste
+                    # dans la piste, comme des détections ordinaires).
                     target.confirm = target.context = None
+                    target.sought = None
             state.analyzed = [list(i) for i in intervals.union([tuple(i) for i in state.analyzed], covered)]
             state.reader = READER_VERSION
         return added
@@ -821,6 +824,39 @@ def _confirm_clip(project: pj.Project, clip: pj.Clip, device: str, detect: Detec
     for note in notes:
         print(f"{clip.id} : {note}.")
         project.notes = [*getattr(project, "notes", []), note[0].upper() + note[1:] + "."]
+    return True
+
+
+def _seek_clip(project: pj.Project, clip: pj.Clip, device: str, detect: DetectFn | None = None) -> bool:
+    """Cherche de près l'objet au début et à la fin de chaque flou du clip (voir `ends.py`), une
+    fois la contre-vérification passée : elle dit quels objets sont floutés. False si interrompu."""
+    state = project.analysis.get(clip.id)
+    if state is None:
+        return True
+    if not ends.pending(project, clip):
+        state.sought = ends.VERSION
+        return True
+    if detect is None:
+        detect, _ = make_detect_fn(project, clip, device)
+    detectors = getattr(detect, "detectors", None)
+    if not detectors:
+        return True
+    try:
+        result = ends.seek(project, clip, detectors)
+    except KeyboardInterrupt:
+        # Les objets dont la recherche est finie sont rangés ; les autres seront repris.
+        print("\nRecherche en bout de flou interrompue : elle reprendra à la prochaine analyse.", file=sys.stderr)
+        refresh_review(project)
+        pj.save(project)
+        return False
+    state.sought = ends.VERSION
+    refresh_review(project)
+    pj.save(project)
+    if result["sought"]:
+        note = (f"{result['sought']} flous cherchés de près à leur début et à leur fin : objet retrouvé sur "
+                f"{result['found']} images de plus")
+        print(f"{clip.id} : {note}.")
+        project.notes = [*getattr(project, "notes", []), note + "."]
     return True
 
 
@@ -870,7 +906,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             pj.save(project)
         if not todo:
             print(f"{clip.id} ({clip.path}) : déjà analysé, rien à faire.")
-            if detect_fn is None and not _confirm_clip(project, clip, device):
+            if detect_fn is None and not (_confirm_clip(project, clip, device) and _seek_clip(project, clip, device)):
                 complete = False
                 break
             continue
@@ -954,14 +990,15 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
         if not complete:
             break
         if detect_fn is None:
-            if not _confirm_clip(project, clip, device, detect):
+            if not (_confirm_clip(project, clip, device, detect) and _seek_clip(project, clip, device, detect)):
                 complete = False
                 break
         elif clip.id in project.analysis:
-            # Détecteur fourni de l'extérieur (essais) : il ne sait pas revoir un objet. La
-            # contre-vérification n'a pas lieu, les objets gardent leur flou, et elle n'est pas
-            # redemandée pour cette analyse.
+            # Détecteur fourni de l'extérieur (essais) : il ne sait pas revoir un objet. Ni la
+            # contre-vérification ni la recherche en bout de flou n'ont lieu, les objets gardent
+            # leur flou, et elles ne sont pas redemandées pour cette analyse.
             project.analysis[clip.id].confirmed = confirm.VERSION
+            project.analysis[clip.id].sought = ends.VERSION
     if later_notes:
         project.notes = [*getattr(project, "notes", []), *later_notes]
     refresh_review(project)

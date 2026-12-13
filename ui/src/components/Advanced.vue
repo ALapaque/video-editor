@@ -72,7 +72,7 @@ function addBlur(): void {
 }
 // Projet analysé avant la contre-vérification actuelle : « Analyser » ne fait que revoir les flous.
 const recheck = computed(() => needsAnalysis.value && !!project.value?.recheck_only);
-const recheckText = "Le logiciel peut revoir chacun de ses flous avec ce qui l'entoure, pour retirer ceux qui n'ont pas lieu d'être (arrière de voiture, panneau, reflet…). C'est court : rien n'est analysé à nouveau.";
+const recheckText = "Le logiciel peut revoir chacun de ses flous de près : retirer ceux qui n'ont pas lieu d'être (arrière de voiture, panneau, reflet…), et chercher l'objet au début et à la fin de chaque flou pour le poser là où il est. C'est bien plus court qu'une analyse : rien n'est analysé à nouveau.";
 /** Étape déduite de l'état du projet. */
 const autoStep = computed(() => {
   if (analysing.value) return 2;

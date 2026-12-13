@@ -241,6 +241,13 @@ class Track:
     # Vérification par le contexte (tout visage, plaque douteuse) : assurance qu'un visage est
     # sur une personne, une plaque sur un véhicule. None = pas examiné.
     context: float | None = None
+    # Recherche en bout de flou (voir `ends.py`) : [début, fin, avant, après]. `début` et `fin`
+    # sont les PTS de la première et de la dernière détection faites par l'analyse elle-même ; les
+    # détections d'avant et d'après viennent de la recherche (voir `core_obs`). `avant`, `après` :
+    # 1 si, de ce côté, l'objet a été cherché de près jusqu'à ne plus être retrouvé (le flou ne
+    # s'y prolonge alors presque plus à l'aveugle, voir `postprocess.blind_extension`), 0 sinon.
+    # None = pas encore cherché.
+    sought: list[int] | None = None
 
     @property
     def name(self) -> str:
@@ -248,6 +255,18 @@ class Track:
         if self.kind == "dash":
             return self.label or DEFAULT_OBJECT
         return KIND_LABELS.get(self.kind, self.kind)
+
+
+def core_obs(track: Track) -> list[list[float]]:
+    """Détections faites par l'analyse elle-même, sans celles de la recherche en bout de flou.
+
+    Ce qui juge l'objet (assez de détections sûres pour le flouter, score habituel, objet
+    douteux) ne regarde qu'elles : la recherche dit où est un objet déjà retenu et combien de
+    temps, elle ne change pas quels objets sont floutés."""
+    if not track.sought:
+        return track.obs
+    lo, hi = track.sought[0], track.sought[1]
+    return [o for o in track.obs if lo <= o[0] <= hi] or track.obs
 
 
 @dataclass
@@ -289,6 +308,8 @@ class ClipAnalysis:
     # lu sans rien noter (voir `render.Damage`). L'analyse suivante repart de zéro pour ce clip
     # (`analyze.stale_reading`). Écrit dans le projet seulement quand il est vrai.
     redo: bool = False
+    # Version de la recherche en bout de flou déjà faite pour ce clip (0 : jamais, voir `ends.py`).
+    sought: int = 0
 
 
 @dataclass
@@ -562,6 +583,8 @@ def _track_to_json(t: Track) -> str:
         doc["confirm"] = round(float(t.confirm), 3)
     if t.context is not None:
         doc["context"] = round(float(t.context), 3)
+    if t.sought is not None:
+        doc["sought"] = [int(x) for x in t.sought]
     if t.outline:
         doc["outline"] = [[int(row[0]), *[round(float(x), 3) for x in row[1:]]] for row in t.outline]
     doc["obs"] = obs
@@ -598,6 +621,7 @@ def dumps(project: Project) -> str:
             f'      "signature": {json.dumps(a.signature)},\n'
             f'      "analyzed": {json.dumps(a.analyzed)},\n'
             f'      "confirmed": {json.dumps(a.confirmed)},\n'
+            f'      "sought": {json.dumps(a.sought)},\n'
             f'      "reader": {json.dumps(a.reader)},\n'
             f'      "unreadable": {json.dumps(a.unreadable)},\n'
             f'      "holds": {json.dumps(a.holds)},\n'
@@ -997,6 +1021,16 @@ def _unreadable_spans(a: dict, clip_id: str, review: list) -> list[list[int]]:
     return [list(span) for span in intervals.normalize(found)]
 
 
+def _sought(value) -> list[int] | None:
+    """Champ `sought` d'une piste lu dans un projet : quatre entiers, sinon rien."""
+    if isinstance(value, list) and len(value) == 4:
+        try:
+            return [int(x) for x in value]
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def _build(doc: dict, path: Path) -> Project:
     clips = []
     for c in doc["clips"]:
@@ -1010,7 +1044,7 @@ def _build(doc: dict, path: Path) -> Project:
                 t["id"], t["kind"], t["obs"], t.get("source", "auto"), t.get("disabled", False),
                 t.get("forced", False), t.get("extend_before_s"), t.get("extend_after_s"),
                 t.get("label", ""), t.get("reacquired_at"), t.get("span"), t.get("outline"),
-                t.get("confirm"), t.get("context"),
+                t.get("confirm"), t.get("context"), _sought(t.get("sought")),
             )
             for t in a.get("tracks", [])
         ]
@@ -1021,7 +1055,7 @@ def _build(doc: dict, path: Path) -> Project:
             [[int(x), int(y)] for x, y in a.get("holds", [])],
             [[int(r[0]), int(r[1]), *(float(v) for v in r[2:7])] for r in a.get("near", []) if len(r) >= 7],
             [[int(x), int(y)] for x, y in a.get("near_seen", [])],
-            redo=a.get("redo") is True,
+            redo=a.get("redo") is True, sought=int(a.get("sought", 0)),
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
     blur_settings = _known(BlurSettings, upgrade_blur(settings.get("blur", {}), settings.get("blur_version", 1)))
