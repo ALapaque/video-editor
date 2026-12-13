@@ -98,7 +98,7 @@ def main() -> None:
     sys.path.insert(0, str(ROOT / "src"))
 
     from conftest import make_project, make_video
-    from flouto import confirm, ends, server, trust
+    from flouto import confirm, ends, second, server, trust
     from flouto import project as pj
     from flouto.analyze import refresh_review
 
@@ -153,6 +153,7 @@ def main() -> None:
         confirmed=confirm.VERSION,  # contre-vérification à jour : rien n'est redemandé
         sought=ends.VERSION,  # recherche en bout de flou à jour, de même
         graded=trust.VERSION,  # note de certitude : rien n'est redemandé non plus
+        checked=second.VERSION,  # second regard sur les visages : pas redemandé (faux visages sans modèle)
     )
     near = os.environ.get("FLOUTO_E2E_NEAR", "")
     if near:
