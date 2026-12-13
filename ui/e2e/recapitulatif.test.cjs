@@ -36,7 +36,7 @@ test("I2 (avancé) : planche, tout cocher et retirer après la relecture : « à
   session("advanced", async ({ engine, page }) => {
     await page.locator('[data-entry="annoying"]').click();
     await page.locator(".sheet").waitFor();
-    await page.locator(".sheet .sheet-all input").check();
+    await page.locator('.sheet [data-mode="all"]').click();
     const tiles = page.locator(".sheet .tile-pick");
     await until(async () => (await tiles.count()) === 9, "les 9 flous du logiciel sont sur la planche");
     await tiles.first().click();
@@ -70,7 +70,7 @@ test("I2 (simple) : planche, retrait groupé après la relecture : « à refaire
   session("simple", async ({ engine, page }) => {
     await page.locator(".wiz-panel h1", { hasText: "Vous avez déjà regardé toute la vidéo" }).waitFor();
     await page.locator("[data-sheet]").click();
-    if (await page.locator("[data-all]", { hasText: "Voir tous les flous" }).count()) await page.locator("[data-all]").click();
+    await page.locator('[data-view="all"]').click();
     const items = page.locator(".sheet-item");
     await until(async () => (await items.count()) === 9, "les 9 flous du logiciel sont proposés");
     for (let i = 0; i < 9; i++) await items.nth(i).click();

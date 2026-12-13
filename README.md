@@ -266,8 +266,12 @@ Un modèle de plaques entraîné sur vos propres vidéos s'installe dans
    contexte (un visage est sur une personne, une plaque sur un véhicule). Un objet écarté reste
    listé parmi les objets non floutés. Chaque objet flouté est ensuite cherché de près, image
    par image, avant sa première détection et après sa dernière : retrouvé, la détection
-   rejoint sa piste ; plus retrouvé, le flou s'arrête là. Enfin, une personne ou un véhicule
-   proche que rien ne floute est signalé à la vérification.
+   rejoint sa piste ; plus retrouvé, le flou s'arrête là. Chaque objet flouté reçoit enfin une
+   note de certitude : il est remontré au détecteur à neuf moments répartis sur sa durée, et la
+   note est la moyenne des scores retrouvés (sûr à partir de 0,60, à vérifier à partir de 0,40,
+   douteux en dessous). La note ne décide de rien : elle donne le bilan affiché après l'analyse
+   et l'ordre des planches de flous. Enfin, une personne ou un véhicule proche que rien ne
+   floute est signalé à la vérification.
 2. **Zones de flou.** Pour chaque piste : la boîte détectée sur l'image, stabilisée, plus une
    marge ; interpolation dans les trous de détection, élargie au-delà de la première image
    manquée ; prolongation avant et après, jamais plus longue que le temps pendant lequel
@@ -321,6 +325,12 @@ dernière version relue sans erreur.
   tous gardés) et des gros plans d'une voiture (16 fausses détections écartées sur 17). Elle
   n'a pas été mesurée sur de vraies vidéos de moto : on ne sait pas encore si elle perd de vrais
   visages lointains, casqués ou en partie cachés. Elle se coupe dans les réglages de flou.
+- La note de certitude a été mise au point sur une seule vidéo jugée à l'œil (caméra embarquée
+  en ville, 69 objets floutés : aucun flou sans raison parmi les 36 « sûrs », les quatre flous
+  sans raison parmi les 33 autres), et essayée sur quatre autres. Une note basse dit que
+  l'objet est mal reconnu, pas qu'il est faux : la plupart des flous peu sûrs sont de vrais
+  objets lointains. Le bilan ne parle que des flous posés ; il ne dit rien de ce qui n'a
+  jamais été détecté.
 - Vitesse, mesurée sur la même scène de rue (foule de petits visages, processeur seul), par
   rapport au réglage normal : le préréglage « Rapide » va 4 fois plus vite et perd environ 5
   petits visages sur 120 ; des tuiles fines une image sur deux (`--tile-every 2`) vont 2 fois

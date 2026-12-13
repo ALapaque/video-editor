@@ -739,6 +739,18 @@ def test_ignore_zone_similar_and_risk_over_the_api(api):
     api.project.analysis["c1"].sought = ends.VERSION
     state = api("GET", "/api/state")["project"]
     assert state["clips"][0]["needs_analysis"] is False and state["recheck_only"] is False
+    # et pour un projet dont les flous n'ont pas encore reçu leur note de certitude
+    from flouto import trust
+
+    assert state["tracks"]["c1"][0]["trust"] is None  # pas noté : l'interface se sert du score habituel
+    api.project.analysis["c1"].graded = 0
+    state = api("GET", "/api/state")["project"]
+    assert state["clips"][0]["needs_analysis"] is True and state["recheck_only"] is True
+    api.project.analysis["c1"].graded = trust.VERSION
+    api.project.analysis["c1"].tracks[0].trust = 0.72
+    state = api("GET", "/api/state")["project"]
+    assert state["clips"][0]["needs_analysis"] is False and state["recheck_only"] is False
+    assert state["tracks"]["c1"][0]["trust"] == 0.72  # la note part avec le flou
 
 
 # --- Contre-vérification des objets à flouter ---------------------------------------------------

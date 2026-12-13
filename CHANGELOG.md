@@ -53,6 +53,31 @@ pour essai depuis la 0.0.5.
   proposée, bien plus courte qu'une analyse et sans la refaire. Un réglage que vous aviez
   changé vous-même est gardé.
 
+### Un bilan après l'analyse : de quels flous le logiciel est sûr
+
+- Après l'analyse, le logiciel revoit chacun de ses flous : il remontre l'objet au détecteur à
+  neuf moments répartis sur toute la durée du flou, et lui donne une note. Un objet reconnu
+  presque à chaque fois est « sûr » ; un objet reconnu une partie du temps est « à vérifier » ;
+  un objet rarement reconnu est « douteux ».
+- L'étape de vérification commence par ce bilan, par exemple : « Le logiciel a revu ses 69
+  flous de près : 36 sont sûrs (52 %), 33 sont peu sûrs. » Le pourcentage parle des flous
+  posés. Il ne dit rien de ce que le logiciel n'a jamais vu : regarder la vidéo une fois reste
+  le seul moyen de s'en assurer.
+- La planche des flous s'ouvre sur les flous peu sûrs, le moins sûr d'abord : c'est surtout
+  parmi eux que se trouvent les flous en trop. En mode simple, « Voir les flous peu sûrs » ;
+  en mode avancé, « Flous peu sûrs ». La vue « Tous » va du moins sûr au plus sûr, et la vue
+  des flous qui se voient le plus est toujours là.
+- Sur la vidéo d'essai filmée en roulant (69 flous, regardés un par un), aucun flou sans
+  raison n'est classé « sûr » : les quatre flous sans raison (le dos d'un motard, un
+  autocollant, une inscription sur un bus, une tache dans un fondu) sont « douteux » ou « à
+  vérifier ». Le niveau affiché jusque-là, tiré du score de l'analyse, classait « sûrs » deux
+  de ces quatre flous, et « douteuses » de vraies plaques.
+- Un flou peu sûr n'est pas un flou faux : la plupart sont de vraies plaques ou de vrais
+  visages, lointains ou peu nets. Le logiciel ne retire donc rien de lui-même : tout reste
+  flouté, et c'est vous qui retirez ce qui est en trop.
+- La note prend environ un dixième du temps de l'analyse. Pour un projet déjà analysé, elle
+  est calculée pendant la vérification courte proposée à l'ouverture, sans refaire l'analyse.
+
 ### Un flou qui ne sautille plus
 
 - La taille du flou ne change plus à chaque image. Elle suivait la détection, qui bouge de

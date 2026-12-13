@@ -1,7 +1,9 @@
 <script lang="ts">
-// Planche des flous, en vignettes. Trois vues :
-//  - « Flous gênants » (par défaut) : les flous qui se voient, gros ou longs, les plus gênants
-//    d'abord ; un interrupteur montre tous les flous du logiciel ;
+// Planche des flous, en vignettes. Quatre vues :
+//  - « Peu sûrs » : les flous dont le logiciel n'est pas sûr (note de certitude du moteur), le
+//    moins sûr d'abord : c'est là que se trouvent les flous en trop ;
+//  - « Gênants » (par défaut) : les flous qui se voient, gros ou longs, les plus gênants d'abord ;
+//  - « Tous » : tous les flous du logiciel ;
 //  - « Non floutés » : ce que le logiciel a vu sans le flouter (trop peu sûr) — cocher puis valider
 //    floute quand même.
 // Un clic coche ou décoche ; un bouton applique à tout ce qui est coché, en une seule action
@@ -15,9 +17,9 @@ const checked = reactive(new Set<string>());
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { call } from "../api";
-import { confidence, confidenceInfo, setTracksDisabled, thumbUrl } from "../extras";
+import { certaintyText, confidence, confidenceInfo, setTracksDisabled, thumbUrl } from "../extras";
 import { displayName } from "../blurs";
-import { almostItems, annoyingItems, closeSheet, review, sheetItems, type SheetItem } from "../review";
+import { allItems, almostItems, annoyingItems, closeSheet, review, sheetItems, tallyText, unsureItems, unsureLead, type SheetItem, type SheetMode } from "../review";
 import { busy, formatTime, notify, player, seekTime, send, state } from "../store";
 import { useDialog } from "../dialog";
 import Icon from "./Icon.vue";
@@ -25,16 +27,10 @@ import Icon from "./Icon.vue";
 const box = ref<HTMLDivElement>();
 
 const almost = computed(() => review.sheetMode === "almost");
-/** Interrupteur « Tous les flous » (hors vue « Non floutés »). */
-const all = computed({
-  get: () => review.sheetMode === "all",
-  set: (on: boolean) => {
-    review.sheetMode = on ? "all" : "annoying";
-    review.sheetFilter = null;
-    last = -1;
-  },
-});
-const pool = computed(() => (almost.value ? almostItems.value : review.sheetMode === "all" ? sheetItems.value : annoyingItems.value));
+const unsure = computed(() => review.sheetMode === "unsure");
+const all = computed(() => review.sheetMode === "all");
+const pools = { unsure: unsureItems, annoying: annoyingItems, all: allItems, almost: almostItems };
+const pool = computed(() => pools[review.sheetMode].value);
 /** Flous montrés : ceux de la vue, ou seulement ceux du filtre (passage chargé, flous au même endroit). */
 const items = computed(() => {
   const filter = review.sheetFilter;
@@ -46,8 +42,8 @@ function showAll(): void {
   review.sheetFilter = null;
   last = -1;
 }
-function setMode(mode: "annoying" | "almost"): void {
-  if ((mode === "almost") === almost.value) return;
+function setMode(mode: SheetMode): void {
+  if (mode === review.sheetMode && !review.sheetFilter) return;
   review.sheetMode = mode;
   review.sheetFilter = null;
   offer.value = null;
@@ -62,12 +58,14 @@ const applyLabel = computed(() => {
 const intro = computed(() => {
   if (almost.value) return "Ce que le logiciel a cru voir sans le flouter, car trop peu sûr, le plus probable d'abord. Un vrai visage ou une vraie plaque peut s'y cacher : cochez ce qui doit être flouté, puis validez.";
   if (review.sheetFilter) return "Seuls quelques flous sont affichés. Cliquez ceux qui sont en trop pour les cocher, puis retirez-les d'un coup.";
-  if (all.value) return "Tous les flous posés par le logiciel, les plus gênants d'abord. Cliquez ceux qui sont en trop (reflet, feuillage, panneau…) pour les cocher, puis retirez-les d'un coup. Maj + clic coche toute une série.";
+  if (unsure.value) return `${tallyText()} ${unsureLead()} Ce sont souvent de vrais visages ou de vraies plaques, lointains ou peu nets, parfois des flous en trop. Cliquez ceux qui sont en trop pour les cocher, puis retirez-les d'un coup.`;
+  if (all.value) return "Tous les flous posés par le logiciel, du moins sûr au plus sûr. Cliquez ceux qui sont en trop (reflet, feuillage, panneau…) pour les cocher, puis retirez-les d'un coup. Maj + clic coche toute une série.";
   return "Les flous qui se voient le plus, gros ou longs, les plus gênants d'abord. Rien n'est obligatoire : un flou en trop ne fait courir aucun risque. Cliquez ceux qui sont en trop pour les cocher, puis retirez-les d'un coup.";
 });
 const emptyText = computed(() => {
   if (almost.value) return "Rien : le logiciel a flouté tout ce qu'il a vu.";
   if (review.sheetFilter) return "Plus aucun flou à cet endroit.";
+  if (unsure.value) return sheetItems.value.length ? "Aucun flou peu sûr : le logiciel est sûr de tous ses flous." : "Aucun flou posé par le logiciel dans ce montage.";
   return all.value ? "Aucun flou posé par le logiciel dans ce montage." : "Aucun flou gênant : aucun ne prend beaucoup de place à l'écran.";
 });
 
@@ -246,15 +244,14 @@ onBeforeUnmount(() => watcher?.disconnect());
   <div class="modal" @pointerdown.self="close">
     <div ref="box" class="dialog sheet" :class="{ almost }" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">
       <div class="sheet-head">
-        <h2 id="sheet-title"><Icon :name="almost ? 'eye' : 'grid'" :size="18" />{{ almost ? "Non floutés à regarder" : all || review.sheetFilter ? "Planche des flous" : "Flous gênants" }}</h2>
+        <h2 id="sheet-title"><Icon :name="almost ? 'eye' : 'grid'" :size="18" />{{ almost ? "Non floutés à regarder" : review.sheetFilter || all ? "Planche des flous" : unsure ? "Flous peu sûrs" : "Flous gênants" }}</h2>
         <span class="joined sheet-modes" role="group" aria-label="Ce que montre la planche">
-          <button class="small" :class="{ on: !almost }" :aria-pressed="!almost" @click="setMode('annoying')">Flous<span class="mono kind-count">{{ all ? sheetItems.length : annoyingItems.length }}</span></button>
-          <button class="small" :class="{ on: almost }" :aria-pressed="almost" :disabled="!almostItems.length && !almost" @click="setMode('almost')">Non floutés<span class="mono kind-count">{{ almostItems.length }}</span></button>
+          <button class="small" :class="{ on: unsure }" :aria-pressed="unsure" data-mode="unsure" title="Les flous dont le logiciel n'est pas sûr, le moins sûr d'abord" :disabled="!unsureItems.length && !unsure" @click="setMode('unsure')">Peu sûrs<span class="mono kind-count">{{ unsureItems.length }}</span></button>
+          <button class="small" :class="{ on: review.sheetMode === 'annoying' }" :aria-pressed="review.sheetMode === 'annoying'" data-mode="annoying" title="Les flous qui se voient le plus, gros ou longs" @click="setMode('annoying')">Gênants<span class="mono kind-count">{{ annoyingItems.length }}</span></button>
+          <button class="small" :class="{ on: all }" :aria-pressed="all" data-mode="all" title="Tous les flous posés par le logiciel, même les petits flous brefs" @click="setMode('all')">Tous<span class="mono kind-count">{{ sheetItems.length }}</span></button>
+          <button class="small" :class="{ on: almost }" :aria-pressed="almost" data-mode="almost" title="Ce que le logiciel a vu sans le flouter" :disabled="!almostItems.length && !almost" @click="setMode('almost')">Non floutés<span class="mono kind-count">{{ almostItems.length }}</span></button>
         </span>
         <span class="grow"></span>
-        <label v-if="!almost" class="check sheet-all" :title="`Montrer aussi les petits flous brefs, qui ne se remarquent pas (${sheetItems.length} flous en tout)`">
-          <input v-model="all" type="checkbox" /> Tous les flous ({{ sheetItems.length }})
-        </label>
         <button class="icon-btn bare" aria-label="Fermer la planche" title="Fermer (Échap)" @click="close"><Icon name="close" /></button>
       </div>
       <p>{{ intro }}</p>
@@ -276,7 +273,7 @@ onBeforeUnmount(() => watcher?.disconnect());
             <img v-else-if="seen.has(item.key)" :src="thumb(item)" loading="lazy" alt="" width="220" height="165" @error="failed.add(item.key)" />
             <span v-else class="tile-missing"></span>
             <span class="tile-check"><Icon name="check" :size="13" /></span>
-            <span class="tile-text"><span class="dot" :class="item.track.kind"></span><span class="tile-name">{{ displayName(item.track) }}</span><span class="level" :class="confidence(item.track)" :title="`${confidenceInfo[confidence(item.track)].help} (score ${item.track.best_score.toFixed(2).replace('.', ',')})`">{{ level(item) }}</span></span>
+            <span class="tile-text"><span class="dot" :class="item.track.kind"></span><span class="tile-name">{{ displayName(item.track) }}</span><span class="level" :class="confidence(item.track)" :title="`${confidenceInfo[confidence(item.track)].help} (${certaintyText(item.track)})`">{{ level(item) }}</span></span>
           </button>
           <button class="icon-btn tile-see" :title="`Voir dans la vidéo, à ${formatTime(item.at, 0)}`" :aria-label="`Voir ${displayName(item.track)} dans la vidéo`" @click="see(item)"><Icon name="eye" /></button>
         </li>
@@ -297,7 +294,6 @@ onBeforeUnmount(() => watcher?.disconnect());
 .sheet-head { flex-wrap: wrap; row-gap: 8px; }
 .sheet-modes { margin-left: 6px; }
 .sheet-modes button { gap: 5px; }
-.dialog label.sheet-all { flex: none; font-size: .9643rem; color: var(--dim); white-space: nowrap; }
 .sheet-offer { background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--text); animation: fade-in var(--m-panel) var(--ease); }
 .sheet-offer > .icon { color: var(--accent); }
 /* objets non floutés : cocher = flouter, donc en vert et sans assombrir la vignette */

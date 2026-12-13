@@ -69,7 +69,7 @@ def track_signature(track: Track) -> tuple:
     return (
         track.id, track.kind, track.source, track.label, track.disabled, track.forced,
         track.extend_before_s, track.extend_after_s, track.reacquired_at, track.confirm, track.context,
-        tuple(track.sought) if track.sought else None,
+        tuple(track.sought) if track.sought else None, track.trust,
         obs, len(obs), tuple(obs[0]) if obs else None, tuple(obs[-1]) if obs else None,
         track.outline, len(track.outline or ()),
     )

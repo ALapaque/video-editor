@@ -19,7 +19,7 @@ import { playback } from "../playback";
 import {
   addMark, almostItems, currentEntry, currentIndex, droppedInPassage, entries, explain, extra, forceZone, leave, loop, markEntries, next, objectHere,
   plausibleItems, previous, redoCount, relocate, sweepRedo, remaining, remainingList, removalText, replay, restoreZone, resume, review, showObject, startQueue, startSweep, sweepResume, validate,
-  blurless, NEAR_LABEL, nearOf,
+  blurless, NEAR_LABEL, nearOf, tally, tallyText,
 } from "../review";
 import {
   busy, current, deleteTrack, droppedHere, duration, fpsOf, job, mapRange, needsAnalysis, notify, player, project, refresh, saveMontage, seekTime, send,
@@ -1371,7 +1371,8 @@ watch(() => job.value?.state, (now, before) => {
   if (j.kind === "analyze" && wiz.screen === "analyse" && now === "done" && !needsAnalysis.value) {
     finished.value = true; // résultat montré un instant, puis la vérification
     window.clearTimeout(advanceTimer);
-    advanceTimer = window.setTimeout(() => wiz.screen === "analyse" && show("verify"), 2600);
+    // un peu plus longtemps quand il y a un bilan à lire (l'écran suivant le redonne)
+    advanceTimer = window.setTimeout(() => wiz.screen === "analyse" && show("verify"), tally.value.total ? 4200 : 2600);
   } else if (j.kind === "render" && wiz.screen === "export") {
     const path = now === "done" && j.result === "video" ? j.output : "";
     const extract = now === "done" && j.result === "extract" ? j.output : "";
@@ -1903,6 +1904,7 @@ onBeforeUnmount(() => {
             <span class="wiz-icon ok"><Icon name="check" :size="34" /></span>
             <h1>{{ finished ? "Analyse terminée" : "L'analyse est déjà faite" }}</h1>
             <p class="wiz-lead">{{ found }} {{ appliedCount ? "Tout est flouté." : "" }}</p>
+            <p v-if="tally.total" class="wiz-lead" data-tally>{{ tallyText() }}</p>
             <div class="wiz-actions">
               <button class="primary big" data-primary @click="show('verify')">Continuer<Icon name="arrowRight" :size="18" /></button>
             </div>
@@ -1918,7 +1920,7 @@ onBeforeUnmount(() => {
           <template v-else>
             <span class="wiz-icon"><Icon name="scan" :size="34" /></span>
             <h1>{{ analyseView === "stopped" ? "L'analyse a été arrêtée" : recheckOnly ? "Une vérification rapide" : "Lançons l'analyse" }}</h1>
-            <p v-if="analyseView !== 'stopped' && recheckOnly" class="wiz-lead" data-recheck>Le logiciel va revoir chacun de ses flous de près : retirer ceux qui n'ont pas lieu d'être (un arrière de voiture, un panneau, un reflet…), et chercher l'objet au début et à la fin de chaque flou pour le poser là où il est. C'est bien plus court qu'une analyse : votre vidéo n'est pas analysée à nouveau.</p>
+            <p v-if="analyseView !== 'stopped' && recheckOnly" class="wiz-lead" data-recheck>Le logiciel va revoir chacun de ses flous de près : retirer ceux qui n'ont pas lieu d'être (un arrière de voiture, un panneau, un reflet…), chercher l'objet au début et à la fin de chaque flou pour le poser là où il est, et noter chaque flou : sûr, à vérifier ou douteux. C'est bien plus court qu'une analyse : votre vidéo n'est pas analysée à nouveau.</p>
             <p v-else-if="analyseView === 'stopped'" class="wiz-lead">Ce qui est déjà fait est conservé : l'analyse reprendra là où elle s'est arrêtée.</p>
             <p v-else class="wiz-lead">Le logiciel va regarder votre vidéo ({{ human(duration) }}) image par image pour y trouver {{ looksFor || "vos objets" }}.</p>
             <p v-if="recheckOnly" hidden></p>
@@ -2021,6 +2023,7 @@ onBeforeUnmount(() => {
             <template v-if="sweepDone">
               <h1>Vous avez déjà regardé toute la vidéo</h1>
               <p class="wiz-lead">Si vous avez changé des flous depuis, vous pouvez la regarder à nouveau.</p>
+              <p v-if="tally.total" class="wiz-lead" data-tally>{{ tallyText() }}</p>
               <div class="wiz-actions">
                 <button class="primary big" data-primary @click="afterSweep">Continuer<Icon name="arrowRight" :size="18" /></button>
                 <button class="big" data-again @click="beginSweep('start')"><Icon name="refresh" :size="18" />La regarder à nouveau</button>
@@ -2033,6 +2036,7 @@ onBeforeUnmount(() => {
               <p v-else-if="canResume" class="wiz-note shown" data-gaps><Icon name="info" /><span>{{ unwatchedText }}&nbsp;: reprenez là où vous ne l'avez pas encore regardée.</span></p>
               <p v-if="almostItems.length" class="wiz-lead" data-unsure>{{ almostItems.length > 1 ? `${almostItems.length} détections moins sûres ne le sont pas.` : "1 détection moins sûre ne l'est pas." }} Regardez la vidéo une fois pour être sûr.</p>
               <p v-else class="wiz-lead">Regardez la vidéo une fois pour être sûr.</p>
+              <p v-if="tally.total" class="wiz-lead" data-tally>{{ tallyText() }}</p>
               <ul class="wiz-rules">
                 <li><Icon name="close" :size="18" /><span><strong>Un flou en trop ?</strong> Cliquez dessus, il disparaît.</span></li>
                 <li><Icon name="flag" :size="18" /><span><strong>Quelque chose reste lisible ?</strong> Appuyez sur le bouton.</span></li>
@@ -2048,7 +2052,7 @@ onBeforeUnmount(() => {
             </template>
             <div class="wiz-links">
               <button v-if="plausibleItems.length" class="wiz-link" data-doubts @click="showDoubts"><Icon name="eye" />{{ plausibleItems.length > 1 ? `Voir les ${plausibleItems.length} objets vus mais non floutés` : "Voir l'objet vu mais non flouté" }}</button>
-              <button v-if="appliedCount" class="wiz-link" data-sheet @click="vphase = 'sheet'"><Icon name="grid" />Retirer des flous en trop d'un coup</button>
+              <button v-if="appliedCount" class="wiz-link" data-sheet @click="vphase = 'sheet'"><Icon name="grid" />{{ tally.unsure > 1 ? `Voir les ${tally.unsure} flous peu sûrs` : tally.unsure ? "Voir le flou peu sûr" : "Retirer des flous en trop d'un coup" }}</button>
               <button v-if="!sweepDone" class="wiz-link" data-skip @click="show('export')">Passer cette étape<Icon name="chevronRight" /></button>
             </div>
           </template>

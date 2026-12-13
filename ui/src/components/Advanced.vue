@@ -22,7 +22,7 @@ import { followBlur, formatDuration, manualOnly, MANUAL_WARNING, measureEstimate
 import { panels } from "../blurs";
 import { dialogOpen, useDialog } from "../dialog";
 import { openProject } from "../recovery";
-import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepRedo, sweepResume, validate } from "../review";
+import { addMark, allClear, guided, leave, remaining, remainingList, resume, resumeSweep, review, startQueue, sweepRedo, sweepResume, tallyText, validate } from "../review";
 import { begun, OLD_TEXT, sweepOld, unwatchedText } from "../watched";
 import {
   addMute, busy, current, deleteSegment, duration, formatTime, job, moveSegment, needsAnalysis, notify, player, project, refresh, saveManual, segments, send,
@@ -72,7 +72,7 @@ function addBlur(): void {
 }
 // Projet analysé avant la contre-vérification actuelle : « Analyser » ne fait que revoir les flous.
 const recheck = computed(() => needsAnalysis.value && !!project.value?.recheck_only);
-const recheckText = "Le logiciel peut revoir chacun de ses flous de près : retirer ceux qui n'ont pas lieu d'être (arrière de voiture, panneau, reflet…), et chercher l'objet au début et à la fin de chaque flou pour le poser là où il est. C'est bien plus court qu'une analyse : rien n'est analysé à nouveau.";
+const recheckText = "Le logiciel peut revoir chacun de ses flous de près : retirer ceux qui n'ont pas lieu d'être (arrière de voiture, panneau, reflet…), chercher l'objet au début et à la fin de chaque flou pour le poser là où il est, et noter chaque flou (sûr, à vérifier, douteux). C'est bien plus court qu'une analyse : rien n'est analysé à nouveau.";
 /** Étape déduite de l'état du projet. */
 const autoStep = computed(() => {
   if (analysing.value) return 2;
@@ -146,7 +146,7 @@ const guide = computed(() => {
       if (recheck.value) return { text: recheckText, action: "analyse" };
       return needsAnalysis.value
         ? { text: "Des passages gardés n'ont pas encore été analysés : ils sortiraient sans flou.", action: "analyse", warn: true }
-        : { text: "Analyse terminée. Vérifiez maintenant le floutage.", action: "review" };
+        : { text: ["Analyse terminée.", tallyText(), "Vérifiez maintenant le floutage."].filter(Boolean).join(" "), action: "review" };
     case 3:
       if (recheck.value) return { text: recheckText, action: "analyse" };
       if (needsAnalysis.value) return { text: "Analysez d'abord le montage : la vérification porte sur ce que l'analyse a trouvé.", action: "analyse", warn: true };

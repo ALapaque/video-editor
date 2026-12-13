@@ -10,7 +10,7 @@
 
 import { computed, reactive, watch } from "vue";
 import type { Mark, ReviewItem, Track, UnblurredItem } from "./api";
-import { almostBlurs, annoyingBlurs, appliedBlurs, beforeExport, blurSpan, plausibilityOf } from "./extras";
+import { almostBlurs, annoyingBlurs, appliedBlurs, beforeExport, blurSpan, certainty, confidence, plausibilityOf, unsureBlurs } from "./extras";
 import { displayName } from "./blurs";
 import { reasonCode, reasonObject } from "./reasons";
 import {
@@ -43,13 +43,14 @@ export const review = reactive({
   last: null as { clip: string; at: number; end: number } | null, // dernière position connue de l'élément affiché
   sheet: false, // planche des flous ouverte (mode avancé)
   sheetFilter: null as { clip: string; ids: number[] } | null, // planche limitée aux flous d'un passage
-  // ce que montre la planche : les flous gênants, tous les flous, ou les objets vus mais non floutés
+  // ce que montre la planche : les flous peu sûrs, les flous gênants, tous les flous, ou les
+  // objets vus mais non floutés
   sheetMode: "annoying" as SheetMode,
   sweepSpeed: 2, // vitesse de la relecture (2× par défaut), gardée d'une relecture à l'autre
   savedSpeed: 0, // vitesse d'avant la relecture, à remettre en la quittant (0 : rien à remettre)
 });
 
-export type SheetMode = "annoying" | "all" | "almost";
+export type SheetMode = "unsure" | "annoying" | "all" | "almost";
 
 /** Vitesses de l'aperçu proposées, en vérification comme en lecture normale. */
 export const speeds = [0.25, 0.5, 1, 1.5, 2].map((value) => ({ value, label: `${String(value).replace(".", ",")}×` }));
@@ -453,6 +454,45 @@ const byNuisance = (a: SheetItem, b: SheetItem) => (b.track.nuisance ?? 0) - (a.
 export const sheetItems = computed<SheetItem[]>(() => inMontage(appliedBlurs).sort(byNuisance));
 /** Les flous qui se voient (gros ou longs), les plus gênants d'abord. */
 export const annoyingItems = computed<SheetItem[]>(() => inMontage(annoyingBlurs).sort(byNuisance));
+const byCertainty = (a: SheetItem, b: SheetItem) => certainty(a.track) - certainty(b.track) || byNuisance(a, b);
+/** Les flous dont le logiciel n'est pas sûr (« douteux », « à vérifier »), le moins sûr d'abord. */
+export const unsureItems = computed<SheetItem[]>(() => inMontage(unsureBlurs).sort(byCertainty));
+/** Tous les flous posés par le logiciel, du moins sûr au plus sûr (ce que montrent les planches). */
+export const allItems = computed<SheetItem[]>(() => [...sheetItems.value].sort(byCertainty));
+
+/** Bilan des flous posés par le logiciel dans le montage : combien, dont combien de sûrs, et la
+ *  part des sûrs en pour cent. `graded` : le moteur a noté tous ces flous (sinon le niveau de
+ *  certains vient encore de leur score pendant l'analyse). */
+export const tally = computed(() => {
+  const all = sheetItems.value;
+  const sure = all.filter((i) => confidence(i.track) === "sur").length;
+  const doubtful = all.filter((i) => confidence(i.track) === "douteux").length;
+  return {
+    total: all.length, sure, check: all.length - sure - doubtful, doubtful, unsure: all.length - sure,
+    percent: all.length ? Math.round((100 * sure) / all.length) : 0,
+    graded: all.length > 0 && all.every((i) => i.track.trust != null),
+  };
+});
+/** « Le logiciel a revu ses 69 flous de près : 36 sont sûrs (52 %), 33 sont peu sûrs. » ; "" s'il
+ *  n'a posé aucun flou. Tant que le moteur n'a pas noté tous les flous, la phrase ne dit pas qu'il
+ *  les a revus. */
+export function tallyText(): string {
+  const t = tally.value;
+  if (!t.total) return "";
+  if (t.total === 1) {
+    const one = t.sure ? "sûr" : "peu sûr";
+    return t.graded ? `Le logiciel a revu son flou de près\u00a0: il est ${one}.` : `Le flou du logiciel est ${one}.`;
+  }
+  const start = t.graded ? `Le logiciel a revu ses ${t.total} flous de près\u00a0: ` : `Sur les ${t.total} flous du logiciel, `;
+  if (t.sure === t.total) return `${start}tous sont sûrs.`;
+  if (!t.sure) return `${start}aucun n'est sûr.`;
+  return `${start}${t.sure} ${t.sure > 1 ? "sont sûrs" : "est sûr"} (${t.percent}\u00a0%), ${t.unsure} ${t.unsure > 1 ? "sont peu sûrs" : "est peu sûr"}.`;
+}
+/** Suite du bilan, devant la liste des flous peu sûrs : « Voici les flous peu sûrs, le moins sûr d'abord. » */
+export function unsureLead(): string {
+  const n = tally.value.unsure;
+  return !n ? "" : n > 1 ? "Voici les flous peu sûrs, le moins sûr d'abord." : "Voici le flou peu sûr.";
+}
 /** Objets vus mais non floutés car trop peu sûrs, les plus plausibles d'abord (vraisemblance donnée
  *  par le moteur, puis meilleur score). */
 export const almostItems = computed<SheetItem[]>(() =>
@@ -505,8 +545,8 @@ export const exportRecap = computed(() => {
   return { removed, unblurred: almostItems.value.length, plausible: plausibleItems.value.length, zones, hidden, doubtful };
 });
 
-/** Ouvre la planche : les flous gênants (par défaut), tous les flous, les objets non floutés, ou
- *  seulement les flous d'un passage chargé. */
+/** Ouvre la planche : les flous gênants (par défaut), les flous peu sûrs, tous les flous, les
+ *  objets non floutés, ou seulement les flous d'un passage chargé. */
 export function openSheet(filter?: { clip: string; ids: number[] }, mode: SheetMode = filter ? "all" : "annoying"): void {
   player.pause();
   review.sheetFilter = filter ?? null;

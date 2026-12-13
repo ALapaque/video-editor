@@ -77,6 +77,9 @@ export interface Track {
   /** Objet suivi dont le contour précis a été calculé (flou qui épouse l'objet). */
   contour?: boolean;
   score: number;
+  /** Note de certitude donnée par le moteur (0 à 1) quand il a revu le flou tout au long de sa
+   *  durée ; null ou absente tant qu'il ne l'a pas fait (projet d'avant, flou pas encore noté). */
+  trust?: number | null;
   count: number;
   /** Place du flou à l'écran, en % de l'image. */
   area: number;
@@ -282,7 +285,7 @@ export interface Job {
   /** Code stable d'un échec (`disk_full`, `video_unreadable`…), sinon "". */
   code?: string;
   /** Étape en cours, en code (`server.STAGES`) : `models`, `download`, `analyze`, `recheck`,
-   *  `ends`, `proxy`, `proxy_fine`, `profile_search`, `follow_object`, `follow` ; "" sinon. */
+   *  `ends`, `trust`, `proxy`, `proxy_fine`, `profile_search`, `follow_object`, `follow` ; "" sinon. */
   stage?: string;
   /** Clip concerné par l'étape en cours (identifiant), sinon "". */
   clip?: string;

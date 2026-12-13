@@ -42,6 +42,7 @@ from . import (
     names,
     progress,
     training,
+    trust,
     tuning,
 )
 from . import project as pj
@@ -680,10 +681,10 @@ class Job:
 
 # Étapes d'un traitement (`Job.stage`) : chargement des modèles, téléchargement d'un modèle,
 # analyse d'un clip, contre-vérification des flous douteux, recherche de l'objet au début et à la
-# fin de chaque flou, aperçu (rapide ou net), recherche puis suivi d'un objet du profil, suivi
-# d'un objet désigné, suivi d'un flou ajouté, contrôle de la vidéo exportée (la vidéo est alors
-# déjà écrite : voir `Job.export`).
-STAGES = ("models", "download", "analyze", "recheck", "ends", "proxy", "proxy_fine", "profile_search",
+# fin de chaque flou, note de certitude de chaque flou, aperçu (rapide ou net), recherche puis
+# suivi d'un objet du profil, suivi d'un objet désigné, suivi d'un flou ajouté, contrôle de la
+# vidéo exportée (la vidéo est alors déjà écrite : voir `Job.export`).
+STAGES = ("models", "download", "analyze", "recheck", "ends", "trust", "proxy", "proxy_fine", "profile_search",
           "follow_object", "follow", "check")
 # Issue d'un traitement terminé (`Job.result`) : analyse complète ou interrompue, vidéo entière ou
 # extrait écrit, objet suivi en entier ou perdu en route (un passage où il n'est pas flouté).
@@ -1154,20 +1155,21 @@ class Engine:
         return cached[2], cached[3]
 
     def _recheck_due(self, project: pj.Project, clip: pj.Clip) -> bool:
-        """`confirm.due` ou `ends.due` (contre-vérification, ou recherche en bout de flou, à
-        faire), qui relisent les scores de toutes les pistes : gardé tant que les pistes du clip
-        (voir `postprocess.track_signature`), les réglages et l'avancement de ces deux revues
-        n'ont pas changé."""
+        """`confirm.due`, `ends.due` ou `trust.due` (contre-vérification, recherche en bout de
+        flou ou note de certitude à faire), qui relisent les scores de toutes les pistes : gardé
+        tant que les pistes du clip (voir `postprocess.track_signature`), les réglages et
+        l'avancement de ces trois revues n'ont pas changé."""
         state = project.analysis.get(clip.id)
         key = (
-            None if state is None else (state.confirmed, state.sought),
+            None if state is None else (state.confirmed, state.sought, state.graded),
             astuple(project.analysis_settings), astuple(project.blur_settings),
             None if state is None else [track_signature(t) for t in state.tracks],
         )
         cached = self._due.get(clip.id)
         if cached is None or cached[0] is not project or cached[1] is not state or cached[2] != key:
             cached = self._due[clip.id] = (project, state, key,
-                                           confirm.due(project, clip) or ends.due(project, clip))
+                                           confirm.due(project, clip) or ends.due(project, clip)
+                                           or trust.due(project, clip))
         return cached[3]
 
     def _track_docs(self, project: pj.Project, clip: pj.Clip, tracks: list[pj.Track]) -> list[dict]:
@@ -1206,6 +1208,9 @@ class Engine:
             "extend_before_s": t.extend_before_s, "extend_after_s": t.extend_after_s,
             "blur_before_s": round(before, 3), "blur_after_s": round(after, 3),
             "score": round(scores[len(scores) // 2], 2), "count": len(t.obs),
+            # Note de certitude (`trust.py`) : absente tant que le flou n'a pas été noté ;
+            # l'interface retombe alors sur le score habituel.
+            "trust": t.trust,
             # Place à l'écran (% de l'image) et gêne si le flou est inutile (taille × durée) :
             # même calcul que `postprocess.nuisance`.
             "area": round(area, 3), "nuisance": round(area * min(seconds, 5.0), 3),

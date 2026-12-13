@@ -248,6 +248,10 @@ class Track:
     # s'y prolonge alors presque plus à l'aveugle, voir `postprocess.blind_extension`), 0 sinon.
     # None = pas encore cherché.
     sought: list[int] | None = None
+    # Note de certitude du flou, de 0 à 1 (voir `trust.py`) : moyenne des scores retrouvés quand
+    # l'objet est remontré au détecteur tout au long de sa durée. Elle ne décide de rien, elle
+    # dit où regarder. None = pas encore noté (ou pas pu l'être).
+    trust: float | None = None
 
     @property
     def name(self) -> str:
@@ -310,6 +314,8 @@ class ClipAnalysis:
     redo: bool = False
     # Version de la recherche en bout de flou déjà faite pour ce clip (0 : jamais, voir `ends.py`).
     sought: int = 0
+    # Version de la note de certitude déjà donnée aux flous de ce clip (0 : jamais, voir `trust.py`).
+    graded: int = 0
 
 
 @dataclass
@@ -585,6 +591,8 @@ def _track_to_json(t: Track) -> str:
         doc["context"] = round(float(t.context), 3)
     if t.sought is not None:
         doc["sought"] = [int(x) for x in t.sought]
+    if t.trust is not None:
+        doc["trust"] = round(float(t.trust), 2)
     if t.outline:
         doc["outline"] = [[int(row[0]), *[round(float(x), 3) for x in row[1:]]] for row in t.outline]
     doc["obs"] = obs
@@ -622,6 +630,7 @@ def dumps(project: Project) -> str:
             f'      "analyzed": {json.dumps(a.analyzed)},\n'
             f'      "confirmed": {json.dumps(a.confirmed)},\n'
             f'      "sought": {json.dumps(a.sought)},\n'
+            f'      "graded": {json.dumps(a.graded)},\n'
             f'      "reader": {json.dumps(a.reader)},\n'
             f'      "unreadable": {json.dumps(a.unreadable)},\n'
             f'      "holds": {json.dumps(a.holds)},\n'
@@ -1031,6 +1040,13 @@ def _sought(value) -> list[int] | None:
     return None
 
 
+def _trust(value) -> float | None:
+    """Champ `trust` d'une piste lu dans un projet : un nombre de 0 à 1, sinon rien."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0.0 <= value <= 1.0:
+        return float(value)
+    return None
+
+
 def _build(doc: dict, path: Path) -> Project:
     clips = []
     for c in doc["clips"]:
@@ -1044,7 +1060,7 @@ def _build(doc: dict, path: Path) -> Project:
                 t["id"], t["kind"], t["obs"], t.get("source", "auto"), t.get("disabled", False),
                 t.get("forced", False), t.get("extend_before_s"), t.get("extend_after_s"),
                 t.get("label", ""), t.get("reacquired_at"), t.get("span"), t.get("outline"),
-                t.get("confirm"), t.get("context"), _sought(t.get("sought")),
+                t.get("confirm"), t.get("context"), _sought(t.get("sought")), _trust(t.get("trust")),
             )
             for t in a.get("tracks", [])
         ]
@@ -1055,7 +1071,7 @@ def _build(doc: dict, path: Path) -> Project:
             [[int(x), int(y)] for x, y in a.get("holds", [])],
             [[int(r[0]), int(r[1]), *(float(v) for v in r[2:7])] for r in a.get("near", []) if len(r) >= 7],
             [[int(x), int(y)] for x, y in a.get("near_seen", [])],
-            redo=a.get("redo") is True, sought=int(a.get("sought", 0)),
+            redo=a.get("redo") is True, sought=int(a.get("sought", 0)), graded=int(a.get("graded", 0)),
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
     blur_settings = _known(BlurSettings, upgrade_blur(settings.get("blur", {}), settings.get("blur_version", 1)))

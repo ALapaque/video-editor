@@ -1,12 +1,15 @@
 <script setup lang="ts">
-// Planche facultative du mode simple : « Les flous qui se voient le plus », en vignettes, les plus
-// gênants d'abord (gros ou longs). On touche ceux qui sont en trop, puis on les retire d'un coup.
-// Rien n'est à valider ici : tout ce qui reste est flouté. « Voir tous les flous » montre aussi
-// les petits flous brefs. La planche n'est jamais sur le chemin principal de l'assistant.
+// Planche facultative du mode simple, en vignettes. Trois vues :
+//  - « Les moins sûrs » (à l'ouverture, s'il y en a) : les flous dont le logiciel n'est pas sûr
+//    (note de certitude du moteur), le moins sûr d'abord : c'est là que sont les flous en trop ;
+//  - « Les plus visibles » : les flous gros ou longs, les plus gênants d'abord ;
+//  - « Tous » : tous les flous du logiciel, du moins sûr au plus sûr.
+// On touche ceux qui sont en trop, puis on les retire d'un coup. Rien n'est à valider ici : tout
+// ce qui reste est flouté. La planche n'est jamais sur le chemin principal de l'assistant.
 import { computed, reactive, ref } from "vue";
 import type { Track } from "../api";
-import { blurName, setTracksDisabled, thumbUrl } from "../extras";
-import { annoyingItems, sheetItems, type SheetItem } from "../review";
+import { blurName, confidence, confidenceInfo, setTracksDisabled, thumbUrl } from "../extras";
+import { allItems, annoyingItems, tallyText, unsureItems, unsureLead, type SheetItem } from "../review";
 import { busy, project } from "../store";
 import { clock } from "../wizard";
 import Icon from "./Icon.vue";
@@ -17,12 +20,19 @@ const PAGE = 60; // au-delà, la planche ne montre d'abord que les flous les plu
 
 type Item = SheetItem;
 
-// Les deux listes viennent de la couche commune : flous encore présents dans la partie gardée de
-// la vidéo, les plus gênants d'abord.
-const annoying = annoyingItems;
-const all = sheetItems;
-const everything = ref(false); // « Voir tous les flous »
-const items = computed(() => (everything.value ? all.value : annoying.value));
+// Les listes viennent de la couche commune : flous encore présents dans la partie gardée de la vidéo.
+type View = "unsure" | "annoying" | "all";
+const lists = { unsure: unsureItems, annoying: annoyingItems, all: allItems };
+const all = allItems;
+const views = computed(() => [
+  { id: "unsure" as View, label: "Les moins sûrs", count: unsureItems.value.length },
+  { id: "annoying" as View, label: "Les plus visibles", count: annoyingItems.value.length },
+  { id: "all" as View, label: "Tous", count: all.value.length },
+]);
+const titles: Record<View, string> = { unsure: "Les flous dont le logiciel est le moins sûr", annoying: "Les flous qui se voient le plus", all: "Tous les flous" };
+// à l'ouverture : les flous peu sûrs s'il y en a, sinon ceux qui se voient le plus
+const view = ref<View>(unsureItems.value.length ? "unsure" : "annoying");
+const items = computed(() => lists[view.value].value);
 const limit = ref(PAGE);
 const shown = computed(() => items.value.slice(0, limit.value));
 const rest = computed(() => items.value.length - shown.value.length);
@@ -51,8 +61,8 @@ function toggle(item: Item): void {
   if (picked.has(item.key)) picked.delete(item.key);
   else picked.add(item.key);
 }
-function showAll(on: boolean): void {
-  everything.value = on;
+function show(to: View): void {
+  view.value = to;
   limit.value = PAGE;
   const visible = new Set(items.value.map((i) => i.key));
   for (const key of [...picked]) if (!visible.has(key)) picked.delete(key); // un flou qu'on ne voit plus n'est plus choisi
@@ -83,23 +93,30 @@ async function putBack(): Promise<void> {
 </script>
 
 <template>
-  <h1>{{ everything ? "Tous les flous" : "Les flous qui se voient le plus" }}</h1>
-  <p v-if="items.length" class="wiz-lead">
-    Touchez ceux qui sont en trop : un panneau, une affiche, une erreur du logiciel… Les autres restent floutés.
-    <template v-if="items.length > PAGE">Il y en a {{ items.length }} : les plus visibles sont montrés en premier.</template>
+  <h1>{{ titles[view] }}</h1>
+  <p v-if="items.length && view === 'unsure'" class="wiz-lead" data-tally>
+    {{ tallyText() }} {{ unsureLead() }} Ce sont souvent de vrais objets vus de loin, parfois des flous en trop : touchez ceux qui sont en trop. Les autres restent floutés.
   </p>
-  <p v-else-if="all.length" class="wiz-lead" data-none>Aucun flou ne prend beaucoup de place dans cette vidéo. Il n'y a rien à retirer d'un coup.</p>
-  <p v-else class="wiz-lead" data-none>Le logiciel ne floute rien de lui-même dans cette vidéo.</p>
+  <p v-else-if="items.length" class="wiz-lead">
+    <template v-if="view === 'all'">Du moins sûr au plus sûr. </template>Touchez ceux qui sont en trop : un panneau, une affiche, une erreur du logiciel… Les autres restent floutés.
+    <template v-if="view === 'annoying' && items.length > PAGE">Il y en a {{ items.length }} : les plus visibles sont montrés en premier.</template>
+  </p>
+  <p v-else-if="!all.length" class="wiz-lead" data-none>Le logiciel ne floute rien de lui-même dans cette vidéo.</p>
+  <p v-else-if="view === 'unsure'" class="wiz-lead" data-none>{{ tallyText() }} Il n'y a aucun flou peu sûr à regarder.</p>
+  <p v-else class="wiz-lead" data-none>Aucun flou ne prend beaucoup de place dans cette vidéo. Il n'y a rien à retirer d'un coup.</p>
+  <div v-if="all.length" class="joined sheet-views" role="group" aria-label="Quels flous montrer">
+    <button v-for="v in views" :key="v.id" :class="{ on: view === v.id }" :aria-pressed="view === v.id" :data-view="v.id" :disabled="working" @click="show(v.id)">{{ v.label }}<span class="mono kind-count">{{ v.count }}</span></button>
+  </div>
 
   <div v-if="items.length" class="sheet-scroll">
-    <ul class="sheet-grid" :aria-label="everything ? 'Tous les flous' : 'Les flous qui se voient le plus'">
+    <ul class="sheet-grid" :aria-label="titles[view]">
       <li v-for="item in shown" :key="item.key">
         <button
-          class="sheet-item" :class="{ picked: picked.has(item.key) }" :aria-pressed="picked.has(item.key)" :disabled="working" @click="toggle(item)"
+          class="sheet-item" :class="{ picked: picked.has(item.key) }" :aria-pressed="picked.has(item.key)" :data-blur="item.track.id" :disabled="working" @click="toggle(item)"
         >
           <WizThumb :src="url(item)" alt="" />
           <span class="sheet-caption"><span>{{ blurName(item.track) }}</span><span class="mono">{{ clock(item.at) }}</span></span>
-          <span class="sheet-level">pendant {{ lasts(item.track) }}</span>
+          <span class="sheet-level"><b :class="confidence(item.track)">{{ confidenceInfo[confidence(item.track)].label }}</b> · {{ lasts(item.track) }}</span>
           <span v-if="picked.has(item.key)" class="sheet-mark"><Icon name="close" :size="22" />À retirer</span>
         </button>
       </li>
@@ -119,8 +136,6 @@ async function putBack(): Promise<void> {
       <button class="big" :disabled="working" @click="picked.clear()">Ne rien retirer</button>
     </template>
     <button v-else class="primary big" data-primary :disabled="working" @click="emit('done')">J'ai terminé<Icon name="arrowRight" :size="18" /></button>
-    <button v-if="!everything && all.length > annoying.length" class="big quiet" data-all @click="showAll(true)"><Icon name="grid" :size="18" />Voir tous les flous</button>
-    <button v-else-if="everything" class="big quiet" data-all @click="showAll(false)">Voir seulement ceux qui se voient le plus</button>
   </div>
 </template>
 
@@ -130,7 +145,12 @@ async function putBack(): Promise<void> {
 .sheet-item { position: relative; width: 100%; height: auto; flex-direction: column; align-items: stretch; gap: 5px; padding: 5px 5px 6px; background: var(--surface); border-radius: var(--r-md); font-size: 1rem; font-weight: 500; white-space: normal; }
 .sheet-caption { display: flex; justify-content: space-between; gap: 6px; padding: 0 3px; color: var(--dim); }
 .sheet-caption .mono { color: var(--faint); }
-.sheet-level { align-self: flex-start; margin: -2px 3px 0; color: var(--faint); font-size: .9286rem; font-weight: 500; }
+.sheet-level { align-self: flex-start; margin: -2px 3px 0; color: var(--faint); font-size: .9286rem; font-weight: 500; text-align: left; }
+.sheet-level b { font-weight: 600; color: var(--dim); }
+.sheet-level b.douteux { color: var(--accent-hi); }
+.sheet-level b.verifier { color: var(--text); }
+.sheet-views { align-self: flex-start; flex-wrap: wrap; row-gap: 4px; }
+.sheet-views button { height: 36px; padding: 0 13px; gap: 7px; font-size: 1rem; }
 .sheet-item.picked { background: var(--danger-soft); border-color: var(--danger); }
 .sheet-item.picked .wiz-thumb img { filter: grayscale(1) brightness(.45); }
 .sheet-item.picked .sheet-caption { color: var(--text); }
