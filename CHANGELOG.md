@@ -94,6 +94,24 @@ pour essai depuis la 0.0.5.
   image reste toujours couverte, avec la moitié de la marge au moins.
 - L'aperçu montre le même motif de mosaïque que la vidéo enregistrée.
 
+### Chaque visage relu par deux autres modèles
+
+- Chaque visage détecté est remontré, sur quelques images, à deux autres détecteurs de visages
+  (RetinaFace et YuNet, licence MIT, téléchargés au premier usage, 13 Mo). Un « visage » que le
+  premier ne retrouve pas n'est plus flouté : le dos d'un motard, un autocollant sur une lunette
+  arrière. Un vrai visage lointain, trop faible pour être flouté, que les deux reconnaissent,
+  l'est désormais. Sur une vidéo d'essai filmée en ville, les vrais visages couverts passent de
+  65 % à 100 % des instants, et les faux flous de 3 à 2 ; sur trois autres vidéos, rien de ce
+  qui était bien flouté ne se perd.
+- Un visage de moins de 24 pixels n'est jamais retiré par cette relecture : à cette taille, les
+  autres modèles se trompaient sur de vrais visages de profil.
+- Un visage retiré reste dans « Non floutés à regarder », d'où vous pouvez le flouter quand
+  même. La relecture prend quelques secondes ; le préréglage « Rapide » s'en passe, et
+  `--no-second` la coupe en ligne de commande.
+- Un changement de plan arrête tous les flous : un flou ne déborde plus sur le plan suivant.
+- Le mode debug dit, pour chaque objet, s'il est confirmé, incertain, écarté ou suivi sans
+  détection, et pourquoi ; `flouto events` écrit tout cela dans un fichier.
+
 ### Moins de risques de laisser passer un visage ou une plaque
 
 - Un objet qui traverse l'image très vite, ou que le détecteur perd une fraction de seconde,

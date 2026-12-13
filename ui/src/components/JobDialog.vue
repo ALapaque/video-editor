@@ -52,6 +52,7 @@ const phase = computed(() => {
   if (j.value.kind === "dataset") return "Enregistrement des images des plaques vérifiées.";
   const clip = project.value?.clips.find((c) => c.id === j.value.clip)?.name ?? "";
   if (j.value.stage === "analyze") return clip ? `Recherche des visages et des plaques : ${clip}` : "Recherche des visages et des plaques.";
+  if (j.value.stage === "second") return clip ? `Second regard sur les visages : ${clip}` : "Second regard sur les visages.";
   if (j.value.stage === "recheck") return clip ? `Contre-vérification des flous : ${clip}` : "Contre-vérification des flous.";
   if (j.value.stage === "ends") return clip ? `Recherche du début et de la fin de chaque flou : ${clip}` : "Recherche du début et de la fin de chaque flou.";
   if (j.value.stage === "trust") return clip ? `Note de certitude de chaque flou : ${clip}` : "Note de certitude de chaque flou.";

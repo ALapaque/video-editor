@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -100,7 +101,13 @@ def _apply_edit_options(project: pj.Project, args: argparse.Namespace) -> None:
 
 
 def _apply_settings(project: pj.Project, args: argparse.Namespace) -> None:
+    if getattr(args, "preset", None) and getattr(args, "command", None) in ("analyze", "run"):
+        from .analyze import apply_preset
+
+        apply_preset(project, args.preset)  # d'abord : les options précises l'emportent
     a, b = project.analysis_settings, project.blur_settings
+    if getattr(args, "no_second", False):
+        b.second = False
     for name in ("face_model", "plate_model", "conf_new", "conf_keep", "tile_size", "detect_every"):
         value = getattr(args, name, None)
         if value is not None:
@@ -187,6 +194,23 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_report(args: argparse.Namespace) -> int:
     _write_report(pj.load(Path(args.project_file)))
+    return 0
+
+
+def cmd_events(args: argparse.Namespace) -> int:
+    """Écrit les événements et métriques de détection du projet (mode debug) en JSON."""
+    from . import events
+
+    path = Path(args.project_file)
+    doc = events.export(pj.load(path))
+    out = Path(args.output) if args.output else path.with_name(path.name.replace(".json", "") + ".events.json")
+    out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    s = doc["summary"]
+    states = ", ".join(f"{n} {name}" for name, n in s["by_state"].items())
+    print(f"{s['tracks']} pistes : {states}.")
+    second = s["second"]
+    print(f"Second regard : {second['checked']} visages revus, {second['vetoed']} écartés, {second['rescued']} repêchés.")
+    print(f"Événements écrits : {out}")
     return 0
 
 
@@ -422,6 +446,9 @@ def _add_edit_options(p: argparse.ArgumentParser) -> None:
 def _add_analysis_options(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("analyse")
     g.add_argument("--device", choices=["auto", "gpu", "cpu"], default="auto", help="accélération (défaut : auto)")
+    g.add_argument("--preset", choices=["normal", "difficile", "rapide"],
+                   help="préréglage d'analyse (rapide : sans second regard ; difficile : plus d'images revues)")
+    g.add_argument("--no-second", action="store_true", help="sans second regard sur les visages (voir second.py)")
     g.add_argument("--face-model", help="modèle de visages (voir « flouto info »)")
     g.add_argument("--plate-model", help="modèle de plaques")
     g.add_argument("--only", choices=list(pj.KINDS), help="ne détecter qu'une catégorie")
@@ -481,6 +508,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("report", help="afficher les passages à vérifier")
     p.add_argument("project_file", metavar="PROJET")
     p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("events", help="écrire les événements et métriques de détection (état de chaque piste et sa raison) en JSON")
+    p.add_argument("project_file", metavar="PROJET")
+    p.add_argument("-o", "--output", metavar="FICHIER", help="fichier JSON (défaut : <projet>.events.json)")
+    p.set_defaults(func=cmd_events)
 
     p = sub.add_parser("batch", help="analyser plusieurs vidéos à la suite (file d'attente), chacune dans son propre projet")
     p.add_argument("inputs", nargs="+", metavar="VIDEO|PROJET")

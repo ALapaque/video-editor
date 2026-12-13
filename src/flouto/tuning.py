@@ -137,7 +137,7 @@ def compare(reference: pj.Project, candidate: pj.Project) -> dict:
     for clip in reference.clips:
         state = candidate.analysis.get(clip.id)
         tracks = state.tracks if state else []
-        index = ZoneIndex(tracks, candidate.blur_settings, clip.video)
+        index = ZoneIndex(tracks, candidate.blur_settings, clip.video, cuts=state.cuts if state else ())
         out["blurs"] += sum(1 for t in tracks if t.source == "auto" and is_blurred(t, candidate.blur_settings))
         ref = reference.analysis.get(clip.id)
         facts = truth(pj.Project(clips=[clip], blur_settings=reference.blur_settings,

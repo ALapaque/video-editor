@@ -19,14 +19,14 @@ from pathlib import Path
 import av
 import numpy as np
 
-from . import confirm, context, dash, ends, intervals, trust
+from . import confirm, context, dash, ends, intervals, second, trust
 from . import project as pj
 from .detect import Detector, gpu_has_worked
 from .models import batchable, ensure_model, get_spec, model_version
 from .postprocess import build_review
 from .progress import Progress
 from .timeline import kept_intervals, pts_to_sec, resolve_segments
-from .tracking import LiveTrack, Tracker
+from .tracking import CutDetector, LiveTrack, Tracker
 from .video import WATCH_S, Repairs, frames_outside, iter_frames, upright
 
 # Marge analysée autour de chaque passage gardé : les flous sont prolongés avant et
@@ -364,6 +364,8 @@ def analyze_range(
     hi = end_pts if end_pts < video.end_pts else end_pts + round(EDGE_S / video.tb)
     seam = _Seam(project, clip, lo, hi, before=lo >= start_pts)
     trackers = seam.trackers
+    shots = CutDetector()  # changements de plan : les pistes s'y arrêtent
+    found_cuts: list[int] = []
     added: list[pj.Track] = []
     covered: list[intervals.Interval] = []
     unreadable: list[intervals.Interval] = []
@@ -469,6 +471,10 @@ def analyze_range(
                     full = light is None or (index // every) % s.tile_every == 0
                     found = (detect if full else light)(rgb)
                     t2 = time.perf_counter()
+                    if shots.update(rgb):
+                        for tracker in trackers.values():
+                            tracker.cut(frame.pts)
+                        found_cuts.append(int(frame.pts))
                     for kind, dets in found.items():
                         trackers[kind].update(frame.pts, dets)
                     timings["track"] += time.perf_counter() - t2
@@ -512,6 +518,10 @@ def analyze_range(
     # Raccord en sortie : seulement si la lecture est allée jusqu'à la limite (sans la dépasser).
     after = end_pts if reached is None and frames.finished and hi == end_pts else None
     added += seam.attach(part, after)
+    if found_cuts:
+        with pj.LOCK:
+            state = project.analysis[clip.id]
+            state.cuts = sorted(set(state.cuts) | set(found_cuts))
     covered = intervals.normalize(covered + part)
     _flag_unreadable(project, clip, unreadable)
     if failure is not None:
@@ -780,6 +790,7 @@ class _Seam:
                     target.confirm = target.context = None
                     target.sought = None
                     target.trust = None  # et sa note de certitude est à redonner
+                    target.second = None  # et le second regard à porter de nouveau
             state.analyzed = [list(i) for i in intervals.union([tuple(i) for i in state.analyzed], covered)]
             state.reader = READER_VERSION
         return added
@@ -798,8 +809,46 @@ def _review_clip(project: pj.Project, clip: pj.Clip, device: str, detect: Detect
     if detect is None and (confirm.pending(project, clip) or ends.pending(project, clip)
                            or trust.pending(project, clip)):
         detect, _ = make_detect_fn(project, clip, device)  # les modèles ne sont chargés qu'une fois
-    return (_confirm_clip(project, clip, device, detect) and _seek_clip(project, clip, device, detect)
-            and _grade_clip(project, clip, device, detect))
+    # Le second regard d'abord : il décide aussi quels visages sont floutés, et la
+    # contre-vérification ne revoit que ceux qui le sont.
+    return (_second_clip(project, clip) and _confirm_clip(project, clip, device, detect)
+            and _seek_clip(project, clip, device, detect) and _grade_clip(project, clip, device, detect))
+
+
+def _second_clip(project: pj.Project, clip: pj.Clip) -> bool:
+    """Second regard sur les visages du clip (voir `second.py`). False si interrompu. Modèles
+    indisponibles (hors ligne) : les visages gardent leur sort, et le second regard sera porté à
+    la prochaine analyse."""
+    state = project.analysis.get(clip.id)
+    if state is None:
+        return True
+    if not second.pending(project, clip):
+        state.checked = second.VERSION
+        return True
+    try:
+        checkers = second.Checkers()
+    except Exception as exc:  # noqa: BLE001 - modèle indisponible : rien n'est retiré ni ajouté
+        print(f"Second regard indisponible ({exc}) : les visages gardent leur sort.", file=sys.stderr)
+        return True
+    try:
+        result = second.check_tracks(project, clip, checkers)
+    except KeyboardInterrupt:
+        print("\nSecond regard interrompu : il reprendra à la prochaine analyse.", file=sys.stderr)
+        refresh_review(project)
+        pj.save(project)
+        return False
+    state.checked = second.VERSION
+    refresh_review(project)
+    pj.save(project)
+    if result["checked"]:
+        note = (f"{result['checked']} visages revus par un second modèle : {result['vetoed']} écartés, "
+                f"{result['rescued']} repêchés")
+        print(f"{clip.id} : {note} ({result['views']} vues).")
+        project.notes = [*getattr(project, "notes", []), note + "."]
+    if result.get("unchecked"):
+        print(f"{clip.id} : {result['unchecked']} visages n'ont pas pu être revus : ils gardent leur sort.",
+              file=sys.stderr)
+    return True
 
 
 def _confirm_clip(project: pj.Project, clip: pj.Clip, device: str, detect: DetectFn | None = None) -> bool:
@@ -1045,6 +1094,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             project.analysis[clip.id].confirmed = confirm.VERSION
             project.analysis[clip.id].sought = ends.VERSION
             project.analysis[clip.id].graded = trust.VERSION
+            project.analysis[clip.id].checked = second.VERSION
     if later_notes:
         project.notes = [*getattr(project, "notes", []), *later_notes]
     refresh_review(project)
@@ -1107,7 +1157,11 @@ def apply_preset(project: pj.Project, name: str) -> None:
     - normal : réglages par défaut.
     - difficile (nuit, pluie, contre-jour) : seuils plus bas, tuiles plus petites et modèle de
       visages le plus précis ; plus lent, et davantage de faux flous.
-    - rapide : modèles légers et une image sur deux ; plus de risque de manquer un objet.
+    - rapide : modèles légers et une image sur deux ; plus de risque de manquer un objet. Sans
+      second regard sur les visages (voir `second.py`).
+
+    Second regard : « normal » revoit les 3 meilleures images de chaque visage (et sa première),
+    « difficile » les 6 meilleures.
     """
     if name not in PRESETS:
         raise ValueError(f"préréglage inconnu : {name}")
@@ -1119,14 +1173,15 @@ def apply_preset(project: pj.Project, name: str) -> None:
         "conf_keep": base.conf_keep, "tile_size": base.tile_size, "detect_every": base.detect_every,
     }
     scores = {"face_min_score": blur.face_min_score, "plate_min_score": blur.plate_min_score,
-              "min_hits": blur.min_hits}
+              "min_hits": blur.min_hits, "second": blur.second, "second_samples": blur.second_samples}
     if name == "difficile":
         long_side = max((max(c.video.width, c.video.height) for c in project.clips), default=1920)
         values.update(face_model="yolo11m-face", conf_new=0.12, conf_keep=0.03,
                       tile_size=max(640, round(long_side / 4)))
-        scores.update(face_min_score=0.30, plate_min_score=0.18, min_hits=2)
+        scores.update(face_min_score=0.30, plate_min_score=0.18, min_hits=2, second_samples=6)
     elif name == "rapide":
         values.update(face_model="yolo11n-face", plate_model="yolo-v9-t-640", detect_every=2)
+        scores.update(second=False)
     for key, value in values.items():
         setattr(a, key, value)
     for key, value in scores.items():

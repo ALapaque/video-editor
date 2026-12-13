@@ -117,6 +117,13 @@ uv run flouto render samples/sortie.flouto.json -o samples/sortie_debug.mp4 --de
 uv run flouto report samples/sortie.flouto.json
 ```
 
+En mode debug, chaque objet est encadré de la couleur de son état : vert confirmé, orange
+flouté sans confirmation nette (ou revue pas encore faite), rouge écarté (pas flouté), bleu
+suivi sans détection à cet instant ; le contour jaune est la zone réellement floutée, la boîte
+blanche et les points violets ce qu'a trouvé le second regard sur les visages. `flouto events
+PROJET` écrit, pour chaque objet, ses scores, son état et la raison de la décision
+(`<projet>.events.json`). Voir [docs/second-regard.md](docs/second-regard.md).
+
 Après un rendu (sauf en mode debug), Flouto relit la vidéo écrite avec le détecteur et dit
 s'il y retrouve un visage ou une plaque net (`--no-check` pour s'en passer), puis écrit un
 compte rendu `<vidéo>_flouto.txt` à côté d'elle (`--no-report` pour s'en passer).
@@ -212,6 +219,7 @@ rester égale aux valeurs du code.
 | `--min-hits` | `3` | Nombre d'images où une détection doit atteindre le score minimal pour être floutée. |
 | `--face-min-score` | `0.40` | Score minimal qu'un visage doit atteindre pour être flouté. |
 | `--plate-min-score` | `0.25` | Score minimal qu'une plaque doit atteindre pour être floutée. |
+| `--no-second` | | Sans second regard sur les visages : chaque visage détecté est sinon relu par deux autres modèles (RetinaFace, YuNet), qui écartent les faux visages et repêchent les vrais visages trop faibles (voir `docs/second-regard.md`). |
 | `--style` | `pixelate` | `pixelate` (mosaïque grossière lissée) ou `solid` (aplat de couleur). |
 | `--quality` | `80` | Qualité d'encodage, de 0 à 100. |
 | `--codec` | `source` | Codec de sortie : `source`, `h264` ou `hevc`. |
@@ -220,7 +228,8 @@ rester égale aux valeurs du code.
 Dans l'interface, trois préréglages d'analyse regroupent ces réglages : « Normal », « Conditions
 difficiles » (modèle de visages le plus précis, seuils plus bas, tuiles plus petites : nettement
 plus lent, davantage de flous à vérifier) et « Rapide » (modèles légers, une image sur deux :
-environ deux fois plus court, moins sûr). L'interface peut mesurer la vitesse sur quelques
+environ deux fois plus court, moins sûr, sans second regard sur les visages) ; en ligne de
+commande, `--preset normal`, `difficile` ou `rapide`. L'interface peut mesurer la vitesse sur quelques
 images et annoncer la durée avant de lancer l'analyse.
 
 Les réglages d'analyse sont enregistrés dans le fichier projet. En changer un refait toute

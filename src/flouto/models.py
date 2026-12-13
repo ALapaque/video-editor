@@ -81,6 +81,20 @@ MODELS: dict[str, ModelSpec] = {
             "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d",
             0.7, 0, "tracker", False, "Apache-2.0",
         ),
+        # Second regard sur les visages (voir `second.py`) : juge et second témoin.
+        ModelSpec(
+            "retinaface-mv2", "second",
+            "https://github.com/yakhyo/retinaface-pytorch/releases/download/v0.0.1/retinaface_mv2.onnx",
+            "3ca44c045651cabeed1193a1fae8946ad1f3a55da8fa74b341feab5a8319f757",
+            12.5, 0, "retinaface", True, "MIT",
+        ),
+        ModelSpec(
+            "yunet", "second",
+            "https://huggingface.co/opencv/face_detection_yunet/resolve/"
+            "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
+            "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+            0.2, 640, "yunet", False, "MIT",
+        ),
         ModelSpec(
             "yolox-s", "context",
             "https://huggingface.co/opencv/object_detection_yolox/resolve/"

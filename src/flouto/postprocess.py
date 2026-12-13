@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import bisect
 import marshal
+import math
 import pickle
+import statistics
 from dataclasses import astuple, dataclass, replace
 from fractions import Fraction
 
@@ -70,12 +72,53 @@ def track_signature(track: Track) -> tuple:
         track.id, track.kind, track.source, track.label, track.disabled, track.forced,
         track.extend_before_s, track.extend_after_s, track.reacquired_at, track.confirm, track.context,
         tuple(track.sought) if track.sought else None, track.trust,
+        tuple(sorted((k, v["score"]) for k, v in track.second.items())) if track.second else None,
         obs, len(obs), tuple(obs[0]) if obs else None, tuple(obs[-1]) if obs else None,
         track.outline, len(track.outline or ()),
     )
 
 
-def below_min_score(track: Track, settings: BlurSettings) -> bool:
+def judge_score(track: Track) -> tuple[str, float] | None:
+    """Modèle juge du second regard et son score pour cette piste (voir `second.py`) : SCRFD s'il
+    a été installé par l'utilisateur et a revu la piste, sinon RetinaFace. None : pas revue."""
+    if not track.second:
+        return None
+    for name, entry in track.second.items():
+        if name.startswith("scrfd:"):
+            return name, float(entry["score"])
+    entry = track.second.get("retinaface-mv2")
+    return ("retinaface-mv2", float(entry["score"])) if entry is not None else None
+
+
+def second_verdict(track: Track, settings: BlurSettings) -> str | None:
+    """Verdict du second regard sur un visage détecté (voir `second.py`) :
+    - "rescue" : RetinaFace et YuNet y voient tous deux un visage (`second_rescue`) : flouté ;
+    - "veto" : le modèle juge n'y voit pas de visage (`second_min`) : pas flouté, sauf repêchage ;
+    - "agree" : le juge y voit un visage ;
+    - "small" : le juge n'y voit pas de visage, mais le visage est trop petit pour que son avis
+      compte (`second_veto_px`) : rien ne change ;
+    None : pas de verdict (réglage coupé, pas un visage détecté, pas encore revu)."""
+    if (not settings.second or track.kind != "face" or track.source != "auto" or track.forced
+            or not track.second):
+        return None
+    witnesses = [track.second.get(name) for name in ("retinaface-mv2", "yunet")]
+    if all(w is not None and float(w["score"]) >= settings.second_rescue for w in witnesses):
+        return "rescue"  # deux modèles contre un : il est flouté (exigence « zéro fuite »)
+    judged = judge_score(track)
+    if judged is None:
+        return None
+    if judged[1] >= settings.second_min:
+        return "agree"
+    return "veto" if face_size(track) >= settings.second_veto_px else "small"
+
+
+def face_size(track: Track) -> float:
+    """Taille d'un objet détecté : plus petit côté médian de ses détections, en pixels."""
+    core = core_obs(track) or track.obs
+    return float(statistics.median(min(o[3] - o[1], o[4] - o[2]) for o in core)) if core else 0.0
+
+
+def below_min_score(track: Track, settings: BlurSettings, second: bool = True) -> bool:
     """Vrai si une piste détectée n'est pas assez sûre pour être floutée.
 
     Elle doit atteindre le score minimal de sa catégorie sur au moins `min_hits` images, ou
@@ -83,9 +126,19 @@ def below_min_score(track: Track, settings: BlurSettings) -> bool:
     remontre au détecteur avec ce qui l'entoure (voir `confirm.py`). Les fausses détections qui
     clignotent sur une ou deux images, et celles qu'un regard d'ensemble dément (arrière de
     voiture, panneau), sont ainsi écartées sans toucher aux vrais objets.
+
+    Un visage passe en plus par le second regard (voir `second.py`, `second_verdict`) : repêché
+    si deux autres modèles y voient un visage, écarté si le modèle juge n'en voit pas. `second` :
+    False pour juger sans lui.
     """
     if track.source != "auto" or track.forced or not track.obs:
         return False
+    if second:
+        verdict = second_verdict(track, settings)
+        if verdict == "rescue":
+            return False
+        if verdict == "veto":
+            return True
     if settings.confirm and track.confirm is not None:
         if track.confirm < settings.confirm_min:
             return True  # objet que le détecteur n'a pas retrouvé en le revoyant avec ce qui l'entoure
@@ -103,6 +156,59 @@ def below_min_score(track: Track, settings: BlurSettings) -> bool:
 def is_blurred(track: Track, settings: BlurSettings) -> bool:
     """Vrai si la piste donne lieu à un flou : ni ignorée à la main, ni écartée par son score."""
     return bool(track.obs) and not track.disabled and not below_min_score(track, settings)
+
+
+# États d'une piste (mode debug, export des événements). L'analyse se fait d'une traite, hors
+# ligne : une piste a son état définitif une fois les revues faites (second regard,
+# contre-vérification) ; « en attente » ne dure que jusque-là. Le flou couvre toute la durée d'une
+# piste floutée, depuis sa première apparition : la validation est rétroactive.
+CONFIRMED, UNCERTAIN, PENDING, REJECTED = "confirmé", "incertain", "en attente", "écarté"
+LOST = "suivi sans détection"  # instant d'une piste sans détection (trou comblé, prolongation)
+
+
+def track_state(track: Track, settings: BlurSettings) -> tuple[str, str]:
+    """État d'une piste et sa raison, en clair : (CONFIRMED | UNCERTAIN | PENDING | REJECTED, raison).
+
+    Floutée : confirmée si un autre modèle (second regard) ou la contre-vérification l'a nettement
+    reconnue ; en attente si une revue prévue n'a pas encore été faite ; incertaine sinon. Une piste
+    incertaine reste floutée (exigence « zéro fuite ») : c'est à elle de regarder en priorité."""
+    if track.disabled:
+        return REJECTED, "retirée à la main"
+    if track.source != "auto":
+        return CONFIRMED, "posée ou suivie à la main"
+    if track.forced:
+        return CONFIRMED, "floutée à la main"
+    verdict = second_verdict(track, settings)
+    judged = judge_score(track)
+    if not track.obs:
+        return REJECTED, "aucune détection"
+    if verdict == "rescue":
+        scores = ", ".join(f"{k} {track.second[k]['score']:.2f}" for k in ("retinaface-mv2", "yunet"))
+        if below_min_score(track, settings, second=False):
+            return CONFIRMED, f"repêchée : deux autres modèles y voient un visage ({scores})"
+        return CONFIRMED, f"reconnue par deux autres modèles ({scores})"
+    if verdict == "veto":
+        return REJECTED, f"le second regard n'y voit pas de visage ({judged[0]} {judged[1]:.2f})"
+    if below_min_score(track, settings):
+        if settings.confirm and track.confirm is not None and track.confirm < settings.confirm_min:
+            return REJECTED, f"pas retrouvée à la contre-vérification ({track.confirm:.2f})"
+        if (settings.confirm and track.confirm is not None and track.context is not None
+                and track.context < settings.context_min):
+            return REJECTED, f"ni personne ni véhicule autour ({track.context:.2f})"
+        best = max(o[5] for o in core_obs(track))
+        return REJECTED, f"score trop faible ou trop bref (meilleur {best:.2f})"
+    if verdict == "small":
+        return UNCERTAIN, (f"le second regard n'y voit pas de visage ({judged[0]} {judged[1]:.2f}), "
+                           f"trop petit pour l'écarter ({face_size(track):.0f} px)")
+    if verdict == "agree":
+        return CONFIRMED, f"confirmée par le second regard ({judged[0]} {judged[1]:.2f})"
+    if track.kind == "face" and settings.second and track.second is None:
+        return PENDING, "second regard pas encore fait"
+    if settings.confirm and track.confirm is None and track.kind in DETECTED_KINDS:
+        return PENDING, "contre-vérification pas encore faite"
+    if track.confirm is not None and track.confirm >= settings.confirm_strong:
+        return CONFIRMED, f"nettement retrouvée à la contre-vérification ({track.confirm:.2f})"
+    return UNCERTAIN, "floutée par prudence, sans confirmation nette"
 
 
 @dataclass(frozen=True)
@@ -600,11 +706,13 @@ class TrackZones:
     """Calcule la zone de flou d'une piste à n'importe quel instant."""
 
     def __init__(self, track: Track, settings: BlurSettings, video: VideoInfo, step: float | None = None,
-                 joined: tuple[float, float] = (0.0, 0.0)):
+                 joined: tuple[float, float] = (0.0, 0.0), cuts: list[int] | tuple[int, ...] = ()):
         """`step` : écart normal, en PTS, entre deux images analysées (`analysis_step`) ; par
         défaut la durée d'une image. `joined` : durée, en PTS, du couloir qui relie la piste à
         celle qui la précède, à celle qui la suit (`bridges` ; 0 : aucun). Le couloir floute déjà
-        le trajet de l'objet : la prolongation à l'aveugle ne s'y ajoute pas (voir `ZoneIndex`)."""
+        le trajet de l'objet : la prolongation à l'aveugle ne s'y ajoute pas (voir `ZoneIndex`).
+        `cuts` : changements de plan du clip (`ClipAnalysis.cuts`) ; la zone d'une piste détectée
+        ne sort jamais de son plan (ni prolongation ni image de voisinage au-delà)."""
         self.track = track
         if track.source == "manual":
             # Zone tracée à la main : exactement ce qui a été dessiné, sans marge ni prolongation.
@@ -656,6 +764,9 @@ class TrackZones:
         self.pad_pts = settings.temporal_pad_frames * self.frame_pts
         # Les images clés d'une zone tracée à la main sont reliées telles quelles.
         self.gap_growth = 0.0 if track.source == "manual" else settings.gap_growth
+        # Plan de la piste : [lo, hi) entre le changement de plan qui la précède et celui qui la suit.
+        self.lo, self.hi = (shot_bounds(cuts, self.pts[0], self.pts[-1]) if track.source == "auto"
+                            else (-math.inf, math.inf))
         self.v_start = self._velocity(0, min(len(obs) - 1, 4))
         self.v_end = self._velocity(max(0, len(obs) - 5), len(obs) - 1)
 
@@ -698,11 +809,11 @@ class TrackZones:
     @property
     def start(self) -> float:
         """Début de la zone de flou (prolongation et voisinage compris), en PTS."""
-        return self.pts[0] - self.extend_before - self.pad_pts
+        return max(self.pts[0] - self.extend_before - self.pad_pts, self.lo)
 
     @property
     def end(self) -> float:
-        return self.pts[-1] + self.extend_after + self.pad_pts
+        return min(self.pts[-1] + self.extend_after + self.pad_pts, self.hi - 1)
 
     def _bridged(self, pts: float) -> bool:
         """`pts` tombe dans un couloir qui relie la piste à une autre : le couloir y floute le
@@ -711,6 +822,8 @@ class TrackZones:
 
     def raw_box(self, pts: float) -> Box | None:
         """Boîte interpolée ou prolongée à l'instant `pts`, sans marge. None hors piste."""
+        if not self.lo <= pts < self.hi:
+            return None  # autre plan
         first, last = self.pts[0], self.pts[-1]
         if pts < first:
             dt = first - pts
@@ -801,6 +914,8 @@ class TrackZones:
         Une image hors de la piste mais voisine de son bout reprend la zone de ce bout : le flou
         déborde de `temporal_pad_frames` images. Dans un couloir, seul le bout détecté déborde
         ainsi, pas la prolongation qui reprend de l'autre côté du couloir."""
+        if not self.lo <= pts < self.hi:
+            return None  # autre plan : la piste n'y déborde jamais
         area, at = self._area(pts), pts
         if area is None:
             bridged = self._bridged(pts)
@@ -1008,11 +1123,23 @@ def _eligible(track: Track, settings: BlurSettings | None) -> bool:
     )
 
 
-def bridges(tracks: list[Track], settings: BlurSettings | None, video: VideoInfo) -> list[tuple[Track, Track]]:
+def shot_bounds(cuts: list[int] | tuple[int, ...], first: float, last: float) -> tuple[float, float]:
+    """Plan [début, fin) qui contient une piste vue de `first` à `last` : du dernier changement de
+    plan au plus tard à `first` au premier après `last` (infini s'il n'y en a pas)."""
+    if not cuts:
+        return -math.inf, math.inf
+    ordered = sorted(cuts)
+    i = bisect.bisect_right(ordered, first) - 1
+    j = bisect.bisect_right(ordered, last)
+    return (float(ordered[i]) if i >= 0 else -math.inf), (float(ordered[j]) if j < len(ordered) else math.inf)
+
+
+def bridges(tracks: list[Track], settings: BlurSettings | None, video: VideoInfo,
+            cuts: list[int] | tuple[int, ...] = ()) -> list[tuple[Track, Track]]:
     """Paires (piste perdue, piste qui la reprend) à relier par un couloir de flou.
 
     Chaque piste a au plus une suivante et une précédente ; la reprise la plus proche dans le
-    temps l'emporte."""
+    temps l'emporte. Jamais par-dessus un changement de plan (`cuts`)."""
     tb = float(video.tb)
     max_pts = BRIDGE_MAX_S / tb
     out: list[tuple[Track, Track]] = []
@@ -1032,6 +1159,8 @@ def bridges(tracks: list[Track], settings: BlurSettings | None, video: VideoInfo
                 if b is a or id(b) in taken:
                     continue
                 bt, bbox, _ = starts[j]
+                if any(at < c <= bt for c in cuts):
+                    continue  # l'autre plan : ce n'est pas le même objet
                 if _compatible(box, v, bt - at, bbox, video, tb):
                     taken.add(id(b))
                     out.append((a, b))
@@ -1094,10 +1223,15 @@ class ZoneIndex:
     MEMO_MAX = 20_000  # images gardées au plus (`remember`) : quelques dizaines de Mo au pire
 
     def __init__(self, tracks: list[Track], settings: BlurSettings, video: VideoInfo,
-                 previous: ZoneIndex | None = None, remember: bool = False):
+                 previous: ZoneIndex | None = None, remember: bool = False,
+                 cuts: list[int] | tuple[int, ...] = ()):
         self.merge = settings.merge_overlaps
         step = analysis_step(tracks, video)
-        self.context = (astuple(settings), astuple(video), step)
+        cuts = tuple(sorted(cuts))
+        self.settings = settings
+        # Mode debug : index des pistes écartées, à dessiner en rouge (voir `render._draw_debug`).
+        self.rejected: ZoneIndex | None = None
+        self.context = (astuple(settings), astuple(video), step, cuts)
         same = previous is not None and previous.context == self.context
         known = previous.known if same else {}
         corridors = previous.corridors if same else {}
@@ -1115,7 +1249,7 @@ class ZoneIndex:
         # ajoutaient en divergeant, à côté de l'objet : elles n'y sont plus (`TrackZones`). Au-delà
         # du couloir elles restent : une prolongation plus longue que lui couvre aussi ce que
         # l'autre piste, si elle n'est pas le même objet, ne couvre pas.
-        pairs = bridges(tracks, settings, video)
+        pairs = bridges(tracks, settings, video, cuts)
         ways = [corridor(a, b) for a, b in pairs]
         spans = [float(way.obs[1][0] - way.obs[0][0]) for way in ways]
         after = {id(a): span for span, (a, _) in zip(spans, pairs, strict=True)}
@@ -1126,12 +1260,12 @@ class ZoneIndex:
                 continue
             joined = (before.get(id(t), 0.0), after.get(id(t), 0.0))
             if not keep:  # index fait pour servir une fois (export, réglage automatique)
-                self.items.append(TrackZones(t, settings, video, step, joined))
+                self.items.append(TrackZones(t, settings, video, step, joined, cuts))
                 continue
             key = (_zones_key(t), joined)
             entry = known.get(id(t))
             if entry is None or entry[0] is not t or entry[1] != key:
-                entry = (t, key, TrackZones(t, settings, video, step, joined))
+                entry = (t, key, TrackZones(t, settings, video, step, joined, cuts))
             self.known[id(t)] = entry
             self.items.append(entry[2])
         for way in ways:
@@ -1753,6 +1887,8 @@ def plausibility(track: Track, settings: BlurSettings) -> float:
             p *= 0.5
         elif track.context is not None and track.context < settings.context_min and track.confirm < settings.confirm_strong:
             p *= 2 / 3
+    if second_verdict(track, settings) == "veto":
+        p *= 0.5  # un autre modèle n'y voit pas de visage
     return round(p, 3)
 
 

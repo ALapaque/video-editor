@@ -172,7 +172,8 @@ class Chosen:
             clip = project.clip(clip_id)
             state = project.analysis.get(clip_id)
             tracks = state.tracks if state is not None else []
-            self.tracks[clip_id] = [(t.id, TrackZones(t, project.blur_settings, clip.video))
+            self.tracks[clip_id] = [(t.id, TrackZones(t, project.blur_settings, clip.video,
+                                                      cuts=state.cuts if state is not None else ()))
                                     for t in tracks if t.disabled and t.obs]
 
     def holds(self, at: float, box) -> tuple | None:

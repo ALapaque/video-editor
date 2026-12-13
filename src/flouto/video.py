@@ -123,6 +123,9 @@ def redress_rotated(project) -> list[str]:
             state.confirmed = 0
             state.sought = 0
             state.graded = 0
+            state.checked = 0
+            for track in state.tracks:
+                track.second = None  # boîtes du second regard dans l'ancien sens de l'image
         if clip.id in project.ignore:
             project.ignore[clip.id] = [[round(x) for x in turn_box(b, k, w, h)] for b in project.ignore[clip.id]]
         if k % 2:

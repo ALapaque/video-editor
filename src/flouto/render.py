@@ -20,6 +20,7 @@ import io
 import math
 import platform
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -31,6 +32,7 @@ import numpy as np
 from av.video.frame import PictureType
 
 from . import names
+from . import postprocess as pp
 from . import project as pj
 from .analyze import MAX_UNREADABLE, WATCH_S, needed_intervals, unanalyzed_edge_frames
 from .blur import SUPPORTED_FORMATS, blur_frame, plane_array
@@ -43,7 +45,6 @@ from .video import Repairs, iter_frames, upright
 FADE_S = 0.008  # fondu audio à chaque point de coupe ou de silence
 # Noms des décodeurs PyAV : le MP3 se décode par « mp3float » (« mp3 » gardé par prudence).
 COPYABLE_AUDIO = {"aac", "mp3", "mp3float", "ac3", "eac3", "alac"}
-DEBUG_COLORS = {"face": (60, 220, 60), "plate": (60, 200, 255), "dash": (255, 90, 200), "manual": (255, 255, 255)}  # RVB
 
 
 # Formats 4:2:2 et leur équivalent 4:2:0 à la même profondeur : un fichier 4:2:2 (H.264 « High
@@ -542,43 +543,130 @@ class AudioTimeline:
 # --- Image ----------------------------------------------------------------
 
 
+# Mode debug (vidéo de contrôle) : couleur de chaque piste selon son état (`track_state`).
+DEBUG_STATE_COLORS = {  # RVB
+    pp.CONFIRMED: (60, 220, 60),  # vert : confirmée
+    pp.UNCERTAIN: (255, 150, 0),  # orange : floutée sans confirmation nette
+    pp.PENDING: (255, 150, 0),  # orange : revue pas encore faite
+    pp.REJECTED: (235, 40, 40),  # rouge : écartée, pas floutée
+}
+DEBUG_LOST = (70, 140, 255)  # bleu : suivie sans détection à cet instant (trou comblé, prolongation)
+SECOND_SHORT = {"retinaface-mv2": "R", "yunet": "Y"}
+DEBUG_REASON_CHARS = 48
+
+
+def rejected_index(state: pj.ClipAnalysis, settings: pj.BlurSettings, video: pj.VideoInfo) -> ZoneIndex:
+    """Pistes détectées écartées (pas floutées), pour les dessiner en rouge en mode debug : mêmes
+    trajets que si elles étaient floutées, sans aucun des filtres qui les écartent."""
+    tracks = [t for t in state.tracks
+              if t.source == "auto" and t.obs and not t.disabled and pp.below_min_score(t, settings)]
+    loose = replace(settings, face_min_score=0.0, plate_min_score=0.0, min_hits=1, confirm=False, second=False)
+    return ZoneIndex(tracks, loose, video, cuts=state.cuts)
+
+
+def _second_label(track: pj.Track) -> str:
+    """Scores du second regard, en bref : « R 0.98 Y 0.90 » (S : SCRFD installé à la main)."""
+    if not track.second:
+        return ""
+    parts = []
+    for name, entry in track.second.items():
+        if entry.get("skipped"):
+            continue
+        parts.append(f"{'S' if name.startswith('scrfd:') else SECOND_SHORT.get(name, name)} {entry['score']:.2f}")
+    return " ".join(parts)
+
+
+def _draw_text(rgb, text, origin, scale, color, thick) -> None:
+    # La police d'OpenCV n'a que l'ASCII : « é » s'afficherait « ?? ».
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    cv2.putText(rgb, text, origin, font, 0.42 * scale, (0, 0, 0), thick + 2, cv2.LINE_AA)
+    cv2.putText(rgb, text, origin, font, 0.42 * scale, color, thick, cv2.LINE_AA)
+
+
+def _shorten(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def _draw_second(rgb, track: pj.Track, pts: int, half: float, thick: int) -> list[str]:
+    """Boîte et cinq points trouvés par chaque modèle du second regard, à l'image où il les a
+    trouvés ; renvoie les recouvrements (IoU) à afficher."""
+    notes = []
+    for name, entry in (track.second or {}).items():
+        if "box" not in entry or abs(entry.get("pts", -1) - pts) > half:
+            continue
+        x1, y1, x2, y2 = (round(v) for v in entry["box"])
+        cv2.rectangle(rgb, (x1, y1), (x2, y2), (255, 255, 255), max(1, thick // 2))
+        for x, y in entry.get("marks", []):
+            cv2.circle(rgb, (round(x), round(y)), max(1, thick), (255, 0, 255), -1, cv2.LINE_AA)
+        short = "S" if name.startswith("scrfd:") else SECOND_SHORT.get(name, name)
+        notes.append(f"{short} IoU {entry.get('iou', 0):.2f}")
+    return notes
+
+
 def _draw_debug(frame: av.VideoFrame, index: ZoneIndex, video: pj.VideoInfo) -> av.VideoFrame:
-    """Mode debug : cadres de détection et scores dessinés à la place du flou."""
+    """Mode debug : à la place du flou, chaque piste avec sa détection, son état et ses scores.
+
+    Couleur : vert confirmée, orange en attente ou incertaine (floutée quand même), rouge écartée,
+    bleu suivie sans détection à cet instant. Contour jaune fin : la zone réellement floutée. Boîte
+    blanche et points violets : ce que le second regard a trouvé, à l'image où il l'a trouvé.
+    Texte : numéro, catégorie, score du détecteur, scores du second regard (R RetinaFace,
+    Y YuNet, S SCRFD), état et raison."""
     rgb = np.ascontiguousarray(frame.to_ndarray(format="rgb24"))
     scale = max(1.0, video.height / 1080)
     thick = max(1, round(2 * scale))
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    for item in index.active(frame.pts):
-        shaped = item.shaped(frame.pts)
-        if shaped is None:
-            continue
-        zone = shaped.box
-        color = DEBUG_COLORS.get(item.track.kind, (255, 255, 255))
-        # Zone qui serait floutée : contour jaune fin, à la forme réelle du flou.
-        thin = max(1, thick // 2)
-        if shaped.shape == "ellipse":
-            center = ((zone[0] + zone[2]) // 2, (zone[1] + zone[3]) // 2)
-            axes = ((zone[2] - zone[0]) // 2, (zone[3] - zone[1]) // 2)
-            cv2.ellipse(rgb, center, axes, 0, 0, 360, (255, 230, 0), thin, cv2.LINE_AA)
-        else:
-            cv2.rectangle(rgb, zone[:2], zone[2:], (255, 230, 0), thin)
+    half = float(video.frame_pts) / 2
+    settings = getattr(index, "settings", None) or pj.BlurSettings()
+    line = round(14 * scale)
+    for item, blurred in [(i, True) for i in index.active(frame.pts)] + [
+            (i, False) for i in (index.rejected.active(frame.pts) if index.rejected is not None else [])]:
+        track = item.track
+        state, reason = pp.track_state(track, settings) if track.source == "auto" else (pp.CONFIRMED, "")
+        if not blurred:
+            state = pp.REJECTED
+        color = DEBUG_STATE_COLORS.get(state, (255, 255, 255))
         obs = item.observation(frame.pts)
-        label = item.track.name
+        if blurred:
+            shaped = item.shaped(frame.pts)
+            if shaped is None:
+                continue
+            zone = shaped.box
+            thin = max(1, thick // 2)
+            if shaped.shape == "ellipse":
+                center = ((zone[0] + zone[2]) // 2, (zone[1] + zone[3]) // 2)
+                axes = ((zone[2] - zone[0]) // 2, (zone[3] - zone[1]) // 2)
+                cv2.ellipse(rgb, center, axes, 0, 0, 360, (255, 230, 0), thin, cv2.LINE_AA)
+            else:
+                cv2.rectangle(rgb, zone[:2], zone[2:], (255, 230, 0), thin)
+        elif obs is None:
+            continue  # piste écartée : seulement ses détections
         if obs is not None:
             x1, y1, x2, y2 = (round(v) for v in obs[:4])
             cv2.rectangle(rgb, (x1, y1), (x2, y2), color, thick)
-            text = f"{label} {obs[4]:.2f} #{item.track.id}"
+            head = f"#{track.id} {track.name} {obs[4]:.2f}"
         else:
             raw = item.raw_box(frame.pts)
-            if raw is not None:
-                x1, y1, x2, y2 = (round(v) for v in raw)
-                cv2.rectangle(rgb, (x1, y1), (x2, y2), (255, 120, 0), max(1, thick // 2))
-            text = f"{label} (comble/prolonge) #{item.track.id}"
-        origin = (zone[0], max(round(16 * scale), zone[1] - round(6 * scale)))
-        cv2.putText(rgb, text, origin, font, 0.55 * scale, (0, 0, 0), thick + 2, cv2.LINE_AA)
-        cv2.putText(rgb, text, origin, font, 0.55 * scale, color, thick, cv2.LINE_AA)
+            if raw is None:
+                continue
+            x1, y1, x2, y2 = (round(v) for v in raw)
+            color = DEBUG_LOST
+            cv2.rectangle(rgb, (x1, y1), (x2, y2), color, max(1, thick // 2))
+            head = f"#{track.id} {track.name} suivi"
+        notes = _draw_second(rgb, track, frame.pts, half, thick)
+        # Étiquette courte pour rester lisible quand les plaques s'empilent : la raison en clair et
+        # les recouvrements seulement pour les visages (le détail de chaque piste est dans
+        # `flouto events`).
+        lines = [" ".join(x for x in (head, _second_label(track)) if x)]
+        if track.kind == "face":
+            lines.append(_shorten(f"{state} : {reason}" if reason else state, DEBUG_REASON_CHARS))
+            if notes:
+                lines.append(" ".join(notes))
+        y = max(line * len(lines), y1 - round(4 * scale) - line * (len(lines) - 1))
+        for k, text in enumerate(lines):
+            _draw_text(rgb, text, (x1, y + k * line), scale, color, 1)
     stamp = f"source {format_time(pts_to_sec(frame.pts, video))}  pts {frame.pts}"
     pos = (round(12 * scale), round(28 * scale))
+    font = cv2.FONT_HERSHEY_SIMPLEX
     cv2.putText(rgb, stamp, pos, font, 0.7 * scale, (0, 0, 0), thick + 2, cv2.LINE_AA)
     cv2.putText(rgb, stamp, pos, font, 0.7 * scale, (255, 255, 255), thick, cv2.LINE_AA)
     return av.VideoFrame.from_ndarray(rgb, format="rgb24")
@@ -1187,7 +1275,9 @@ def render_project(
     def zone_index(clip: pj.Clip) -> ZoneIndex:
         if clip.id not in indexes:
             state = project.analysis.get(clip.id) or pj.ClipAnalysis()
-            indexes[clip.id] = ZoneIndex(state.tracks, project.blur_settings, clip.video)
+            indexes[clip.id] = ZoneIndex(state.tracks, project.blur_settings, clip.video, cuts=state.cuts)
+            if debug:
+                indexes[clip.id].rejected = rejected_index(state, project.blur_settings, clip.video)
         return indexes[clip.id]
 
     # Place disponible vérifiée avant de commencer (estimation haute, avec marge).

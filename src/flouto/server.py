@@ -41,6 +41,7 @@ from . import (
     media,
     names,
     progress,
+    second,
     training,
     trust,
     tuning,
@@ -684,8 +685,8 @@ class Job:
 # fin de chaque flou, note de certitude de chaque flou, aperçu (rapide ou net), recherche puis
 # suivi d'un objet du profil, suivi d'un objet désigné, suivi d'un flou ajouté, contrôle de la
 # vidéo exportée (la vidéo est alors déjà écrite : voir `Job.export`).
-STAGES = ("models", "download", "analyze", "recheck", "ends", "trust", "proxy", "proxy_fine", "profile_search",
-          "follow_object", "follow", "check")
+STAGES = ("models", "download", "analyze", "second", "recheck", "ends", "trust", "proxy", "proxy_fine",
+          "profile_search", "follow_object", "follow", "check")
 # Issue d'un traitement terminé (`Job.result`) : analyse complète ou interrompue, vidéo entière ou
 # extrait écrit, objet suivi en entier ou perdu en route (un passage où il n'est pas flouté).
 RESULTS = ("complete", "partial", "video", "extract", "followed", "lost")
@@ -989,7 +990,7 @@ class Engine:
         # Index d'avant la correction : seules les zones des pistes modifiées sont recalculées, et
         # seules les images où elles jouent sont refaites quand l'aperçu les redemande.
         index = ZoneIndex(state.tracks, project.blur_settings, clip.video, cached[1] if cached else None,
-                          remember=True)
+                          remember=True, cuts=state.cuts)
         self._indexes[clip.id] = (self.version, index)
         return index
 
@@ -1004,7 +1005,7 @@ class Engine:
         tracks = [t for t in state.tracks if not t.disabled and below_min_score(t, settings)]
         # mêmes durées que si elles étaient floutées, mais sans le filtre qui les écarte
         index = ZoneIndex(tracks, replace(settings, face_min_score=0.0, plate_min_score=0.0), clip.video,
-                          cached[1] if cached else None)
+                          cached[1] if cached else None, cuts=state.cuts)
         self._dropped[clip.id] = (self.version, index)
         return index
 
@@ -1161,7 +1162,7 @@ class Engine:
         l'avancement de ces trois revues n'ont pas changé."""
         state = project.analysis.get(clip.id)
         key = (
-            None if state is None else (state.confirmed, state.sought, state.graded),
+            None if state is None else (state.confirmed, state.sought, state.graded, state.checked),
             astuple(project.analysis_settings), astuple(project.blur_settings),
             None if state is None else [track_signature(t) for t in state.tracks],
         )
@@ -1169,7 +1170,7 @@ class Engine:
         if cached is None or cached[0] is not project or cached[1] is not state or cached[2] != key:
             cached = self._due[clip.id] = (project, state, key,
                                            confirm.due(project, clip) or ends.due(project, clip)
-                                           or trust.due(project, clip))
+                                           or trust.due(project, clip) or second.due(project, clip))
         return cached[3]
 
     def _track_docs(self, project: pj.Project, clip: pj.Clip, tracks: list[pj.Track]) -> list[dict]:
