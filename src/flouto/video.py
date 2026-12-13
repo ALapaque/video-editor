@@ -122,6 +122,7 @@ def redress_rotated(project) -> list[str]:
             state.analyzed = []
             state.confirmed = 0
             state.sought = 0
+            state.graded = 0
         if clip.id in project.ignore:
             project.ignore[clip.id] = [[round(x) for x in turn_box(b, k, w, h)] for b in project.ignore[clip.id]]
         if k % 2:

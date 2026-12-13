@@ -29,8 +29,8 @@ from flouto.server import (
 def test_code_lists_are_frozen():
     """Ajouter un code est permis (l'interface affiche alors la phrase telle quelle) ; en renommer
     ou en retirer un casse l'interface : cette liste doit changer avec elle."""
-    assert STAGES == ("models", "download", "analyze", "recheck", "ends", "proxy", "proxy_fine", "profile_search",
-                      "follow_object", "follow", "check")
+    assert STAGES == ("models", "download", "analyze", "recheck", "ends", "trust", "proxy", "proxy_fine",
+                      "profile_search", "follow_object", "follow", "check")
     assert RESULTS == ("complete", "partial", "video", "extract", "followed", "lost")
     assert sorted([
         "dropped", "edge", "gap_filled", "lost_end", "lost_start", "low_confidence", "object_found",

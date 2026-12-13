@@ -54,6 +54,7 @@ const phase = computed(() => {
   if (j.value.stage === "analyze") return clip ? `Recherche des visages et des plaques : ${clip}` : "Recherche des visages et des plaques.";
   if (j.value.stage === "recheck") return clip ? `Contre-vérification des flous : ${clip}` : "Contre-vérification des flous.";
   if (j.value.stage === "ends") return clip ? `Recherche du début et de la fin de chaque flou : ${clip}` : "Recherche du début et de la fin de chaque flou.";
+  if (j.value.stage === "trust") return clip ? `Note de certitude de chaque flou : ${clip}` : "Note de certitude de chaque flou.";
   return j.value.label;
 });
 const after = computed(() => {

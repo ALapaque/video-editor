@@ -3,7 +3,7 @@
 // S'appuie sur le vocabulaire commun d'`extras` (confidence, confidenceInfo, blurName, blurSpan).
 import { reactive } from "vue";
 import type { ReviewItem, Track } from "./api";
-import { blurName, blurSpan, confidence, confidenceInfo, type Confidence } from "./extras";
+import { blurName, blurSpan, certainty, confidence, confidenceInfo, type Confidence } from "./extras";
 import { getPref, setPref } from "./prefs";
 import { reasonCode, reasonKind, reasonObject } from "./reasons";
 import { notify, state } from "./store";
@@ -57,7 +57,7 @@ export function levelLabel(track: Track): string {
 const doubtRank: Record<Confidence, number> = { douteux: 0, retrouve: 0, verifier: 1, ecarte: 2, sur: 3, main: 4 };
 
 export function byDoubt(a: Track, b: Track): number {
-  return doubtRank[confidence(a)] - doubtRank[confidence(b)] || a.score - b.score || a.start - b.start || a.id - b.id;
+  return doubtRank[confidence(a)] - doubtRank[confidence(b)] || certainty(a) - certainty(b) || a.start - b.start || a.id - b.id;
 }
 
 export type KindFilter = "all" | "face" | "plate" | "object";

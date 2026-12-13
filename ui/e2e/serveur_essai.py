@@ -20,6 +20,9 @@ Variables d'environnement (absentes : rien ne change) :
   sans flou.
 - FLOUTO_E2E_SANS_PROJET=1 : le projet est fabriqué mais pas ouvert ; l'interface commence sur
   l'accueil « Quelle vidéo voulez-vous flouter ? ».
+- FLOUTO_E2E_NOTES=1 : les neuf flous du logiciel portent une note de certitude (voir `NOTES`) :
+  quatre sûrs, trois à vérifier, deux douteux. Sans elle, aucun flou n'est noté : l'interface
+  retombe sur le score de l'analyse, et tous sont sûrs.
 """
 
 from __future__ import annotations
@@ -32,6 +35,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# Notes de certitude posées avec FLOUTO_E2E_NOTES=1 (numéro du flou -> note) : du moins sûr au plus
+# sûr, 2, 5 (douteux), 3, 7, 9 (à vérifier), 6, 4, 1, 8 (sûrs).
+NOTES = {1: 0.85, 2: 0.12, 3: 0.45, 4: 0.82, 5: 0.30, 6: 0.78, 7: 0.55, 8: 0.91, 9: 0.58}
 
 
 def fake_check(work: Path) -> None:
@@ -92,7 +98,7 @@ def main() -> None:
     sys.path.insert(0, str(ROOT / "src"))
 
     from conftest import make_project, make_video
-    from flouto import confirm, ends, server
+    from flouto import confirm, ends, server, trust
     from flouto import project as pj
     from flouto.analyze import refresh_review
 
@@ -132,6 +138,9 @@ def main() -> None:
     weak = [10, 11, 12]
     for k, tid in enumerate(weak):
         tracks.append(track(tid, "face", (40 + 60 * k, 20, 70 + 60 * k, 55), 0, frames - 1, 0.25))
+    if os.environ.get("FLOUTO_E2E_NOTES") == "1":
+        for t in tracks:
+            t.trust = NOTES.get(t.id)
     # Zone suivie (« compteur »), désignée par l'utilisateur.
     dash = 13
     tracks.append(track(dash, "dash", (520, 20, 620, 80), 0, frames - 1, 1.0, source="tracker", label="compteur",
@@ -143,6 +152,7 @@ def main() -> None:
         tracks=tracks,
         confirmed=confirm.VERSION,  # contre-vérification à jour : rien n'est redemandé
         sought=ends.VERSION,  # recherche en bout de flou à jour, de même
+        graded=trust.VERSION,  # note de certitude : rien n'est redemandé non plus
     )
     near = os.environ.get("FLOUTO_E2E_NEAR", "")
     if near:

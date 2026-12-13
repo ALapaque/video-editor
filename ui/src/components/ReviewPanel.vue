@@ -8,7 +8,7 @@ import { blurSpan, confidence, confidenceInfo, MANUAL_WARNING, manualOnly, thumb
 import { byDoubt, displayName, splitReasons } from "../blurs";
 import {
   addMark, allClear, almostItems, annoyingItems, currentEntry, currentIndex, dismiss, doubtDone, doubtEntries, doubtLeft, droppedInPassage, entries, explain, extra, finish, forceZone, leave,
-  markEntries, missing, next, plausibleItems, objectHere, openSheet, previous, relocate, remaining, removeZone, replay, restoreZone, resume, resumeSweep, review, sheetItems, showObject, soloTrack, speeds,
+  markEntries, missing, next, plausibleItems, objectHere, openSheet, previous, relocate, remaining, removeZone, replay, restoreZone, resume, resumeSweep, review, sheetItems, showObject, soloTrack, speeds, tallyText, unsureItems,
   redoCount, startQueue, startSweep, sweepRedo, sweepResume, unvalidate, validate, blurless, NEAR_LABEL, nearOf,
 } from "../review";
 import { busy, droppedHere, duration, formatTime, kindLabel, needsAnalysis, objectNames, player, project, seekTime, state, time, trackById } from "../store";
@@ -169,6 +169,14 @@ function addBlur(): void {
         </button>
         <!-- flous gênants et non floutés : ils ne concernent que les flous automatiques -->
         <template v-if="!manualOnly">
+        <button class="choice" data-entry="unsure" :disabled="!unsureItems.length" @click="openSheet(undefined, 'unsure')">
+          <span>
+            <span class="choice-title"><Icon name="grid" />Flous peu sûrs <b class="count">{{ unsureItems.length }}</b></span>
+            <small v-if="unsureItems.length">{{ tallyText() }} Facultatif : c'est surtout parmi les flous peu sûrs que se trouvent les flous en trop.</small>
+            <small v-else-if="sheetItems.length">{{ tallyText() }}</small>
+            <small v-else>Aucun flou posé par le logiciel dans ce montage.</small>
+          </span>
+        </button>
         <button class="choice" data-entry="annoying" :disabled="!annoyingItems.length && !sheetItems.length" @click="openSheet(undefined, annoyingItems.length ? 'annoying' : 'all')">
           <span>
             <span class="choice-title"><Icon name="grid" />Flous gênants <b class="count">{{ annoyingItems.length }}</b></span>

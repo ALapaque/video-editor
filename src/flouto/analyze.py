@@ -19,7 +19,7 @@ from pathlib import Path
 import av
 import numpy as np
 
-from . import confirm, context, dash, ends, intervals
+from . import confirm, context, dash, ends, intervals, trust
 from . import project as pj
 from .detect import Detector, gpu_has_worked
 from .models import batchable, ensure_model, get_spec, model_version
@@ -779,6 +779,7 @@ class _Seam:
                     # dans la piste, comme des détections ordinaires).
                     target.confirm = target.context = None
                     target.sought = None
+                    target.trust = None  # et sa note de certitude est à redonner
             state.analyzed = [list(i) for i in intervals.union([tuple(i) for i in state.analyzed], covered)]
             state.reader = READER_VERSION
         return added
@@ -788,6 +789,17 @@ class _Seam:
         while id(t) in self.alias:
             t = self.alias[id(t)]
         return t
+
+
+def _review_clip(project: pj.Project, clip: pj.Clip, device: str, detect: DetectFn | None = None) -> bool:
+    """Ce qui suit l'analyse d'un clip, dans l'ordre : contre-vérification (quels objets sont
+    floutés), recherche en bout de flou (où, et combien de temps), note de certitude (où
+    regarder). False si l'une des trois a été interrompue."""
+    if detect is None and (confirm.pending(project, clip) or ends.pending(project, clip)
+                           or trust.pending(project, clip)):
+        detect, _ = make_detect_fn(project, clip, device)  # les modèles ne sont chargés qu'une fois
+    return (_confirm_clip(project, clip, device, detect) and _seek_clip(project, clip, device, detect)
+            and _grade_clip(project, clip, device, detect))
 
 
 def _confirm_clip(project: pj.Project, clip: pj.Clip, device: str, detect: DetectFn | None = None) -> bool:
@@ -860,6 +872,39 @@ def _seek_clip(project: pj.Project, clip: pj.Clip, device: str, detect: DetectFn
     return True
 
 
+def _grade_clip(project: pj.Project, clip: pj.Clip, device: str, detect: DetectFn | None = None) -> bool:
+    """Donne sa note de certitude à chaque flou du clip (voir `trust.py`), une fois la
+    contre-vérification passée : elle dit quels objets sont floutés. False si interrompu."""
+    state = project.analysis.get(clip.id)
+    if state is None:
+        return True
+    if not trust.pending(project, clip):
+        state.graded = trust.VERSION
+        return True
+    if detect is None:
+        detect, _ = make_detect_fn(project, clip, device)
+    detectors = getattr(detect, "detectors", None)
+    if not detectors:
+        return True
+    try:
+        result = trust.grade(project, clip, detectors)
+    except KeyboardInterrupt:
+        # Les objets dont tous les moments ont été regardés sont notés ; les autres seront repris.
+        print("\nNote de certitude interrompue : elle reprendra à la prochaine analyse.", file=sys.stderr)
+        pj.save(project)
+        return False
+    state.graded = trust.VERSION
+    pj.save(project)
+    if result["graded"]:
+        levels = result["levels"]
+        # Dans le journal seulement : l'interface fait elle-même le bilan, à partir des notes.
+        print(f"{clip.id} : {result['graded']} flous notés ({levels['sure']} sûrs, {levels['check']} à vérifier, "
+              f"{levels['doubt']} douteux).")
+    if result.get("ungraded"):
+        print(f"{clip.id} : {result['ungraded']} flous n'ont pas pu être notés.", file=sys.stderr)
+    return True
+
+
 def fetch_near_model() -> None:
     """Fait venir le modèle du filet « personne ou véhicule proche » (fiche Z5) avec ceux de la
     détection, au début de l'analyse. Sans cela il n'arrivait qu'après la première analyse (avec
@@ -906,7 +951,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             pj.save(project)
         if not todo:
             print(f"{clip.id} ({clip.path}) : déjà analysé, rien à faire.")
-            if detect_fn is None and not (_confirm_clip(project, clip, device) and _seek_clip(project, clip, device)):
+            if detect_fn is None and not _review_clip(project, clip, device):
                 complete = False
                 break
             continue
@@ -990,7 +1035,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
         if not complete:
             break
         if detect_fn is None:
-            if not (_confirm_clip(project, clip, device, detect) and _seek_clip(project, clip, device, detect)):
+            if not _review_clip(project, clip, device, detect):
                 complete = False
                 break
         elif clip.id in project.analysis:
@@ -999,6 +1044,7 @@ def analyze_project(project: pj.Project, device: str = "auto", detect_fn: Detect
             # leur flou, et elles ne sont pas redemandées pour cette analyse.
             project.analysis[clip.id].confirmed = confirm.VERSION
             project.analysis[clip.id].sought = ends.VERSION
+            project.analysis[clip.id].graded = trust.VERSION
     if later_notes:
         project.notes = [*getattr(project, "notes", []), *later_notes]
     refresh_review(project)

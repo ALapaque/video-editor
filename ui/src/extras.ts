@@ -314,21 +314,33 @@ export function installDrop(open: (paths: string[]) => void): void {
 export type Confidence = "sur" | "verifier" | "douteux" | "ecarte" | "main" | "retrouve";
 
 export const confidenceInfo: Record<Confidence, { label: string; help: string }> = {
-  sur: { label: "sûr", help: "Le logiciel est sûr de ce qu'il a trouvé." },
-  verifier: { label: "à vérifier", help: "Le logiciel hésite un peu : jetez un œil." },
-  douteux: { label: "douteux", help: "Le logiciel hésite beaucoup : c'est peut-être une erreur." },
+  sur: { label: "sûr", help: "Le logiciel a revu cet objet tout au long de son flou et l'a reconnu presque à chaque fois." },
+  verifier: { label: "à vérifier", help: "Le logiciel a revu cet objet tout au long de son flou et ne l'a reconnu qu'une partie du temps : jetez un œil." },
+  douteux: { label: "douteux", help: "Le logiciel a revu cet objet tout au long de son flou et l'a rarement reconnu : un objet lointain ou peu net, ou une erreur." },
   ecarte: { label: "non flouté", help: "Trop peu sûr pour être flouté. Vous pouvez le flouter quand même." },
   main: { label: "ajouté par vous", help: "Flou que vous avez ajouté ou objet que vous avez désigné." },
   retrouve: { label: "retrouvé par le logiciel", help: "Le logiciel a cru retrouver l'objet ici, tout seul, après une coupure ou une perte. Il a pu se tromper d'objet : regardez, et retirez ce flou s'il n'est pas au bon endroit." },
 };
 
-/** Niveau de confiance d'un flou, d'après son score habituel (médian) sur toute sa durée. */
+/** Ce qui classe un flou : la note de certitude du moteur (il a remontré l'objet au détecteur tout
+ *  au long de sa durée), sinon son score habituel pendant l'analyse (projet pas encore revu). */
+export function certainty(track: Track): number {
+  return track.trust ?? track.score;
+}
+
+/** « note de certitude 0,53 » (le moteur a revu le flou), sinon « score 0,53 » (pas encore revu). */
+export function certaintyText(track: Track): string {
+  return `${track.trust != null ? "note de certitude" : "score"} ${certainty(track).toFixed(2).replace(".", ",")}`;
+}
+
+/** Niveau de confiance d'un flou. Les limites sont celles du moteur (`trust.py` : SURE, CHECK). */
 export function confidence(track: Track): Confidence {
   if (track.reacquired) return "retrouve"; // une supposition du logiciel, pas un flou posé par l'utilisateur
   if (track.source !== "auto") return "main";
   if (track.below_min_score && !track.forced) return "ecarte";
-  if (track.score >= 0.6) return "sur";
-  if (track.score >= 0.4) return "verifier";
+  const note = certainty(track);
+  if (note >= 0.6) return "sur";
+  if (note >= 0.4) return "verifier";
   return "douteux";
 }
 
@@ -357,6 +369,12 @@ export const NUISANCE_MIN = 0.3;
 /** Flous automatiques appliqués (ni retirés, ni écartés pour manque de confiance). */
 export function appliedBlurs(tracks: Track[]): Track[] {
   return tracks.filter((t) => t.source === "auto" && !t.disabled && (!t.below_min_score || t.forced));
+}
+
+/** Parmi les flous appliqués, ceux dont le logiciel n'est pas sûr (« douteux », « à vérifier »),
+ *  le moins sûr d'abord : c'est là que se trouvent les flous en trop. */
+export function unsureBlurs(tracks: Track[]): Track[] {
+  return appliedBlurs(tracks).filter((t) => confidence(t) !== "sur").sort((a, b) => certainty(a) - certainty(b) || b.nuisance - a.nuisance);
 }
 
 /** Parmi les flous appliqués, ceux qui se voient : les plus gênants d'abord. */
