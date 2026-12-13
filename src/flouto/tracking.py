@@ -85,6 +85,43 @@ class LiveTrack:
         self.obs.append([int(pts), *[float(x) for x in det[:4]], float(det[4])])
 
 
+# --- Changements de plan -----------------------------------------------------
+#
+# Chaque image analysée est comparée à la précédente, réduite à 64 x 36 : histogramme des teintes
+# (corrélation) et écart moyen des pixels. Un changement de plan change les deux d'un coup.
+# Mesuré sur huit vidéos d'essai (caméra embarquée, piétons, rue, film monté) : les trois vrais
+# changements de plan (film monté) ont une corrélation de 0,10 au plus et un écart de 79 au moins ;
+# le mouvement le plus brusque des autres (caméra embarquée sur route) garde une corrélation de
+# 0,97 pour un écart de 30, et les fondus au noir un écart de 3 au plus. Les deux seuils sont loin
+# de ces valeurs : un mouvement vif n'arrête pas les pistes.
+CUT_SIZE = (64, 36)
+CUT_CORRELATION = 0.5
+CUT_DIFFERENCE = 20.0
+
+
+class CutDetector:
+    """Repère les changements de plan d'une image analysée à la suivante."""
+
+    def __init__(self):
+        self.previous: tuple[np.ndarray, np.ndarray] | None = None
+
+    def update(self, rgb: np.ndarray) -> bool:
+        """Vrai si `rgb` (image RVB) commence un nouveau plan."""
+        import cv2
+
+        small = cv2.resize(rgb, CUT_SIZE, interpolation=cv2.INTER_AREA)
+        hist = cv2.calcHist([cv2.cvtColor(small, cv2.COLOR_RGB2HSV)], [0, 1], None, [16, 8], [0, 180, 0, 256])
+        cv2.normalize(hist, hist)
+        small = small.astype(np.int16)
+        cut = False
+        if self.previous is not None:
+            correlation = cv2.compareHist(self.previous[1], hist, cv2.HISTCMP_CORREL)
+            difference = float(np.abs(small - self.previous[0]).mean())
+            cut = correlation < CUT_CORRELATION and difference > CUT_DIFFERENCE
+        self.previous = (small, hist)
+        return cut
+
+
 # Une détection faible ne prolonge une piste que si sa taille (racine de la surface) est dans ce
 # rapport avec celle de la piste ; le rapport toléré grandit avec le temps écoulé depuis la
 # dernière détection, comme la zone de recherche.
@@ -117,6 +154,16 @@ class Tracker:
         # les morceaux d'un objet rapide quelle que soit la cadence d'analyse.
         self.step = 0.0
         self._last_update: int | None = None
+        # Changements de plan vus par ce suiveur (PTS de la première image du nouveau plan).
+        self.cuts: list[int] = []
+
+    def cut(self, pts: int) -> None:
+        """Changement de plan à `pts` : toutes les pistes en cours s'arrêtent. Un objet du plan
+        suivant, même au même endroit de l'image, n'est pas le même objet ; les morceaux de part et
+        d'autre ne sont jamais rechaînés (`chain_fragments`)."""
+        self.finished.extend(self.active)
+        self.active = []
+        self.cuts.append(int(pts))
 
     def _match(
         self, tracks: list[LiveTrack], dets: np.ndarray, pts: int, same_size: bool = False
@@ -203,7 +250,7 @@ class Tracker:
         self.finished.extend(self.active)
         self.active = []
         if self.step:
-            self.finished = chain_fragments(self.finished, self.step)
+            self.finished = chain_fragments(self.finished, self.step, self.cuts)
         return sorted(self.finished, key=lambda t: t.obs[0][0])
 
 
@@ -263,11 +310,12 @@ def _fits(chain: list[list[float]], first: list[float], step: float) -> float | 
     return error if error <= CHAIN_TOLERANCE + CHAIN_TOLERANCE_SPEED * moved else None
 
 
-def chain_fragments(tracks: list[LiveTrack], step: float) -> list[LiveTrack]:
+def chain_fragments(tracks: list[LiveTrack], step: float, cuts: list[int] | tuple[int, ...] = ()) -> list[LiveTrack]:
     """Réunit les morceaux de piste qui dessinent une trajectoire régulière (objet rapide).
 
     `step` : écart en PTS entre deux images analysées. Les pistes longues sont rendues telles
-    quelles ; une chaîne de moins de CHAIN_MIN_OBS détections est défaite.
+    quelles ; une chaîne de moins de CHAIN_MIN_OBS détections est défaite. Jamais par-dessus un
+    changement de plan (`cuts`).
     """
     fragments = sorted(
         (t for t in tracks if len(t.obs) <= FRAGMENT_MAX_OBS), key=lambda t: (t.obs[0][0], t.id)
@@ -284,6 +332,8 @@ def chain_fragments(tracks: list[LiveTrack], step: float) -> list[LiveTrack]:
         open_chains = [c for c in open_chains if start - c[1][-1][0] <= reach]
         best, best_gap = None, None
         for chain in open_chains:
+            if any(chain[1][-1][0] < c <= start for c in cuts):
+                continue
             gap = _fits(chain[1], frag.obs[0], step)
             if gap is not None and (best_gap is None or gap < best_gap):
                 best, best_gap = chain, gap

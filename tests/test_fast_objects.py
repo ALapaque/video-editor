@@ -106,7 +106,7 @@ def test_chaining_never_uncovers_what_was_blurred(monkeypatch):
         arrays = {i: np.array(v, dtype=np.float32) for i, v in frames.items()}
         new = _run(arrays, every)
         with monkeypatch.context() as m:
-            m.setattr(tracking, "chain_fragments", lambda tracks, step: tracks)
+            m.setattr(tracking, "chain_fragments", lambda tracks, step, cuts=(): tracks)
             old = _run(arrays, every)
         index = ZoneIndex(new, settings, video)
         for t in old:

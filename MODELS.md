@@ -3,9 +3,10 @@
 Flouto ne contient aucun modèle dans son dépôt ni dans ses installeurs. Chaque modèle est
 téléchargé la première fois qu'il sert, dans `~/.flouto/models` (ou le dossier indiqué par la
 variable `FLOUTO_MODELS`), depuis l'adresse figée ci-dessous, et son empreinte SHA-256 est
-vérifiée. La première analyse en télécharge trois, environ 100 Mo : les détecteurs par défaut
-(`yolo11s-face`, `yolo-v9-s-608`) et `yolox-s`, qui repère les personnes et les véhicules ; les
-autres arrivent quand la fonction qui en a besoin sert pour la première fois.
+vérifiée. La première analyse en télécharge quatre, environ 115 Mo : les détecteurs par défaut
+(`yolo11s-face`, `yolo-v9-s-608`), `yolox-s`, qui repère les personnes et les véhicules, et
+`retinaface-mv2`, qui relit chaque visage (second regard) ; les autres arrivent quand la
+fonction qui en a besoin sert pour la première fois.
 « Préparer l'utilisation hors ligne » (dans l'aide de l'application) ou `flouto models` les
 téléchargent tous d'un coup. Les autres échanges avec Internet sont décrits dans
 [SECURITY.md](SECURITY.md).
@@ -142,6 +143,35 @@ prompt_encoder_mask_decoder.onnx_data  e9874d900dd4134ed60eab1e97910327c2419e0b2
 yolox-s  c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063
 ```
 
+### Second regard sur les visages — RetinaFace MobileNetV2 et YuNet
+
+| Nom dans Flouto | Taille | Usage |
+|---|---|---|
+| `retinaface-mv2` | 12,5 Mo | relit chaque visage détecté : un « visage » qu'il ne retrouve pas n'est pas flouté |
+| `yunet` | 0,2 Mo | second témoin : un visage écarté que RetinaFace et YuNet reconnaissent tous deux est flouté |
+
+- RetinaFace : <https://github.com/yakhyo/retinaface-pytorch>, publication `v0.0.1`, fichier
+  `retinaface_mv2.onnx`. Licence MIT (fichier LICENSE du dépôt, aucune restriction propre aux
+  poids). Entraîné sur WIDER FACE.
+- YuNet : <https://huggingface.co/opencv/face_detection_yunet> (révision
+  `3cc26e7f1014a5ee5d74a42acee58bafc9d0a310`, fichier `face_detection_yunet_2023mar.onnx`).
+  Licence MIT (OpenCV Zoo).
+- Exécutés sur le processeur, sur de petites vues (160 × 160 pixels) centrées sur chaque
+  visage, quelques images par visage : voir [docs/second-regard.md](docs/second-regard.md).
+
+```
+retinaface-mv2  3ca44c045651cabeed1193a1fae8946ad1f3a55da8fa74b341feab5a8319f757
+yunet           8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
+```
+
+**SCRFD (InsightFace), seulement si vous l'installez vous-même.** Le code d'InsightFace est
+sous licence MIT, mais ses poids pré-entraînés (dont `det_10g.onnx`, SCRFD-10G avec points) sont
+réservés à la recherche non commerciale : Flouto ne les télécharge pas et ne les livre pas. Si
+votre usage le permet, posez le fichier ONNX (neuf sorties) dans
+`~/.flouto/models/perso/second/` : il devient alors le juge du second regard à la place de
+RetinaFace (sur notre vidéo d'essai, il écartait un faux visage de plus). Le repêchage reste
+l'affaire de RetinaFace et YuNet.
+
 ### Modèles personnels
 
 Un modèle entraîné par vous (voir `docs/ENTRAINEMENT.md`) se pose dans
@@ -162,8 +192,9 @@ poids sont inchangés. Si la conversion échoue, le fichier d'origine est utilis
 
 | Modèle | Raison |
 |---|---|
-| SCRFD / RetinaFace (InsightFace) | Poids explicitement réservés à la recherche non commerciale. |
-| YuNet (OpenCV Zoo, MIT) | Licence irréprochable mais nettement plus faible sur les petits visages (WIDER FACE « hard » 75,0). Candidat de repli, non intégré en phase 1. |
+| SCRFD / RetinaFace (InsightFace) | Poids explicitement réservés à la recherche non commerciale : jamais téléchargés par Flouto. SCRFD peut servir de juge au second regard si vous l'installez vous-même (voir plus haut). |
+| YuNet (OpenCV Zoo, MIT) comme détecteur principal | Nettement plus faible sur les petits visages (WIDER FACE « hard » 75,0). Utilisé seulement comme second témoin du second regard (voir plus haut). |
+| RetinaFace ResNet-34 (`yakhyo`, MIT) | Pas meilleur que la version MobileNetV2 sur nos vidéos d'essai (même faux visage non écarté) pour 7 fois sa taille et 3,5 fois son temps de calcul. |
 | YOLOv5-face (GPL-3.0) | Meilleur score publié (« hard » 85,3 pour la variante m) mais pas de fichier ONNX officiel. À comparer en phase ultérieure si YOLO11-face ne suffit pas. |
 | MediaPipe BlazeFace (Apache-2.0) | Conçu pour les visages proches, inadapté aux piétons lointains. |
 | YOLOv11 plaques, `morsetechlab` (AGPL-3.0) | Utilisable ; la fiche du modèle reconnaît une contamination entre données d'entraînement et de test. Non intégré en phase 1. |

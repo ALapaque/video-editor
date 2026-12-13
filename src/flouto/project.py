@@ -36,7 +36,7 @@ BLUR_VERSION = 2
 KINDS = ("face", "plate")  # catégories détectées automatiquement
 DEFAULT_OBJECT = "compteur"  # nom d'un objet suivi quand aucun n'est donné
 KIND_LABELS = {"face": "visage", "plate": "plaque", "dash": "compteur", "manual": "flou ajouté",
-               "context": "contexte"}
+               "context": "contexte", "second": "vérif."}
 
 
 @dataclass
@@ -190,6 +190,20 @@ class BlurSettings:
     # hors de tout véhicule, n'est pas flouté, sauf si le gros plan l'a nettement retrouvé.
     context_min: float = 0.20
     confirm_strong: float = 0.50
+    # Second regard (voir `second.py`) : chaque visage est remontré à d'autres détecteurs. Un
+    # visage qui serait flouté mais que le modèle juge ne retrouve pas (score sous `second_min`)
+    # n'est pas flouté ; un visage écarté que deux modèles reconnaissent (score d'au moins
+    # `second_rescue` chacun) est flouté. `second_samples` : meilleures images revues par visage
+    # (sa première apparition en plus).
+    second: bool = True
+    second_min: float = 0.40
+    second_rescue: float = 0.60
+    second_samples: int = 3
+    # Taille (pixels, plus petit côté médian) à partir de laquelle le juge peut écarter un visage.
+    # Plus petit, son « pas de visage » ne compte pas : mesuré, il se trompait sur de vrais
+    # visages de profil ou vus d'en haut de 10 à 16 pixels, et les faux visages qu'il écartait à
+    # raison mesuraient 39 et 57 pixels (voir docs/second-regard.md).
+    second_veto_px: int = 24
     # Nombre d'images où une détection doit atteindre le score minimal pour être floutée. Un vrai
     # visage ou une vraie plaque reste plusieurs images à l'écran ; une fausse détection
     # (feuillage, reflet, carénage) clignote. Exception : une détection très nette (score
@@ -252,6 +266,11 @@ class Track:
     # l'objet est remontré au détecteur tout au long de sa durée. Elle ne décide de rien, elle
     # dit où regarder. None = pas encore noté (ou pas pu l'être).
     trust: float | None = None
+    # Second regard (voir `second.py`) : pour chaque modèle de vérification, le meilleur score
+    # d'un visage trouvé à la place de la détection, {"score"}, et, s'il en a trouvé un, l'image
+    # (« pts »), sa boîte et ses cinq points dans l'image, et le recouvrement (« iou »), pour le
+    # mode debug. None = pas encore revu (ou pas pu l'être).
+    second: dict[str, dict] | None = None
 
     @property
     def name(self) -> str:
@@ -316,6 +335,11 @@ class ClipAnalysis:
     sought: int = 0
     # Version de la note de certitude déjà donnée aux flous de ce clip (0 : jamais, voir `trust.py`).
     graded: int = 0
+    # Version du second regard déjà porté sur les visages de ce clip (0 : jamais, voir `second.py`).
+    checked: int = 0
+    # Changements de plan détectés pendant l'analyse (PTS de la première image du nouveau plan) :
+    # aucune piste ne les traverse, et aucun flou ne s'y prolonge à l'aveugle.
+    cuts: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -593,6 +617,8 @@ def _track_to_json(t: Track) -> str:
         doc["sought"] = [int(x) for x in t.sought]
     if t.trust is not None:
         doc["trust"] = round(float(t.trust), 2)
+    if t.second is not None:
+        doc["second"] = t.second
     if t.outline:
         doc["outline"] = [[int(row[0]), *[round(float(x), 3) for x in row[1:]]] for row in t.outline]
     doc["obs"] = obs
@@ -631,6 +657,8 @@ def dumps(project: Project) -> str:
             f'      "confirmed": {json.dumps(a.confirmed)},\n'
             f'      "sought": {json.dumps(a.sought)},\n'
             f'      "graded": {json.dumps(a.graded)},\n'
+            f'      "checked": {json.dumps(a.checked)},\n'
+            f'      "cuts": {json.dumps(a.cuts)},\n'
             f'      "reader": {json.dumps(a.reader)},\n'
             f'      "unreadable": {json.dumps(a.unreadable)},\n'
             f'      "holds": {json.dumps(a.holds)},\n'
@@ -967,6 +995,10 @@ BLUR_BOUNDS: dict[str, tuple[float, float]] = {
     "confirm_min": (0.0, 0.9),
     "context_min": (0.0, 0.9),
     "confirm_strong": (0.0, 0.9),
+    "second_min": (0.0, 0.9),
+    "second_rescue": (0.3, 1.0),
+    "second_samples": (1, 12),
+    "second_veto_px": (0, 400),
     "min_hits": (1, 8),
     "face_min_score": (0.0, 0.9),
     "plate_min_score": (0.0, 0.9),
@@ -1047,6 +1079,20 @@ def _trust(value) -> float | None:
     return None
 
 
+def _second(value) -> dict[str, dict] | None:
+    """Champ `second` d'une piste lu dans un projet : par modèle, un score de 0 à 1 (et ce qui
+    l'accompagne) ; une entrée mal formée est ignorée, et sans aucune entrée valable, rien."""
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for name, entry in value.items():
+        score = entry.get("score") if isinstance(entry, dict) else None
+        if isinstance(name, str) and isinstance(score, (int, float)) and not isinstance(score, bool) \
+                and 0.0 <= score <= 1.0:
+            out[name] = dict(entry)
+    return out or None
+
+
 def _build(doc: dict, path: Path) -> Project:
     clips = []
     for c in doc["clips"]:
@@ -1061,6 +1107,7 @@ def _build(doc: dict, path: Path) -> Project:
                 t.get("forced", False), t.get("extend_before_s"), t.get("extend_after_s"),
                 t.get("label", ""), t.get("reacquired_at"), t.get("span"), t.get("outline"),
                 t.get("confirm"), t.get("context"), _sought(t.get("sought")), _trust(t.get("trust")),
+                _second(t.get("second")),
             )
             for t in a.get("tracks", [])
         ]
@@ -1072,6 +1119,8 @@ def _build(doc: dict, path: Path) -> Project:
             [[int(r[0]), int(r[1]), *(float(v) for v in r[2:7])] for r in a.get("near", []) if len(r) >= 7],
             [[int(x), int(y)] for x, y in a.get("near_seen", [])],
             redo=a.get("redo") is True, sought=int(a.get("sought", 0)), graded=int(a.get("graded", 0)),
+            checked=int(a.get("checked", 0)),
+            cuts=sorted({int(x) for x in a.get("cuts", []) if isinstance(x, (int, float)) and not isinstance(x, bool)}),
         )
     analysis_settings = _known(AnalysisSettings, settings.get("analysis", {}))
     blur_settings = _known(BlurSettings, upgrade_blur(settings.get("blur", {}), settings.get("blur_version", 1)))
